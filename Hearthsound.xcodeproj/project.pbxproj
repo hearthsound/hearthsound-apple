@@ -91,6 +91,7 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = A167562E15C614BAC3A9C3E4 /* Build configuration list for PBXNativeTarget "Hearthsound" */;
 			buildPhases = (
+				B1D5E0C4A7F24E3C9A6D8F10 /* Check Design Rules */,
 				916F7526844E68E58F1FA166 /* Sources */,
 				CAC595EA81B640F8468B6A5D /* Frameworks */,
 				21ED8DA26278CD5F9C83840F /* Resources */,
@@ -158,6 +159,24 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		B1D5E0C4A7F24E3C9A6D8F10 /* Check Design Rules */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+			);
+			name = "Check Design Rules";
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "cd \"$SRCROOT\" || exit 1\n\n# Reports every matching source line as an error in Xcode.\ncheck() {\n    matches=$(grep -rnE --include=\"*.swift\" --exclude-dir=.build \"$2\" Apps Packages | grep -v \"${3:-^$}\" \\\n        | sed -E \"s#^([^:]+:[0-9]+):.*#$SRCROOT/\\1: error: $1#\")\n    [ -z \"$matches\" ] || { echo \"$matches\"; failed=1; }\n}\n\ncheck \"Custom glass belongs in HSDesign/Glass.swift\" \"glassEffect\\(|GlassEffectContainer\" \"HSDesign/Glass.swift\"\ncheck \"Use system fonts\" \"Font\\.custom|\\.custom\\(\\\".*size:|UIFont\\(name|NSFont\\(name\"\ncheck \"Use colors from the asset catalog\" \"Color\\((red|hue|white|\\.sRGB|\\.displayP3)|(UI|NS)Color\\((red|hue|white|srgb|displayP3)|#colorLiteral\"\ncheck \"Leave bars and sheets to the system\" \"toolbarBackground|presentationBackground\"\ncheck \"The system picks light or dark\" \"preferredColorScheme|overrideUserInterfaceStyle\"\n\nfiles=$(find Apps Packages -name .build -prune -o \\( -name \"*.ttf\" -o -name \"*.otf\" -o -name \"*.woff*\" \\) -print \\\n    -o -name \"*.imageset\" ! -name \"HearthsoundMark.imageset\" -print)\n[ -z \"$files\" ] || { echo \"$files\" | sed \"s#.*#error: Use system fonts and SF Symbols instead of &#\"; failed=1; }\n\nexit ${failed:-0}\n";
+		};
+/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		916F7526844E68E58F1FA166 /* Sources */ = {
