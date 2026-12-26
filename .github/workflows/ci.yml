@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: MPL-2.0
+# Builds and tests the app in the iOS simulator on every push to main and on pull requests.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: xcode-27
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v7
+      - name: Test
+        run: >
+          xcodebuild test -project Hearthsound.xcodeproj -scheme Hearthsound
+          -destination 'platform=iOS Simulator,name=iPhone Air'
+          -skipPackagePluginValidation CODE_SIGNING_ALLOWED=NO -quiet
