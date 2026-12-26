@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: MPL-2.0
+# Settings for the swift-openapi-generator build plugin.
+generate: [types, client]
+accessModifier: package
+namingStrategy: idiomatic
