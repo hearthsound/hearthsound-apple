@@ -21,5 +21,5 @@ jobs:
       - name: Test
         run: >
           xcodebuild test -project Hearthsound.xcodeproj -scheme Hearthsound
-          -destination 'platform=iOS Simulator,name=iPhone Air'
+          -destination 'platform=iOS Simulator,name=iPhone 18 Pro'
           -skipPackagePluginValidation CODE_SIGNING_ALLOWED=NO -quiet
