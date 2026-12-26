@@ -1,0 +1,3 @@
+// SPDX-License-Identifier: MPL-2.0
+// Base.xcconfig: settings shared by every build; Local.xcconfig adds the signing team.
+#include? "Local.xcconfig"

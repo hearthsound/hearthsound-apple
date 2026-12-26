@@ -1,0 +1,289 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 90;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		63C7D399A3606B0FE21A3221 /* AppIcon.icon in Resources */ = {isa = PBXBuildFile; fileRef = CFAEFB10DA7ACA196539FCC7 /* AppIcon.icon */; };
+		6F83E95C0731651D146CDA0A /* HearthsoundKit in Frameworks */ = {isa = PBXBuildFile; productRef = 8C66B5B744412052B2589F4F /* HearthsoundKit */; };
+		E582FBB4531EF5B78DEAE228 /* Colors.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = C4B81ED2925B1D1336968B01 /* Colors.xcassets */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		00EA73862FBC092DD7F8E43B /* Hearthsound.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Hearthsound.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		AD367C310E6799625568683D /* Base.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Base.xcconfig; sourceTree = "<group>"; };
+		C4B81ED2925B1D1336968B01 /* Colors.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; name = Colors.xcassets; path = Packages/HearthsoundKit/Sources/HSDesign/Resources/Colors.xcassets; sourceTree = SOURCE_ROOT; };
+		CFAEFB10DA7ACA196539FCC7 /* AppIcon.icon */ = {isa = PBXFileReference; lastKnownFileType = folder.iconcomposer.icon; path = AppIcon.icon; sourceTree = "<group>"; };
+		E0B9C457F6154DC464D33E7D /* HearthsoundKit */ = {isa = PBXFileReference; lastKnownFileType = wrapper; name = HearthsoundKit; path = Packages/HearthsoundKit; sourceTree = SOURCE_ROOT; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		F306E221A7CFA28004677482 /* iOS */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = iOS;
+			sourceTree = "<group>";
+		};
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		CAC595EA81B640F8468B6A5D /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				6F83E95C0731651D146CDA0A /* HearthsoundKit in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		447EF82ADC2E160652036B07 = {
+			isa = PBXGroup;
+			children = (
+				7FD4B97241BD669EA87A476B /* Apps */,
+				E0B9C457F6154DC464D33E7D /* HearthsoundKit */,
+				591C9E327A8721D6F39657F2 /* Config */,
+				525F1D758C75B01C3C6F2FB9 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		525F1D758C75B01C3C6F2FB9 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				00EA73862FBC092DD7F8E43B /* Hearthsound.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		591C9E327A8721D6F39657F2 /* Config */ = {
+			isa = PBXGroup;
+			children = (
+				AD367C310E6799625568683D /* Base.xcconfig */,
+			);
+			path = Config;
+			sourceTree = "<group>";
+		};
+		7FD4B97241BD669EA87A476B /* Apps */ = {
+			isa = PBXGroup;
+			children = (
+				F306E221A7CFA28004677482 /* iOS */,
+				A6F31A245B5202B27F4B9A3D /* Shared */,
+			);
+			path = Apps;
+			sourceTree = "<group>";
+		};
+		A6F31A245B5202B27F4B9A3D /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+				CFAEFB10DA7ACA196539FCC7 /* AppIcon.icon */,
+				C4B81ED2925B1D1336968B01 /* Colors.xcassets */,
+			);
+			path = Shared;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		066C34454C0238FC290C3083 /* Hearthsound */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A167562E15C614BAC3A9C3E4 /* Build configuration list for PBXNativeTarget "Hearthsound" */;
+			buildPhases = (
+				916F7526844E68E58F1FA166 /* Sources */,
+				CAC595EA81B640F8468B6A5D /* Frameworks */,
+				21ED8DA26278CD5F9C83840F /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				F306E221A7CFA28004677482 /* iOS */,
+			);
+			name = Hearthsound;
+			packageProductDependencies = (
+				8C66B5B744412052B2589F4F /* HearthsoundKit */,
+			);
+			productName = Hearthsound;
+			productReference = 00EA73862FBC092DD7F8E43B /* Hearthsound.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		9C5D5220D41D016E3C066A7A /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 2730;
+				LastUpgradeCheck = 2730;
+				TargetAttributes = {
+					066C34454C0238FC290C3083 = {
+						CreatedOnToolsVersion = 27.3;
+					};
+				};
+			};
+			buildConfigurationList = 13AF66412D624F763A9E493E /* Build configuration list for PBXProject "Hearthsound" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = 447EF82ADC2E160652036B07;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				19E1D5AC8DE7ADB6CC4D26FF /* XCLocalSwiftPackageReference "Packages/HearthsoundKit" */,
+			);
+			preferredProjectObjectVersion = 90;
+			productRefGroup = 525F1D758C75B01C3C6F2FB9 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				066C34454C0238FC290C3083 /* Hearthsound */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		21ED8DA26278CD5F9C83840F /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				63C7D399A3606B0FE21A3221 /* AppIcon.icon in Resources */,
+				E582FBB4531EF5B78DEAE228 /* Colors.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		916F7526844E68E58F1FA166 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		2700B4B63D93F752C60F3D86 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = AD367C310E6799625568683D /* Base.xcconfig */;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_VERSION = 6.0;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		374F62EC2DB664659F45F842 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = Hearthsound;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = app.hearthsound.Hearthsound;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		4C2396991AEBAB64223A21B9 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = Hearthsound;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = app.hearthsound.Hearthsound;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		74384CEF369343EB0BDD0FAC /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = AD367C310E6799625568683D /* Base.xcconfig */;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		13AF66412D624F763A9E493E /* Build configuration list for PBXProject "Hearthsound" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				74384CEF369343EB0BDD0FAC /* Debug */,
+				2700B4B63D93F752C60F3D86 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A167562E15C614BAC3A9C3E4 /* Build configuration list for PBXNativeTarget "Hearthsound" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				4C2396991AEBAB64223A21B9 /* Debug */,
+				374F62EC2DB664659F45F842 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		19E1D5AC8DE7ADB6CC4D26FF /* XCLocalSwiftPackageReference "Packages/HearthsoundKit" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/HearthsoundKit;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		8C66B5B744412052B2589F4F /* HearthsoundKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = HearthsoundKit;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = 9C5D5220D41D016E3C066A7A /* Project object */;
+}
