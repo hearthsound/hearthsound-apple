@@ -36,6 +36,10 @@ package final class SessionModel {
     package private(set) var isSigningOut = false
     /// The playback controller.
     package let playback: PlaybackController
+    /// The local library database.
+    package let library: LibraryStore
+    /// The refresher keeping the library database in step with the server.
+    package let sync: LibrarySync
     /// The search model.
     package let search: SearchModel
     /// The artwork loader.
@@ -127,6 +131,14 @@ package final class SessionModel {
             log: log
         )
         self.search = search
+        let library = LibraryStore(
+            accountID: account.id,
+            supportDirectory: dependencies.supportDirectory,
+            log: log
+        )
+        self.library = library
+        let sync = LibrarySync(native: native, rest: rest, store: library, clock: clock)
+        self.sync = sync
         self.events = EventStream(connection: connection, http: http, clock: clock, log: log)
 
         playback.artworkProvider = { [weak self] id, size in
@@ -137,6 +149,9 @@ package final class SessionModel {
             self?.openReauthentication()
         }
         search.onUnauthorized = { [weak self] in
+            self?.openReauthentication()
+        }
+        sync.onUnauthorized = { [weak self] in
             self?.openReauthentication()
         }
     }
@@ -162,6 +177,7 @@ package final class SessionModel {
             await self.events.start()
             await self.events.wake()
         }
+        sync.refreshAll()
     }
 
     /// The network path changed: start the events and reconnect at once.
@@ -203,6 +219,7 @@ package final class SessionModel {
         reauthentication?.cancel()
         reauthentication = nil
         playback.shutdown()
+        library.erase()
         await events.finishSignals()
         await events.stop()
 
@@ -261,6 +278,7 @@ package final class SessionModel {
         case .connected:
             connectionStatus = .online
             startRefresh()
+            sync.refreshAll()
         case .disconnected:
             do {
                 try await rest.ping()
@@ -273,9 +291,11 @@ package final class SessionModel {
         case .event(let event):
             playback.apply(event)
             search.apply(event)
+            sync.apply(event)
         case .resync:
             playback.resync()
             search.resync()
+            sync.refreshAll()
         case .unauthorized:
             openReauthentication()
         }
@@ -419,7 +439,9 @@ package final class SessionModel {
         let newConnection = ServerConnection(address: account.address, apiKey: key, clientName: clientName)
         let newNative = NativeAPI(connection: newConnection, http: http)
         native = newNative
-        rest = RestClient(connection: newConnection, http: http)
+        let newRest = RestClient(connection: newConnection, http: http)
+        rest = newRest
+        sync.update(native: newNative, rest: newRest)
         playback.updateConnection(newConnection)
         search.update(native: newNative, canAcquire: user.canAcquire)
         artwork = ArtworkLoader(fetch: { id, size in

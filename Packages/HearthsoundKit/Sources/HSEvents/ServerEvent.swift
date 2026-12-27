@@ -9,6 +9,10 @@ package enum ServerEvent: Sendable, Hashable {
     case acquisitionUpdated(Acquisition)
     /// A track's availability changed.
     case trackAvailability(songID: String, availability: Availability)
+    /// A playlist was created, edited or deleted.
+    case playlistChanged(id: String)
+    /// The caller's library changed.
+    case libraryChanged
     /// A system notice, such as `events-lost`.
     case notice(level: String, message: String, code: String?)
     /// An event type this app does not handle, kept by its wire type.
@@ -61,6 +65,17 @@ package enum ServerEvent: Sendable, Hashable {
                 songID: trackID,
                 availability: Availability(rawValue: availability)
             )
+        case "playlist.changed":
+            guard let envelope = try? decoder.decode(PayloadEnvelope<PlaylistChangedPayload>.self, from: data) else {
+                return nil
+            }
+            guard let id = envelope.data.playlistId else { return nil }
+            return .playlistChanged(id: id)
+        case "library.changed":
+            guard (try? decoder.decode(PayloadEnvelope<LibraryChangedPayload>.self, from: data)) != nil else {
+                return nil
+            }
+            return .libraryChanged
         case "system.notice":
             guard let envelope = try? decoder.decode(PayloadEnvelope<NoticePayload>.self, from: data) else {
                 return nil
@@ -107,6 +122,19 @@ private struct AcquisitionPayload: Decodable {
 private struct TrackAvailabilityPayload: Decodable {
     let trackId: String?
     let availability: String?
+}
+
+/// The payload of `playlist.changed`.
+private struct PlaylistChangedPayload: Decodable {
+    let playlistId: String?
+    let change: String?
+}
+
+/// The payload of `library.changed`.
+private struct LibraryChangedPayload: Decodable {
+    let entityKind: String?
+    let entityId: String?
+    let change: String?
 }
 
 /// The payload of `system.notice`.

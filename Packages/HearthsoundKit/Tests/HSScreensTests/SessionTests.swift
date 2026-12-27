@@ -650,4 +650,55 @@ struct SessionTests {
         #expect(harness.engine.loadRecords.count == 1)
         await session.signOut()
     }
+
+    /// Checks that a new session still delivers the stored playlist songs when
+    /// the server is stopped.
+    @MainActor
+    @Test func storedPlaylistSongsArriveWithServerStopped() async throws {
+        let harness = try ScreensHarness { _ in
+            json("{}", status: 503)
+        }
+        defer { harness.shutdown() }
+        let account = sampleAccount(address: harness.server.baseURL)
+        _ = try await harness.accountStore.save(account)
+        try harness.secrets.setSecret("hs_key", for: account.id)
+
+        let playlist = Playlist(id: "pl_1", name: "Mix", songCount: 1, duration: 10, changed: "c1")
+        let stored = Song(
+            id: "tr_1",
+            title: "Stored",
+            artists: [ArtistCredit(id: "ar_1", name: "Artist")],
+            availability: .local
+        )
+        do {
+            let store = LibraryStore(
+                accountID: account.id,
+                supportDirectory: harness.supportDirectory,
+                log: HSLog { _, _ in }
+            )
+            await store.replacePlaylists([playlist])
+            await store.replaceSongs([stored], in: .playlist("pl_1"), revision: "c1")
+        }
+        harness.server.stop()
+
+        let session = SessionModel(
+            account: account,
+            key: "hs_key",
+            clientName: "hearthsound-ios-test",
+            dependencies: harness.dependencies,
+            http: harness.client,
+            trustPolicy: harness.trustPolicy,
+            accountStore: harness.accountStore,
+            clock: harness.clock
+        )
+        session.start()
+
+        var playlists = session.library.playlists().makeAsyncIterator()
+        let firstPlaylists = await playlists.next()
+        #expect(firstPlaylists ?? nil == [playlist])
+        var songs = session.library.songStream(in: .playlist("pl_1")).makeAsyncIterator()
+        let firstSongs = await songs.next()
+        #expect(firstSongs ?? nil == [stored])
+        await session.signOut()
+    }
 }

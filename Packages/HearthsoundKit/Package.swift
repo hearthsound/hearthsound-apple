@@ -20,6 +20,7 @@ let package = Package(
         .package(url: "https://github.com/apple/swift-openapi-generator", exact: "1.14.4"),
         .package(url: "https://github.com/apple/swift-openapi-runtime", exact: "1.13.4"),
         .package(url: "https://github.com/apple/swift-http-types", exact: "1.9.0"),
+        .package(url: "https://github.com/groue/GRDB.swift", exact: "7.12.1"),
     ],
     targets: [
         .target(name: "HSModel"),
@@ -35,7 +36,13 @@ let package = Package(
         ),
         .target(name: "HSRestAPI", dependencies: ["HSModel", "HSTransport"]),
         .target(name: "HSEvents", dependencies: ["HSModel", "HSTransport"]),
-        .target(name: "HSStore", dependencies: ["HSModel", "HSTransport"]),
+        .target(
+            name: "HSStore",
+            dependencies: [
+                "HSModel", "HSTransport",
+                .product(name: "GRDB", package: "GRDB.swift"),
+            ]
+        ),
         .target(
             name: "HSPlayback",
             dependencies: ["HSModel", "HSTransport", "HSEvents", "HSStore", "HSRestAPI", "HSNativeAPI"],

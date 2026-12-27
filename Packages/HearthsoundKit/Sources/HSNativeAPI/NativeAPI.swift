@@ -285,6 +285,229 @@ package struct NativeAPI: Sendable {
         }
     }
 
+    /// Queues one collection and maps its items to songs.
+    ///
+    /// - Parameter collection: The collection to read.
+    /// - Returns: The songs in the collection's own order.
+    /// - Throws: `HSError` when the request fails.
+    package func songs(in collection: SongCollection) async throws -> [Song] {
+        switch collection {
+        case .album(let id):
+            return try await albumSongs(id: id)
+        case .liked, .playlist, .artist:
+            return try await queueSongs(source: collection.key)
+        }
+    }
+
+    /// Reads one album's page and maps its tracks to songs.
+    ///
+    /// - Parameter id: The album's client id.
+    /// - Returns: The album's tracks.
+    /// - Throws: `HSError` when the request fails.
+    private func albumSongs(id: String) async throws -> [Song] {
+        let context = NativeCallContext()
+        do {
+            let output = try await NativeCallContextKey.$current.withValue(context) {
+                try await client.albumPage(path: .init(id: id))
+            }
+            switch output {
+            case .ok(let response):
+                let page = try response.body.json
+                return page.tracks.map(Self.song(from:))
+            case .unauthorized(let response):
+                let problem = try? response.body.applicationProblemJson
+                throw NativeProblemMapping.error(
+                    status: 401,
+                    code: problem?.code,
+                    detail: problem?.detail,
+                    retryAfter: context.retryAfter
+                )
+            case .notFound(let response):
+                let problem = try? response.body.applicationProblemJson
+                throw NativeProblemMapping.error(
+                    status: 404,
+                    code: problem?.code,
+                    detail: problem?.detail,
+                    retryAfter: context.retryAfter
+                )
+            case .undocumented(let statusCode, let payload):
+                let error = await NativeProblemMapping.error(
+                    status: statusCode,
+                    payload: payload,
+                    retryAfter: context.retryAfter
+                )
+                throw error
+            }
+        } catch let error as HSError {
+            throw error
+        } catch {
+            if let error = NativeErrorUnwrap.hsError(from: error) { throw error }
+            throw HSError.decoding
+        }
+    }
+
+    /// Reads the queue of a collection and maps its items to songs.
+    ///
+    /// - Parameter source: The collection's key, such as `liked` or `playlist:<id>`.
+    /// - Returns: The songs in the collection's own order.
+    /// - Throws: `HSError` when the request fails.
+    private func queueSongs(source: String) async throws -> [Song] {
+        let context = NativeCallContext()
+        do {
+            let output = try await NativeCallContextKey.$current.withValue(context) {
+                try await client.collectionQueue(query: .init(source: source))
+            }
+            switch output {
+            case .ok(let response):
+                let queue = try response.body.json
+                return queue.items.map(Self.song(from:))
+            case .badRequest(let response):
+                let problem = try? response.body.applicationProblemJson
+                throw NativeProblemMapping.error(
+                    status: 400,
+                    code: problem?.code,
+                    detail: problem?.detail,
+                    retryAfter: context.retryAfter
+                )
+            case .unauthorized(let response):
+                let problem = try? response.body.applicationProblemJson
+                throw NativeProblemMapping.error(
+                    status: 401,
+                    code: problem?.code,
+                    detail: problem?.detail,
+                    retryAfter: context.retryAfter
+                )
+            case .notFound(let response):
+                let problem = try? response.body.applicationProblemJson
+                throw NativeProblemMapping.error(
+                    status: 404,
+                    code: problem?.code,
+                    detail: problem?.detail,
+                    retryAfter: context.retryAfter
+                )
+            case .undocumented(let statusCode, let payload):
+                let error = await NativeProblemMapping.error(
+                    status: statusCode,
+                    payload: payload,
+                    retryAfter: context.retryAfter
+                )
+                throw error
+            }
+        } catch let error as HSError {
+            throw error
+        } catch {
+            if let error = NativeErrorUnwrap.hsError(from: error) { throw error }
+            throw HSError.decoding
+        }
+    }
+
+    /// Reads the caller's recently played items, skipping stations.
+    ///
+    /// - Returns: The recent items, newest first.
+    /// - Throws: `HSError` when the request fails.
+    package func recentItems() async throws -> [RecentItem] {
+        let context = NativeCallContext()
+        do {
+            let output = try await NativeCallContextKey.$current.withValue(context) {
+                try await client.listRecent(query: .init(limit: 50))
+            }
+            switch output {
+            case .ok(let response):
+                let list = try response.body.json
+                return list.items.compactMap(Self.recentItem(from:))
+            case .unauthorized(let response):
+                let problem = try? response.body.applicationProblemJson
+                throw NativeProblemMapping.error(
+                    status: 401,
+                    code: problem?.code,
+                    detail: problem?.detail,
+                    retryAfter: context.retryAfter
+                )
+            case .undocumented(let statusCode, let payload):
+                let error = await NativeProblemMapping.error(
+                    status: statusCode,
+                    payload: payload,
+                    retryAfter: context.retryAfter
+                )
+                throw error
+            }
+        } catch let error as HSError {
+            throw error
+        } catch {
+            if let error = NativeErrorUnwrap.hsError(from: error) { throw error }
+            throw HSError.decoding
+        }
+    }
+
+    /// Records what the caller chose to play.
+    ///
+    /// - Parameter source: Where the pick came from.
+    /// - Throws: `HSError` when the request fails.
+    package func recordRecent(_ source: PlaySource) async throws {
+        let kind: String
+        let id: String
+        switch source {
+        case .playlist(let value):
+            kind = "playlist"
+            id = value
+        case .album(let value):
+            kind = "album"
+            id = value
+        case .artist(let value):
+            kind = "artist"
+            id = value
+        case .track(let value):
+            kind = "track"
+            id = value
+        }
+        let context = NativeCallContext()
+        do {
+            let output = try await NativeCallContextKey.$current.withValue(context) {
+                try await client.recordRecent(body: .json(.init(id: id, kind: kind)))
+            }
+            switch output {
+            case .noContent:
+                return
+            case .badRequest(let response):
+                let problem = try? response.body.applicationProblemJson
+                throw NativeProblemMapping.error(
+                    status: 400,
+                    code: problem?.code,
+                    detail: problem?.detail,
+                    retryAfter: context.retryAfter
+                )
+            case .unauthorized(let response):
+                let problem = try? response.body.applicationProblemJson
+                throw NativeProblemMapping.error(
+                    status: 401,
+                    code: problem?.code,
+                    detail: problem?.detail,
+                    retryAfter: context.retryAfter
+                )
+            case .notFound(let response):
+                let problem = try? response.body.applicationProblemJson
+                throw NativeProblemMapping.error(
+                    status: 404,
+                    code: problem?.code,
+                    detail: problem?.detail,
+                    retryAfter: context.retryAfter
+                )
+            case .undocumented(let statusCode, let payload):
+                let error = await NativeProblemMapping.error(
+                    status: statusCode,
+                    payload: payload,
+                    retryAfter: context.retryAfter
+                )
+                throw error
+            }
+        } catch let error as HSError {
+            throw error
+        } catch {
+            if let error = NativeErrorUnwrap.hsError(from: error) { throw error }
+            throw HSError.decoding
+        }
+    }
+
     /// Fetches the image of an entity at a requested size.
     ///
     /// The generated image operation returns no body, so this goes through
@@ -328,6 +551,69 @@ package struct NativeAPI: Sendable {
             canDownload: user.permissions.download,
             canUpload: user.permissions.upload
         )
+    }
+
+    /// Maps a queue item to the song model.
+    ///
+    /// - Parameter item: The generated queue item.
+    /// - Returns: The mapped song, with the joined artist as one credit.
+    static func song(from item: Components.Schemas.QueueItemView) -> Song {
+        var artists: [ArtistCredit] = []
+        if let name = item.artist, !name.isEmpty {
+            artists = [ArtistCredit(id: item.artistId ?? "", name: name)]
+        }
+        return Song(
+            id: item.id,
+            title: item.title,
+            artists: artists,
+            albumID: item.albumId,
+            albumTitle: item.album,
+            duration: item.duration.map { TimeInterval($0) },
+            availability: Availability(rawValue: item.availability),
+            inLibrary: true,
+            isExplicit: false,
+            hasImage: true
+        )
+    }
+
+    /// Maps a generated recent item to the recent model, skipping stations and
+    /// unknown kinds.
+    ///
+    /// - Parameter item: The generated recent item.
+    /// - Returns: The mapped recent item, or nil when it is not shown.
+    static func recentItem(from item: Components.Schemas.RecentItemView) -> RecentItem? {
+        let playedAt = Date(timeIntervalSince1970: Double(item.playedAt) / 1000)
+        switch item.kind {
+        case "album":
+            guard let album = item.album else { return nil }
+            return RecentItem(
+                kind: .album,
+                itemID: album.id,
+                title: album.title,
+                subtitle: album.displayArtist ?? "",
+                playedAt: playedAt
+            )
+        case "artist":
+            guard let artist = item.artist else { return nil }
+            return RecentItem(
+                kind: .artist,
+                itemID: artist.id,
+                title: artist.name,
+                subtitle: "",
+                playedAt: playedAt
+            )
+        case "playlist":
+            guard let playlist = item.playlist else { return nil }
+            return RecentItem(
+                kind: .playlist,
+                itemID: playlist.id,
+                title: playlist.name,
+                subtitle: "",
+                playedAt: playedAt
+            )
+        default:
+            return nil
+        }
     }
 
     /// Maps a generated track summary to the song model.

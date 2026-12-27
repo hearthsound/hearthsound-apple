@@ -271,6 +271,74 @@ package struct RestClient: Sendable {
         )
     }
 
+    /// Lists the playlists the caller may see.
+    ///
+    /// - Returns: The playlists in the server's order.
+    /// - Throws: `HSError` when the request fails.
+    package func playlists() async throws -> [Playlist] {
+        let body = try await send(connection.rest("getPlaylists", []))
+        let rows = body.playlists?.playlist ?? []
+        return rows.compactMap { row in
+            guard let id = row.id else { return nil }
+            return Playlist(
+                id: id,
+                name: row.name ?? "",
+                songCount: row.songCount ?? 0,
+                duration: row.duration ?? 0,
+                changed: row.changed ?? ""
+            )
+        }
+    }
+
+    /// Reads one page of albums in alphabetical order.
+    ///
+    /// - Parameters:
+    ///   - offset: How many albums to skip.
+    ///   - count: The page size, at most 500.
+    /// - Returns: The albums on the page.
+    /// - Throws: `HSError` when the request fails.
+    package func albums(offset: Int = 0, count: Int = 500) async throws -> [Album] {
+        let body = try await send(connection.rest("getAlbumList2", [
+            ("type", "alphabeticalByName"),
+            ("size", String(count)),
+            ("offset", String(offset)),
+            ("musicFolderId", "1"),
+        ]))
+        let rows = body.albumList2?.album ?? []
+        return rows.compactMap { row in
+            guard let id = row.id else { return nil }
+            let edition = row.version.flatMap { $0.isEmpty ? nil : $0 }
+            let year = row.year.flatMap { $0 > 0 ? $0 : nil }
+            let artists = row.artists?.artist?.compactMap(\.id) ?? []
+            return Album(
+                id: id,
+                title: row.name ?? "",
+                artistLine: row.displayArtist ?? row.artist ?? "",
+                edition: edition,
+                year: year,
+                sortName: row.sortName,
+                artistIDs: artists
+            )
+        }
+    }
+
+    /// Lists the artists the caller may see.
+    ///
+    /// - Returns: The artists in the server's order, each with its index group.
+    /// - Throws: `HSError` when the request fails.
+    package func artists() async throws -> [Artist] {
+        let body = try await send(connection.rest("getArtists", [("musicFolderId", "1")]))
+        var result: [Artist] = []
+        for index in body.artists?.index ?? [] {
+            let title = index.name ?? "#"
+            for row in index.artist ?? [] {
+                guard let id = row.id else { continue }
+                result.append(Artist(id: id, name: row.name ?? "", indexTitle: title))
+            }
+        }
+        return result
+    }
+
     /// Builds a GET request for a media stream in the requested delivery.
     ///
     /// The `stream` endpoint keeps the file's channels. A transcode limited to
@@ -456,6 +524,9 @@ private struct SubsonicBody: Decodable {
     let availabilities: AvailabilityContainer?
     let acquisitions: AcquisitionContainer?
     let serverInfo: ServerInfoPayload?
+    let playlists: PlaylistsContainer?
+    let albumList2: AlbumListContainer?
+    let artists: ArtistsContainer?
 }
 
 /// The `error` member of a failed envelope.
@@ -540,6 +611,64 @@ private struct AcquisitionRow: Decodable {
             failureDetail: failureDetail
         )
     }
+}
+
+/// The `playlists` member of `getPlaylists`.
+private struct PlaylistsContainer: Decodable {
+    let playlist: [PlaylistRow]?
+}
+
+/// One row of `getPlaylists`.
+private struct PlaylistRow: Decodable {
+    let id: String?
+    let name: String?
+    let songCount: Int?
+    let duration: Double?
+    let changed: String?
+}
+
+/// The `albumList2` member of `getAlbumList2`.
+private struct AlbumListContainer: Decodable {
+    let album: [AlbumRow]?
+}
+
+/// One row of `getAlbumList2`.
+private struct AlbumRow: Decodable {
+    let id: String?
+    let name: String?
+    let artist: String?
+    let displayArtist: String?
+    let version: String?
+    let year: Int?
+    let sortName: String?
+    let artists: AlbumArtistsContainer?
+}
+
+/// The `artists` member of an album row.
+private struct AlbumArtistsContainer: Decodable {
+    let artist: [AlbumArtistRow]?
+}
+
+/// One credited artist of an album row.
+private struct AlbumArtistRow: Decodable {
+    let id: String?
+}
+
+/// The `artists` member of `getArtists`.
+private struct ArtistsContainer: Decodable {
+    let index: [ArtistIndexRow]?
+}
+
+/// One index group of `getArtists`.
+private struct ArtistIndexRow: Decodable {
+    let name: String?
+    let artist: [ArtistRow]?
+}
+
+/// One row of `getArtists`.
+private struct ArtistRow: Decodable {
+    let id: String?
+    let name: String?
 }
 
 /// The `serverInfo` member of `hsGetServerInfo`.
