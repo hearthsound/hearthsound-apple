@@ -293,4 +293,186 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(decoding?.token, 32)
         await engine.stop()
     }
+
+    /// A decoder failure stops the output clock before reporting failure.
+    func testDecoderFailureStopsClock() async throws {
+        let wav = try Fixtures.data("tone.wav")
+        let source = GatedSource(data: wav, initialLimit: 78 + 88200, failAtLimit: true)
+        let clock = ManualClock()
+        let output = FakePCMOutput(clock: clock)
+        let engine = SampleBufferEngine(output: output, clock: clock)
+        let (log, collector) = startLog(for: engine)
+        defer { collector.cancel() }
+
+        let item = EngineItem(token: 51, source: source, contentType: "audio/wav", timeBase: 0)
+        await engine.load(item, at: 0, playing: true)
+        let failed = await log.waitForKind(.failed(.unreachable), timeout: 10)
+        XCTAssertNotNil(failed)
+        let calls = await output.setRateCalls
+        XCTAssertEqual(calls.last?.rate, 0)
+        await engine.stop()
+    }
+
+    /// A flush near the end of an incomplete linear stream restarts decoding.
+    func testLinearFlushNearEndReloads() async throws {
+        let data = try Fixtures.data("piped-opus.ogg")
+        let source = GatedSource(
+            data: data,
+            initialLimit: data.count,
+            isRandomAccess: false,
+            reportsComplete: false
+        )
+        let clock = ManualClock()
+        let output = FakePCMOutput(clock: clock)
+        let engine = SampleBufferEngine(output: output, clock: clock)
+        let (log, collector) = startLog(for: engine)
+        defer { collector.cancel() }
+
+        let item = EngineItem(token: 52, source: source, contentType: "audio/ogg", timeBase: 0)
+        await engine.load(item, at: 0, playing: true)
+        let playing = await log.waitForKind(.playing, occurrence: 1)
+        XCTAssertNotNil(playing)
+        await waitUntil { await output.totalQueuedSeconds >= 2.95 }
+        let queued = await output.totalQueuedSeconds
+        let target = max(0.1, queued - 0.09)
+        clock.advance(by: .seconds(target))
+        await output.emit(.wasFlushedAutomatically(at: CMTime(seconds: target, preferredTimescale: 600)))
+        await waitUntil { await output.flushCount == 2 }
+        let flushes = await output.flushCount
+        XCTAssertEqual(flushes, 2)
+        await waitUntil { await output.enqueued.contains { $0.afterFlush == 2 } }
+        let buffers = await output.enqueued
+        XCTAssertTrue(buffers.contains { $0.afterFlush == 2 }, "no buffers enqueued after flush")
+        await engine.stop()
+    }
+
+    /// One failed enqueue rebuilds the output and playback continues.
+    func testOutputFailureRebuildsAndContinues() async throws {
+        let wav = try Fixtures.data("tone.wav")
+        let clock = ManualClock()
+        let output = FakePCMOutput(clock: clock)
+        await output.setFailNextEnqueue()
+        let engine = SampleBufferEngine(output: output, clock: clock)
+        let (log, collector) = startLog(for: engine)
+        defer { collector.cancel() }
+
+        let item = EngineItem(
+            token: 53,
+            source: DataByteSource(data: wav, isRandomAccess: true),
+            contentType: "audio/wav",
+            timeBase: 0
+        )
+        await engine.load(item, at: 0, playing: true)
+        let playing = await log.waitForKind(.playing, occurrence: 1, timeout: 10)
+        XCTAssertNotNil(playing)
+        let rebuilds = await output.rebuildCount
+        XCTAssertEqual(rebuilds, 1)
+        await engine.stop()
+    }
+
+    /// Two output failures in a row fail the item.
+    func testRepeatedOutputFailureFails() async throws {
+        let wav = try Fixtures.data("tone.wav")
+        let clock = ManualClock()
+        let output = FakePCMOutput(clock: clock)
+        await output.setFailNextEnqueue()
+        await output.setFailNextEnqueue()
+        let engine = SampleBufferEngine(output: output, clock: clock)
+        let (log, collector) = startLog(for: engine)
+        defer { collector.cancel() }
+
+        let item = EngineItem(
+            token: 54,
+            source: DataByteSource(data: wav, isRandomAccess: true),
+            contentType: "audio/wav",
+            timeBase: 0
+        )
+        await engine.load(item, at: 0, playing: true)
+        let failed = await log.waitForKind(
+            .failed(.invalid(detail: "The audio output failed.")),
+            timeout: 10
+        )
+        XCTAssertNotNil(failed)
+        await engine.stop()
+    }
+
+    /// Pausing just before the end keeps the item from ending until playback resumes.
+    func testPauseNearEndDoesNotEndItem() async throws {
+        let wav = try Fixtures.data("tone.wav")
+        let clock = ManualClock()
+        let output = FakePCMOutput(clock: clock)
+        let engine = SampleBufferEngine(output: output, clock: clock)
+        let (log, collector) = startLog(for: engine)
+        defer { collector.cancel() }
+
+        let item = EngineItem(
+            token: 55,
+            source: DataByteSource(data: wav, isRandomAccess: true),
+            contentType: "audio/wav",
+            timeBase: 0
+        )
+        await engine.load(item, at: 0, playing: true)
+        let playing = await log.waitForKind(.playing, occurrence: 1)
+        XCTAssertNotNil(playing)
+        await engine.pause()
+        let seekOK = await engine.seek(to: 2.99)
+        XCTAssertTrue(seekOK)
+        await waitUntil { await output.flushCount == 2 }
+        try? await Task.sleep(for: .milliseconds(100))
+        clock.advance(by: .seconds(1))
+        let endedBefore = await log.waitForKind(.ended, timeout: 0.3)
+        XCTAssertNil(endedBefore)
+        await engine.play()
+        clock.advance(by: .seconds(0.3))
+        let ended = await log.waitForKind(.ended, timeout: 3)
+        XCTAssertNotNil(ended)
+        await engine.stop()
+    }
+
+    /// A stall freezes the clock at the queued extent instead of past it.
+    func testStallFreezesAtQueuedExtent() async throws {
+        let wav = try Fixtures.data("tone.wav")
+        let source = GatedSource(data: wav, initialLimit: 78 + 88200)
+        let clock = ManualClock()
+        let output = FakePCMOutput(clock: clock)
+        let engine = SampleBufferEngine(output: output, clock: clock)
+        let (log, collector) = startLog(for: engine)
+        defer { collector.cancel() }
+
+        let item = EngineItem(token: 56, source: source, contentType: "audio/wav", timeBase: 0)
+        await engine.load(item, at: 0, playing: true)
+        let playing = await log.waitForKind(.playing, occurrence: 1)
+        XCTAssertNotNil(playing)
+        await waitUntil { await output.totalQueuedSeconds >= 0.6 }
+        try? await Task.sleep(for: .milliseconds(100))
+        let queued = await output.totalQueuedSeconds
+        clock.advance(by: .seconds(queued + 0.2))
+        let buffering = await log.waitForKind(.buffering, occurrence: 2)
+        XCTAssertNotNil(buffering)
+        let calls = await output.setRateCalls
+        XCTAssertEqual(calls.last?.rate, 0)
+        XCTAssertLessThanOrEqual(calls.last?.time ?? .infinity, queued + 0.0001)
+        await engine.stop()
+    }
+
+    /// Playing before enough audio is queued reports buffering, not playing.
+    func testPlayBeforeEnoughAudioShowsBuffering() async throws {
+        let data = try Fixtures.data("piped-opus.ogg")
+        let source = GatedSource(data: data, initialLimit: 5500, isRandomAccess: false)
+        let clock = ManualClock()
+        let output = FakePCMOutput(clock: clock)
+        let engine = SampleBufferEngine(output: output, clock: clock)
+        let (log, collector) = startLog(for: engine)
+        defer { collector.cancel() }
+
+        let item = EngineItem(token: 57, source: source, contentType: "audio/ogg", timeBase: 0)
+        await engine.load(item, at: 0, playing: false)
+        await waitUntil { await output.totalQueuedSeconds > 0 }
+        await engine.play()
+        let buffering = await log.waitForKind(.buffering)
+        XCTAssertNotNil(buffering)
+        let playing = await log.waitForKind(.playing, timeout: 0.3)
+        XCTAssertNil(playing)
+        await engine.stop()
+    }
 }

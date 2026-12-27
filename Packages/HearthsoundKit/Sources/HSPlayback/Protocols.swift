@@ -69,6 +69,8 @@ public protocol AudioEngine: AnyObject, Sendable {
     func seek(to position: TimeInterval) async -> Bool
     /// Stops playback and releases the loaded item.
     func stop() async
+    /// Recreates the output after the system's media services restarted.
+    func reset() async
 }
 
 /// A source of encoded audio bytes for the decoder.
@@ -81,13 +83,26 @@ public protocol ByteSource: AnyObject, Sendable {
     /// The total length in bytes; random access sources block until it is known.
     func length() throws -> Int64
     /// Reads bytes at an offset into the buffer; returns 0 at the end.
-    func read(at offset: Int64, into buffer: UnsafeMutableRawBufferPointer) throws -> Int
+    func read(
+        at offset: Int64,
+        into buffer: UnsafeMutableRawBufferPointer,
+        isCancelled: @Sendable () -> Bool
+    ) throws -> Int
+    /// Wakes blocked readers so they can observe cancellation.
+    func wakeReaders()
     /// How many bytes have been received so far.
     var receivedBytes: Int64 { get }
     /// Whether the source has ended cleanly and all bytes were received.
     var isComplete: Bool { get }
     /// Wakes blocked readers with `HSError.cancelled` and removes the source's file.
     func close()
+}
+
+extension ByteSource {
+    /// Reads bytes at an offset without cancellation checking.
+    public func read(at offset: Int64, into buffer: UnsafeMutableRawBufferPointer) throws -> Int {
+        try read(at: offset, into: buffer, isCancelled: { false })
+    }
 }
 
 /// An event from the audio session.

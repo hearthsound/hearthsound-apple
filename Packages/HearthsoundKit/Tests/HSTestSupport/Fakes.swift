@@ -23,6 +23,7 @@ public final class FakeEngine: AudioEngine, @unchecked Sendable {
     private var plays = 0
     private var pauses = 0
     private var stops = 0
+    private var resets = 0
     private var seekAnswer = true
 
     /// The engine's event stream.
@@ -62,6 +63,11 @@ public final class FakeEngine: AudioEngine, @unchecked Sendable {
         lock.withLock { stops }
     }
 
+    /// The number of reset calls.
+    public var resetCount: Int {
+        lock.withLock { resets }
+    }
+
     /// The answer `seek(to:)` returns; true by default.
     public var seekResult: Bool {
         get { lock.withLock { seekAnswer } }
@@ -96,6 +102,11 @@ public final class FakeEngine: AudioEngine, @unchecked Sendable {
     /// Records a stop.
     public func stop() async {
         lock.withLock { stops += 1 }
+    }
+
+    /// Records a reset.
+    public func reset() async {
+        lock.withLock { resets += 1 }
     }
 
     /// Emits one engine event.

@@ -102,6 +102,13 @@ final class ChunkQueue: @unchecked Sendable {
         waiting?.resume(returning: .failed(error))
     }
 
+    /// Whether the queue was cancelled.
+    var isCancelled: Bool {
+        condition.lock()
+        defer { condition.unlock() }
+        return cancelled
+    }
+
     /// Cancels the queue, dropping pending work and waking every waiter.
     func cancel() {
         condition.lock()
@@ -209,6 +216,7 @@ actor EngineCore {
     private var clockRunning = false
     private var finished = false
     private var failed = false
+    private var outputRestarted = false
     private var decoderFinished = false
     private var queuedFrames: Int64 = 0
     private var queuedSeconds: TimeInterval = 0
@@ -260,6 +268,7 @@ actor EngineCore {
         clockRunning = false
         finished = false
         failed = false
+        outputRestarted = false
         decoderFinished = false
         queuedFrames = 0
         queuedSeconds = 0
@@ -302,7 +311,12 @@ actor EngineCore {
             guard item != nil, !failed, !finished else { return }
             emit(.playing)
         } else {
-            await evaluate(generation: generation, emitPosition: false)
+            let gen = generation
+            await evaluate(generation: gen, emitPosition: false)
+            guard gen == generation, item != nil, intentToPlay, !clockRunning, !finished, !failed else {
+                return
+            }
+            emit(.buffering)
         }
     }
 
@@ -342,6 +356,40 @@ actor EngineCore {
         queuedSeconds = 0
         await output.flush()
         await output.setRate(0, at: .zero)
+    }
+
+    /// Stops playback and recreates the output after media services restarted.
+    func reset() async {
+        await stop()
+        await output.rebuild()
+    }
+
+    /// Stops the clock, reports the last position and fails the current item.
+    private func fail(_ error: HSError, generation gen: Int) async {
+        guard gen == generation, !failed else { return }
+        failed = true
+        clockRunning = false
+        tickerTask?.cancel()
+        tickerTask = nil
+        let current = await output.currentTime()
+        guard gen == generation else { return }
+        let seconds = current.seconds
+        let now = seconds.isFinite ? max(0, seconds) : 0
+        await output.setRate(0, at: current)
+        guard gen == generation else { return }
+        let position = segmentStart + min(max(0, now), queuedSeconds)
+        emit(.position(position, received: receivedSeconds()))
+        emit(.failed(error))
+    }
+
+    /// Reloads the current position once for an output failure, then fails on repeat.
+    private func outputFailed(_ error: HSError, generation gen: Int) async {
+        if !outputRestarted {
+            outputRestarted = true
+            await reloadAtCurrentPosition(generation: gen)
+        } else {
+            await fail(error, generation: gen)
+        }
     }
 
     // MARK: - Lifecycle helpers
@@ -402,9 +450,18 @@ actor EngineCore {
         let decoder: any PCMDecoding
         do {
             if source.isRandomAccess {
-                decoder = try RandomAccessDecoder(source: source, startingAt: startOffset)
+                decoder = try RandomAccessDecoder(
+                    source: source,
+                    startingAt: startOffset,
+                    isCancelled: { queue.isCancelled }
+                )
             } else {
-                decoder = try StreamDecoder(source: source, skipSeconds: startOffset, progress: progress)
+                decoder = try StreamDecoder(
+                    source: source,
+                    skipSeconds: startOffset,
+                    progress: progress,
+                    isCancelled: { queue.isCancelled }
+                )
             }
         } catch let error as HSError {
             if error != .cancelled {
@@ -456,10 +513,7 @@ actor EngineCore {
                 return
             case .failed(let error):
                 decoderFinished = true
-                failed = true
-                tickerTask?.cancel()
-                tickerTask = nil
-                emit(.failed(error))
+                await fail(error, generation: gen)
                 return
             case .cancelled:
                 return
@@ -494,10 +548,7 @@ actor EngineCore {
         }
         let timescale = CMTimeScale(chunk.sampleRate.rounded())
         guard timescale > 0 else {
-            failed = true
-            tickerTask?.cancel()
-            tickerTask = nil
-            emit(.failed(.decoding))
+            await fail(.decoding, generation: gen)
             return
         }
         let timestamp = CMTime(value: CMTimeValue(queuedFrames), timescale: timescale)
@@ -520,23 +571,14 @@ actor EngineCore {
             case .cancelled:
                 await reloadAtCurrentPosition(generation: gen)
             case .failed(let error):
-                failed = true
-                tickerTask?.cancel()
-                tickerTask = nil
-                emit(.failed(error))
+                await outputFailed(error, generation: gen)
             }
         } catch let error as HSError {
             guard gen == generation else { return }
-            failed = true
-            tickerTask?.cancel()
-            tickerTask = nil
-            emit(.failed(error))
+            await outputFailed(error, generation: gen)
         } catch {
             guard gen == generation else { return }
-            failed = true
-            tickerTask?.cancel()
-            tickerTask = nil
-            emit(.failed(.decoding))
+            await outputFailed(.invalid(detail: "The audio output failed."), generation: gen)
         }
     }
 
@@ -561,6 +603,9 @@ actor EngineCore {
         guard gen == generation, item != nil, !failed, !finished else { return }
         let rawSeconds = current.seconds
         let now = rawSeconds.isFinite ? max(0, rawSeconds) : 0
+        if now >= 5 {
+            outputRestarted = false
+        }
         if emitPosition {
             let songPosition = segmentStart + now
             emit(.position(songPosition, received: receivedSeconds()))
@@ -576,7 +621,7 @@ actor EngineCore {
                     emit(.playing)
                 }
             } else if starved {
-                if queuedSeconds - now >= 1.0 || decoderFinished {
+                if queuedSeconds - now >= 0.5 || decoderFinished {
                     starved = false
                     clockRunning = true
                     await output.setRate(1, at: current)
@@ -587,12 +632,16 @@ actor EngineCore {
                 && now >= queuedSeconds - 0.1 {
                 starved = true
                 clockRunning = false
-                await output.setRate(0, at: current)
+                let freeze = CMTimeMinimum(
+                    current,
+                    CMTime(seconds: queuedSeconds, preferredTimescale: 90_000)
+                )
+                await output.setRate(0, at: freeze)
                 guard gen == generation, !failed, !finished else { return }
                 emit(.buffering)
             }
         }
-        if started && decoderFinished && !finished {
+        if intentToPlay && started && decoderFinished && !finished {
             if queuedSeconds == 0 || (startedBefore && now >= queuedSeconds - 0.02) {
                 finished = true
                 clockRunning = false
@@ -669,10 +718,10 @@ actor EngineCore {
     private func reloadAtCurrentPosition(generation gen: Int) async {
         guard gen == generation, item != nil, !failed, !finished else { return }
         let current = await output.currentTime()
-        guard gen == generation, item != nil, !failed, !finished else { return }
+        guard gen == generation, let item, !failed, !finished else { return }
         let seconds = current.seconds
         let now = seconds.isFinite ? max(0, seconds) : 0
-        _ = await seekInternal(to: segmentStart + now)
+        await restartDecoder(at: max(0, segmentStart + now - item.timeBase))
     }
 
     /// Flushes the output and restarts decoding at a source-relative offset.
@@ -686,6 +735,7 @@ actor EngineCore {
         tickerTask = nil
         queue?.cancel()
         queue = nil
+        source.wakeReaders()
         started = false
         starved = false
         clockRunning = false
@@ -715,11 +765,8 @@ actor EngineCore {
         switch event {
         case .wasFlushedAutomatically, .outputConfigurationChanged:
             await reloadAtCurrentPosition(generation: generation)
-        case .failed:
-            failed = true
-            tickerTask?.cancel()
-            tickerTask = nil
-            emit(.failed(.decoding))
+        case .failed(let error):
+            await outputFailed(error, generation: generation)
         }
     }
 
@@ -771,5 +818,10 @@ public final class SampleBufferEngine: AudioEngine, Sendable {
     /// Stops playback and releases the loaded item.
     public func stop() async {
         await core.stop()
+    }
+
+    /// Stops playback and recreates the output after media services restarted.
+    public func reset() async {
+        await core.reset()
     }
 }

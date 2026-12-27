@@ -33,13 +33,16 @@ final class DataByteSource: ByteSource, @unchecked Sendable {
     let isRandomAccess: Bool
     /// The encoded bytes.
     private let data: Data
+    /// The largest number of bytes one read returns.
+    private let maxRead: Int
     private let lock = NSLock()
     private var closed = false
 
     /// Creates a source over encoded bytes.
-    init(data: Data, isRandomAccess: Bool) {
+    init(data: Data, isRandomAccess: Bool, maxRead: Int = .max) {
         self.data = data
         self.isRandomAccess = isRandomAccess
+        self.maxRead = max(1, maxRead)
     }
 
     /// Every byte is present.
@@ -58,17 +61,21 @@ final class DataByteSource: ByteSource, @unchecked Sendable {
     }
 
     /// Copies bytes at an offset into the buffer.
-    func read(at offset: Int64, into buffer: UnsafeMutableRawBufferPointer) throws -> Int {
+    func read(
+        at offset: Int64,
+        into buffer: UnsafeMutableRawBufferPointer,
+        isCancelled: @Sendable () -> Bool
+    ) throws -> Int {
         lock.lock()
         let isClosed = closed
         lock.unlock()
-        if isClosed {
+        if isClosed || isCancelled() {
             throw HSError.cancelled
         }
         guard offset >= 0, offset < Int64(data.count), let base = buffer.baseAddress else {
             return 0
         }
-        let count = min(buffer.count, data.count - Int(offset))
+        let count = min(buffer.count, data.count - Int(offset), maxRead)
         data.withUnsafeBytes { raw in
             if let source = raw.baseAddress {
                 memcpy(base, source.advanced(by: Int(offset)), count)
@@ -76,6 +83,9 @@ final class DataByteSource: ByteSource, @unchecked Sendable {
         }
         return count
     }
+
+    /// Does nothing for an in-memory source.
+    func wakeReaders() {}
 
     /// Marks the source closed.
     func close() {
@@ -108,9 +118,16 @@ final class FailingSource: ByteSource, @unchecked Sendable {
     }
 
     /// Fails with the configured error.
-    func read(at offset: Int64, into buffer: UnsafeMutableRawBufferPointer) throws -> Int {
+    func read(
+        at offset: Int64,
+        into buffer: UnsafeMutableRawBufferPointer,
+        isCancelled: @Sendable () -> Bool
+    ) throws -> Int {
         throw error
     }
+
+    /// Does nothing.
+    func wakeReaders() {}
 
     /// Does nothing.
     func close() {}
@@ -119,16 +136,27 @@ final class FailingSource: ByteSource, @unchecked Sendable {
 /// A random-access WAV source that serves only up to a byte limit and blocks
 /// further reads until the limit is raised, then serves the whole file.
 final class GatedSource: ByteSource, @unchecked Sendable {
-    /// Random access with a known total length.
-    let isRandomAccess = true
+    /// Whether the source is exposed as random access.
+    let isRandomAccess: Bool
     private let data: Data
+    private let failAtLimit: Bool
+    private let reportsComplete: Bool
     private let condition = NSCondition()
     private var limit: Int
     private var closed = false
 
     /// Creates a gated source whose first `initialLimit` bytes are readable.
-    init(data: Data, initialLimit: Int) {
+    init(
+        data: Data,
+        initialLimit: Int,
+        isRandomAccess: Bool = true,
+        failAtLimit: Bool = false,
+        reportsComplete: Bool = true
+    ) {
         self.data = data
+        self.isRandomAccess = isRandomAccess
+        self.failAtLimit = failAtLimit
+        self.reportsComplete = reportsComplete
         self.limit = min(max(0, initialLimit), data.count)
     }
 
@@ -143,7 +171,7 @@ final class GatedSource: ByteSource, @unchecked Sendable {
     var isComplete: Bool {
         condition.lock()
         defer { condition.unlock() }
-        return limit >= data.count
+        return limit >= data.count && reportsComplete
     }
 
     /// The total number of bytes in the file.
@@ -160,16 +188,23 @@ final class GatedSource: ByteSource, @unchecked Sendable {
     }
 
     /// Reads available bytes or waits for the gate to open.
-    func read(at offset: Int64, into buffer: UnsafeMutableRawBufferPointer) throws -> Int {
+    func read(
+        at offset: Int64,
+        into buffer: UnsafeMutableRawBufferPointer,
+        isCancelled: @Sendable () -> Bool
+    ) throws -> Int {
         condition.lock()
         defer { condition.unlock() }
         while true {
-            if closed {
+            if closed || isCancelled() {
                 throw HSError.cancelled
             }
             let allowed = min(limit, data.count)
             if offset >= Int64(allowed) {
-                if allowed >= data.count {
+                if failAtLimit {
+                    throw HSError.unreachable
+                }
+                if allowed >= data.count && reportsComplete {
                     return 0
                 }
                 condition.wait()
@@ -184,6 +219,13 @@ final class GatedSource: ByteSource, @unchecked Sendable {
             }
             return count
         }
+    }
+
+    /// Wakes blocked readers so they can recheck cancellation.
+    func wakeReaders() {
+        condition.lock()
+        condition.broadcast()
+        condition.unlock()
     }
 
     /// Wakes blocked readers with cancellation.
@@ -225,10 +267,13 @@ actor FakePCMOutput: PCMOutput {
     private var baseTime: TimeInterval = 0
     private var rateStartClock: TimeInterval = 0
     private(set) var flushCount = 0
+    private(set) var rebuildCount = 0
     private(set) var setRateCalls: [RateCall] = []
     private(set) var enqueued: [EnqueuedBuffer] = []
     private(set) var totalQueuedSeconds: TimeInterval = 0
     private var suggestFlushNext = false
+    private var failEnqueueCount = 0
+    private var needsRebuild = false
 
     /// Creates a fake output driven by `clock`.
     init(clock: ManualClock) {
@@ -240,6 +285,11 @@ actor FakePCMOutput: PCMOutput {
 
     /// Enqueues one sample buffer, recording its timing.
     func enqueue(_ buffer: CMReadySampleBuffer<CMSampleBuffer.DynamicContent>) async -> PCMOutputEnqueueResult {
+        if failEnqueueCount > 0 {
+            failEnqueueCount -= 1
+            needsRebuild = true
+            return .failed(.invalid(detail: "The audio output failed."))
+        }
         let frames = Int(buffer.sampleCount)
         let pts = buffer.presentationTimeStamp.seconds
         let duration = buffer.duration.seconds
@@ -254,9 +304,18 @@ actor FakePCMOutput: PCMOutput {
         return .enqueued
     }
 
-    /// Counts a flush.
+    /// Counts a flush, rebuilding first when the output failed.
     func flush() async {
+        if needsRebuild {
+            await rebuild()
+        }
         flushCount += 1
+    }
+
+    /// Counts a rebuild.
+    func rebuild() async {
+        rebuildCount += 1
+        needsRebuild = false
     }
 
     /// Sets the rate and repositions the clock to the given time.
@@ -294,6 +353,11 @@ actor FakePCMOutput: PCMOutput {
     /// Makes the next enqueue report a suggested flush.
     func setSuggestFlushNext() {
         suggestFlushNext = true
+    }
+
+    /// Makes the next enqueue fail, counting consecutive calls.
+    func setFailNextEnqueue() {
+        failEnqueueCount += 1
     }
 
     /// The fake clock time in seconds.

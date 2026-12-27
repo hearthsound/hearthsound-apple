@@ -84,6 +84,8 @@ protocol PCMOutput: Sendable {
     func enqueue(_ buffer: CMReadySampleBuffer<CMSampleBuffer.DynamicContent>) async -> PCMOutputEnqueueResult
     /// Drops all queued audio.
     func flush() async
+    /// Recreates the output after a failure.
+    func rebuild() async
     /// Sets the playback rate, positioning the clock when needed.
     func setRate(_ rate: Double, at time: CMTime) async
     /// The current playback clock time.
@@ -196,22 +198,34 @@ actor SampleBufferOutput: PCMOutput {
     nonisolated let events: AsyncStream<PCMOutputEvent>
 
     private let continuation: AsyncStream<PCMOutputEvent>.Continuation
-    private let synchronizer: AVSampleBufferRenderSynchronizer
-    private let renderer: AVSampleBufferAudioRenderer
-    private let receiver: AVSampleBufferAudioRenderer.Receiver
+    private var synchronizer: AVSampleBufferRenderSynchronizer
+    private var renderer: AVSampleBufferAudioRenderer
+    private var receiver: AVSampleBufferAudioRenderer.Receiver
     private var observerTask: Task<Void, Never>?
+    private var needsRebuild = false
 
     /// Creates the output and adds its renderer to the synchronizer.
     init() {
         let (stream, continuation) = AsyncStream<PCMOutputEvent>.makeStream()
         events = stream
         self.continuation = continuation
+        let objects = Self.makeObjects()
+        synchronizer = objects.synchronizer
+        renderer = objects.renderer
+        receiver = objects.receiver
+    }
+
+    /// Creates the synchronizer, renderer and receiver as one set.
+    private static func makeObjects() -> (
+        synchronizer: AVSampleBufferRenderSynchronizer,
+        renderer: AVSampleBufferAudioRenderer,
+        receiver: AVSampleBufferAudioRenderer.Receiver
+    ) {
         let synchronizer = AVSampleBufferRenderSynchronizer()
-        let renderer = AVSampleBufferAudioRenderer()
         synchronizer.delaysRateChangeUntilHasSufficientMediaData = false
-        self.synchronizer = synchronizer
-        self.renderer = renderer
-        receiver = synchronizer.sampleBufferReceiver(adding: renderer)
+        let renderer = AVSampleBufferAudioRenderer()
+        let receiver = synchronizer.sampleBufferReceiver(adding: renderer)
+        return (synchronizer, renderer, receiver)
     }
 
     /// Enqueues one ready sample buffer.
@@ -236,19 +250,38 @@ actor SampleBufferOutput: PCMOutput {
             case .cancelledDueToFlush:
                 return .cancelled
             case .cancelledDueToError:
-                return .failed(.decoding)
+                needsRebuild = true
+                return .failed(.invalid(detail: "The audio output failed."))
             @unknown default:
-                return .failed(.decoding)
+                needsRebuild = true
+                return .failed(.invalid(detail: "The audio output failed."))
             }
+        } catch is CancellationError {
+            return .cancelled
         } catch {
-            return .failed(.decoding)
+            needsRebuild = true
+            return .failed(.invalid(detail: "The audio output failed."))
         }
     }
 
-    /// Drops all queued audio.
+    /// Drops all queued audio, recreating the output first when it failed.
     func flush() async {
+        if needsRebuild {
+            await rebuild()
+        }
         ensureObserver()
         receiver.flush()
+    }
+
+    /// Replaces the synchronizer, renderer and receiver after a failure.
+    func rebuild() async {
+        observerTask?.cancel()
+        observerTask = nil
+        let objects = Self.makeObjects()
+        synchronizer = objects.synchronizer
+        renderer = objects.renderer
+        receiver = objects.receiver
+        needsRebuild = false
     }
 
     /// Sets the playback rate.
@@ -271,14 +304,18 @@ actor SampleBufferOutput: PCMOutput {
 
     /// Translates receiver rendering events into output events.
     private func observeRenderingEvents() async {
-        for await event in receiver.renderingEventsAfterFinishedEnqueuing {
+        guard !Task.isCancelled else { return }
+        let current = receiver
+        for await event in current.renderingEventsAfterFinishedEnqueuing {
+            if Task.isCancelled { return }
             switch event {
             case .wasFlushedAutomatically(let time):
                 continuation.yield(.wasFlushedAutomatically(at: time))
             case .outputConfigurationChanged:
                 continuation.yield(.outputConfigurationChanged)
             case .failed:
-                continuation.yield(.failed(.decoding))
+                needsRebuild = true
+                continuation.yield(.failed(.invalid(detail: "The audio output failed.")))
             @unknown default:
                 break
             }
