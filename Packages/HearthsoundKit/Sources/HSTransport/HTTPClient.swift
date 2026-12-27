@@ -78,6 +78,7 @@ package final class HTTPClient: NSObject, @unchecked Sendable {
     private let log: HSLog
     private let lock = NSLock()
     private var session: URLSession!
+    private var isInvalidated = false
     private var dataStates: [Int: DataTaskState] = [:]
     private var streamStates: [Int: StreamTaskState] = [:]
 
@@ -109,8 +110,25 @@ package final class HTTPClient: NSObject, @unchecked Sendable {
     }
 
     /// Invalidates the session and cancels its tasks.
+    ///
+    /// Requests started afterwards fail with `HSError.cancelled`.
     package func invalidate() {
+        lock.lock()
+        isInvalidated = true
+        lock.unlock()
         session.invalidateAndCancel()
+    }
+
+    /// Creates a task, because `URLSession` raises an exception once invalidated.
+    ///
+    /// - Parameter request: The request to send.
+    /// - Returns: The suspended task.
+    /// - Throws: `HSError.cancelled` when the client was invalidated.
+    private func makeTask(for request: URLRequest) throws -> URLSessionDataTask {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !isInvalidated else { throw HSError.cancelled }
+        return session.dataTask(with: request)
     }
 
     /// Sends a request and returns the complete body and the response.
@@ -124,7 +142,7 @@ package final class HTTPClient: NSObject, @unchecked Sendable {
     /// - Returns: The body and the HTTP response.
     /// - Throws: An `HSError` when the request fails before a response completes.
     package func data(for request: URLRequest, limit: Int = 32 << 20) async throws -> DataResponse {
-        let task = session.dataTask(with: request)
+        let task = try makeTask(for: request)
         let identifier = task.taskIdentifier
         let state = DataTaskState(
             request: request,
@@ -136,7 +154,7 @@ package final class HTTPClient: NSObject, @unchecked Sendable {
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<DataResponse, any Error>) in
                 lock.lock()
-                if Task.isCancelled {
+                if Task.isCancelled || isInvalidated {
                     dataStates.removeValue(forKey: identifier)
                     lock.unlock()
                     task.cancel()
@@ -160,7 +178,7 @@ package final class HTTPClient: NSObject, @unchecked Sendable {
     /// - Returns: The response and the chunk stream.
     /// - Throws: An `HSError` when the request fails before a response arrives.
     package func stream(for request: URLRequest) async throws -> HTTPStream {
-        let task = session.dataTask(with: request)
+        let task = try makeTask(for: request)
         let identifier = task.taskIdentifier
         let (stream, continuation) = AsyncThrowingStream<Data, any Error>.makeStream()
         let state = StreamTaskState(
@@ -176,7 +194,7 @@ package final class HTTPClient: NSObject, @unchecked Sendable {
         let response = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (responseContinuation: CheckedContinuation<HTTPURLResponse, any Error>) in
                 lock.lock()
-                if Task.isCancelled {
+                if Task.isCancelled || isInvalidated {
                     streamStates.removeValue(forKey: identifier)
                     lock.unlock()
                     task.cancel()

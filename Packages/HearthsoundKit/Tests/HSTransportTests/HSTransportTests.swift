@@ -39,7 +39,7 @@ struct HSTransportTests {
         let server = StubServer { _ in
             StubResponse(status: 200, headers: ["Content-Type": "application/octet-stream"], body: .chunks([
                 .init(Data("first".utf8), delay: .zero),
-                .init(Data("second".utf8), delay: .milliseconds(500)),
+                .init(Data("second".utf8), delay: .seconds(3)),
             ]))
         }
         defer { server.stop() }
@@ -61,8 +61,17 @@ struct HSTransportTests {
         #expect(first == Data("first".utf8))
         #expect(second == Data("second".utf8))
         #expect(end == nil)
-        #expect(firstElapsed < .milliseconds(400))
-        #expect(totalElapsed >= .milliseconds(450))
+        #expect(firstElapsed < .milliseconds(2500))
+        #expect(totalElapsed >= .milliseconds(2900))
+    }
+
+    /// Checks that requests on an invalidated client fail instead of crashing.
+    @Test func requestsAfterInvalidateAreCancelled() async throws {
+        let client = HTTPClient(log: quietLog())
+        client.invalidate()
+        let request = URLRequest(url: try #require(URL(string: "http://127.0.0.1:9/")))
+        await #expect(throws: HSError.cancelled) { _ = try await client.data(for: request) }
+        await #expect(throws: HSError.cancelled) { _ = try await client.stream(for: request) }
     }
 
     /// Checks that cancelling a stream ends it with `HSError.cancelled`.
