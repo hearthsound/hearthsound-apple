@@ -1073,7 +1073,6 @@ public final class PlaybackController: MediaCommandHandling {
     /// Handles the end of a source.
     private func handleEnded(token expected: Int) {
         guard isCurrent(expected), let song = currentSong else { return }
-        reporter.finished(position: duration ?? position)
         if currentDelivery == .growing {
             let total = song.duration ?? duration
             if let total, position < total - Self.earlyEndTolerance {
@@ -1082,6 +1081,7 @@ public final class PlaybackController: MediaCommandHandling {
                 return
             }
         }
+        reporter.finished(position: duration ?? position)
         origin = .advanced
         if repeatMode == .one {
             isPlayRequested = true

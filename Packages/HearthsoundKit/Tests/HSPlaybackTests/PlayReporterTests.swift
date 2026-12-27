@@ -245,4 +245,54 @@ struct PlayReporterTests {
         try? await Task.sleep(for: .milliseconds(50))
         #expect(queueRequests().count == 1)
     }
+
+    /// Checks an early-ended growing stream counts one play across its reload.
+    @MainActor
+    @Test func earlyEndedGrowingStreamCountsOnce() async throws {
+        let harness = try PlaybackHarness { request in
+            if request.path.hasSuffix("/rest/getSong") {
+                return songResponse(id: "tr_1", contentType: "", suffix: "", duration: 180)
+            }
+            if request.path.hasSuffix("/rest/hsAcquire") {
+                return acquireResponse([
+                    #"{"id":"ac_g","targetId":"tr_1","state":"downloading","percent":10,"progressive":true}"#,
+                ])
+            }
+            if request.path.hasSuffix("/rest/stream") {
+                return audioResponse()
+            }
+            return envelope("")
+        }
+        defer { harness.shutdown() }
+
+        let remote = Song(
+            id: "tr_1",
+            title: "Growing",
+            artists: [],
+            duration: 180,
+            availability: .acquiring
+        )
+        harness.controller.play([remote], startingAt: 0)
+        await poll { harness.engine.loadRecords.count == 1 }
+        let token = try #require(harness.engine.loadRecords.first).item.token
+        harness.engine.emit(.playing, token: token)
+        await poll { harness.controller.phase == .playing }
+
+        // Past the halfway point the play counts once.
+        harness.engine.emit(.position(100, received: 120), token: token)
+        await poll { scrobbles(harness.server, submission: true).count == 1 }
+        await poll { harness.library.pendingPlays().isEmpty }
+
+        // The growing stream ends early and reloads from the start.
+        harness.engine.emit(.ended, token: token)
+        await poll { harness.controller.phase == .recovering }
+        await waitForDeadline(harness.clock, after: 0.5)
+        harness.clock.advance(by: .seconds(0.51))
+        await poll { harness.engine.loadRecords.count == 2 }
+        harness.engine.emit(.playing, token: token)
+        await poll { harness.controller.phase == .playing }
+        harness.engine.emit(.position(100, received: 120), token: token)
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(scrobbles(harness.server, submission: true).count == 1)
+    }
 }
