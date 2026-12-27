@@ -614,4 +614,27 @@ struct PlaybackControllerTests {
         #expect(harness.controller.phase == .paused)
         #expect(harness.engine.playCount == 0)
     }
+
+    /// Checks Ogg Vorbis is transcoded to Opus while an Opus file is streamed raw.
+    @MainActor
+    @Test func oggDeliveryFollowsSuffix() async throws {
+        for (suffix, expectedFormat) in [("ogg", "opus"), ("opus", "raw")] {
+            let harness = try PlaybackHarness { request in
+                if request.path.hasSuffix("/rest/getSong") {
+                    return songResponse(id: "tr_1", contentType: "audio/ogg", suffix: suffix)
+                }
+                if request.path.hasSuffix("/rest/stream") {
+                    return audioResponse()
+                }
+                return envelope("")
+            }
+            defer { harness.shutdown() }
+
+            let song = Song(id: "tr_1", title: "Ogg", artists: [], duration: 120, availability: .local)
+            harness.controller.play([song], startingAt: 0)
+            await poll { harness.server.requests.contains { $0.path.hasSuffix("/rest/stream") } }
+            let streamRequest = try #require(harness.server.requests.first { $0.path.hasSuffix("/rest/stream") })
+            #expect(streamRequest.queryValue("format") == expectedFormat)
+        }
+    }
 }

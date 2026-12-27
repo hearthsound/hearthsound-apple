@@ -13,7 +13,6 @@ package enum FormatPolicy {
         "audio/aiff",
         "audio/mp4",
         "audio/aac",
-        "audio/ogg",
     ]
 
     /// The content type of a server transcode and of a growing stream.
@@ -21,14 +20,19 @@ package enum FormatPolicy {
 
     /// The delivery for a stored file.
     ///
-    /// - Parameter contentType: The stored file's MIME type.
+    /// - Parameters:
+    ///   - contentType: The stored file's MIME type.
+    ///   - suffix: The file's lowercase suffix, which separates Ogg Vorbis from Ogg Opus.
     /// - Returns: `.raw` for the engine's supported formats, `.transcode` otherwise.
-    package static func delivery(contentType: String) -> Delivery {
+    package static func delivery(contentType: String, suffix: String) -> Delivery {
         let base = contentType
             .lowercased()
             .split(separator: ";", maxSplits: 1, omittingEmptySubsequences: true)
             .first
             .map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
+        if base == "audio/ogg" {
+            return suffix.lowercased() == "opus" ? .raw : .transcode
+        }
         return rawContentTypes.contains(base) ? .raw : .transcode
     }
 }

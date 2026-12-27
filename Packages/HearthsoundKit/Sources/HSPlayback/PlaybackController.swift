@@ -369,7 +369,7 @@ public final class PlaybackController: MediaCommandHandling {
     private func loadStored(file: StoredFile, token expected: Int, at start: TimeInterval) async {
         guard isCurrent(expected), let song = currentSong else { return }
         quality = file.quality
-        let delivery = FormatPolicy.delivery(contentType: file.contentType)
+        let delivery = FormatPolicy.delivery(contentType: file.contentType, suffix: file.suffix)
         do {
             if delivery == .raw {
                 let source = try makeRangedSource(songID: song.id)
