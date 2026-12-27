@@ -21,6 +21,7 @@ struct ArtworkView: View {
     let pointSize: CGFloat
 
     @State private var imageData: Data?
+    @State private var loadedID: String?
 
     /// Creates an artwork view for a song.
     ///
@@ -41,7 +42,7 @@ struct ArtworkView: View {
     var body: some View {
         Group {
             #if canImport(UIKit)
-            if let imageData, let image = UIImage(data: imageData) {
+            if loadedID == song.id, let imageData, let image = UIImage(data: imageData) {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFill()
@@ -57,9 +58,13 @@ struct ArtworkView: View {
         .task(id: song.id) {
             guard song.hasImage else {
                 imageData = nil
+                loadedID = nil
                 return
             }
-            imageData = await loader.image(for: song.id, size: pixelSize)
+            let loaded = await loader.image(for: song.id, size: pixelSize)
+            if Task.isCancelled { return }
+            imageData = loaded
+            loadedID = song.id
         }
         .accessibilityHidden(true)
     }
