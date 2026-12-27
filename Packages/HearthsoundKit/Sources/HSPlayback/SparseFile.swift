@@ -62,7 +62,7 @@ package final class SparseFile: @unchecked Sendable {
     }
 
     /// Writes bytes at an offset and marks that span received.
-    func write(_ data: Data, at offset: Int64) throws {
+    package func write(_ data: Data, at offset: Int64) throws {
         guard offset >= 0 else {
             throw HSError.invalid(detail: "The write offset is negative.")
         }
@@ -101,10 +101,14 @@ package final class SparseFile: @unchecked Sendable {
 
     /// Reads bytes at an offset, waiting for them when needed.
     ///
-    /// Returns 0 at the end of a complete file. Throws `HSError.cancelled` when
-    /// closed, the recorded failure for a missing span, or the first failure
-    /// that prevented the bytes from arriving.
-    func read(at offset: Int64, into buffer: UnsafeMutableRawBufferPointer) throws -> Int {
+    /// Returns 0 at the end of the file or when the offset is at the known total.
+    /// Throws `HSError.cancelled` when closed or cancelled, the recorded failure
+    /// for a missing span, or the first failure that prevented the bytes from arriving.
+    package func read(
+        at offset: Int64,
+        into buffer: UnsafeMutableRawBufferPointer,
+        isCancelled: @Sendable () -> Bool = { false }
+    ) throws -> Int {
         guard offset >= 0 else {
             throw HSError.invalid(detail: "The read offset is negative.")
         }
@@ -112,7 +116,7 @@ package final class SparseFile: @unchecked Sendable {
         condition.lock()
         defer { condition.unlock() }
         while true {
-            if closed { throw HSError.cancelled }
+            if closed || isCancelled() { throw HSError.cancelled }
             if let range = ranges.first(where: { $0.contains(offset) }) {
                 let end = min(range.upperBound, offset + Int64(buffer.count))
                 let count = Int(end - offset)
@@ -123,16 +127,21 @@ package final class SparseFile: @unchecked Sendable {
                 }
                 return result
             }
-            if complete {
-                if let total, offset >= total { return 0 }
-                return 0
-            }
+            if let total, offset >= total { return 0 }
+            if complete { return 0 }
             if let failure {
                 throw failure
             }
             onDemand?(offset)
             condition.wait()
         }
+    }
+
+    /// Wakes blocked readers so they can recheck cancellation.
+    package func wakeReaders() {
+        condition.lock()
+        condition.broadcast()
+        condition.unlock()
     }
 
     /// Blocks until the total length is known and returns it.
@@ -156,7 +165,7 @@ package final class SparseFile: @unchecked Sendable {
     }
 
     /// Whether the file is complete.
-    var isComplete: Bool {
+    package var isComplete: Bool {
         condition.lock()
         defer { condition.unlock() }
         return complete
@@ -177,7 +186,7 @@ package final class SparseFile: @unchecked Sendable {
     }
 
     /// Sets the total length once; returns false when a different one was known.
-    func setTotal(_ length: Int64) -> Bool {
+    package func setTotal(_ length: Int64) -> Bool {
         condition.lock()
         defer { condition.unlock() }
         if let total {
@@ -188,11 +197,11 @@ package final class SparseFile: @unchecked Sendable {
         return true
     }
 
-    /// The first offset below `limit` that is not yet received, or nil when covered.
-    func nextMissingOffset(limit: Int64?) -> Int64? {
+    /// The first offset at or after `from` below `limit` that is not yet received.
+    func nextMissingOffset(from start: Int64, limit: Int64?) -> Int64? {
         condition.lock()
         defer { condition.unlock() }
-        var offset: Int64 = 0
+        var offset = max(0, start)
         for range in ranges {
             if range.upperBound <= offset { continue }
             if range.lowerBound > offset { return offset }
@@ -234,7 +243,7 @@ package final class SparseFile: @unchecked Sendable {
     }
 
     /// Wakes blocked readers with `HSError.cancelled` and removes the file.
-    func close() {
+    package func close() {
         condition.lock()
         if !closed {
             closed = true

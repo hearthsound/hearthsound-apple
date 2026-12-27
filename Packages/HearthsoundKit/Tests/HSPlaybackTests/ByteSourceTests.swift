@@ -226,6 +226,111 @@ struct ByteSourceTests {
         reader.cancel()
     }
 
+    /// A read at the known total returns 0 before the rest of the file arrives.
+    @Test func readAtKnownTotalReturnsZeroWhileIncomplete() throws {
+        let fileURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hs-end-\(UUID().uuidString)")
+        let sparse = try SparseFile(url: fileURL)
+        defer { sparse.close() }
+        #expect(sparse.setTotal(1000))
+        #expect(!sparse.isComplete)
+        var buffer = [UInt8](repeating: 0, count: 16)
+        let count = try buffer.withUnsafeMutableBytes { raw in
+            try sparse.read(at: 1000, into: raw)
+        }
+        #expect(count == 0)
+    }
+
+    /// After a high offset read, later Range headers move forward before filling the gap.
+    @Test func forwardSeekFetchesAheadBeforeGap() async throws {
+        let original = makePattern(count: 500_000)
+        let server = StubServer { request in
+            guard let (requestedStart, requestedEnd) = parseRange(request.header("range")) else {
+                return StubResponse.data(original, status: 200, headers: ["Content-Type": "audio/flac"])
+            }
+            let start = min(requestedStart, Int64(original.count))
+            let end = min(min(requestedEnd, requestedStart + 49_999), Int64(original.count - 1))
+            let body = original.subdata(in: Int(start)..<Int(end + 1))
+            let delay: Duration = start == 0 ? .milliseconds(120) : .zero
+            return StubResponse.chunks(
+                [.init(body, delay: delay)],
+                status: 206,
+                headers: [
+                    "Content-Type": "audio/flac",
+                    "Content-Range": "bytes \(start)-\(end)/\(original.count)",
+                    "ETag": "\"v1\"",
+                    "Accept-Ranges": "bytes",
+                ]
+            )
+        }
+        defer { server.stop() }
+        let client = HTTPClient(log: HSLog { _, _ in })
+        defer { client.invalidate() }
+        let fileURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hs-forward-\(UUID().uuidString)")
+        let sparse = try SparseFile(url: fileURL)
+        let request = URLRequest(url: server.baseURL.appendingPathComponent("stream"))
+        let source = RangedSource(request: request, http: client, file: sparse)
+        defer { source.close() }
+
+        let probe = ReadProbe()
+        let reader = Task.detached {
+            do {
+                let data = try readBytes(source, offset: 400_000, count: 1000)
+                probe.set(data: data)
+            } catch let error as HSError {
+                probe.set(error: error)
+            } catch {
+                probe.set(error: .unreachable)
+            }
+        }
+        await poll { server.requests.count >= 3 }
+        await poll { probe.data != nil }
+        let starts = server.requests.compactMap { parseRange($0.header("range"))?.0 }
+        #expect(Array(starts.prefix(3)) == [0, 400_000, 450_000])
+        #expect(probe.data == original.subdata(in: 400_000..<401_000))
+        reader.cancel()
+    }
+
+    /// A cancelled blocked reader wakes but the sparse file stays usable.
+    @Test func cancelledReadWakesAndKeepsSourceUsable() async throws {
+        let fileURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hs-cancel-\(UUID().uuidString)")
+        let sparse = try SparseFile(url: fileURL)
+        defer { sparse.close() }
+        let cancelled = Locked(false)
+        let probe = ReadProbe()
+        let reader = Task.detached {
+            var buffer = [UInt8](repeating: 0, count: 4)
+            do {
+                let count = try buffer.withUnsafeMutableBytes { raw in
+                    try sparse.read(at: 0, into: raw, isCancelled: { cancelled.get() })
+                }
+                probe.set(data: Data(buffer.prefix(count)))
+            } catch let error as HSError {
+                probe.set(error: error)
+            } catch {
+                probe.set(error: .unreachable)
+            }
+        }
+        try? await Task.sleep(for: .milliseconds(40))
+        cancelled.set(true)
+        sparse.wakeReaders()
+        await poll { probe.error != nil }
+        #expect(probe.error == .cancelled)
+        #expect(probe.data == nil)
+
+        cancelled.set(false)
+        try sparse.write(Data([1, 2, 3, 4]), at: 0)
+        var output = [UInt8](repeating: 0, count: 4)
+        let count = try output.withUnsafeMutableBytes { raw in
+            try sparse.read(at: 0, into: raw)
+        }
+        #expect(count == 4)
+        #expect(output == [1, 2, 3, 4])
+        reader.cancel()
+    }
+
     /// Checks a first 200 without a Content-Length fails with decoding.
     @Test func first200WithoutLengthFails() async throws {
         let server = StubServer { _ in

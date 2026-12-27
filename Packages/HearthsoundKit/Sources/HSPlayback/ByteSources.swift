@@ -53,8 +53,17 @@ package final class RangedSource: ByteSource, @unchecked Sendable {
     }
 
     /// Reads bytes at a song offset, waiting for the fetcher when needed.
-    package func read(at offset: Int64, into buffer: UnsafeMutableRawBufferPointer) throws -> Int {
-        try file.read(at: offset, into: buffer)
+    package func read(
+        at offset: Int64,
+        into buffer: UnsafeMutableRawBufferPointer,
+        isCancelled: @Sendable () -> Bool
+    ) throws -> Int {
+        try file.read(at: offset, into: buffer, isCancelled: isCancelled)
+    }
+
+    /// Wakes blocked readers so they can recheck cancellation.
+    package func wakeReaders() {
+        file.wakeReaders()
     }
 
     /// Wakes blocked readers with `HSError.cancelled` and removes the file.
@@ -104,26 +113,36 @@ package final class RangedSource: ByteSource, @unchecked Sendable {
     /// Runs the fetch loop until the file is complete, a failure is recorded,
     /// or the source is closed.
     private func run() async {
+        var cursor: Int64 = 0
         while !isClosed {
             if let target = takeJumpTarget() {
                 if let total = file.knownTotal(), target >= total { continue }
                 if file.isCovered(offset: target) { continue }
-                if !(await fetch(startingAt: target)) { return }
+                guard let next = await fetch(startingAt: target) else { return }
+                cursor = next
                 continue
             }
-            let total = file.knownTotal()
-            if let start = file.nextMissingOffset(limit: total) {
-                if !(await fetch(startingAt: start)) { return }
-            } else {
-                file.markCompleteIfCovered()
-                return
+            var total = file.knownTotal()
+            if let start = file.nextMissingOffset(from: cursor, limit: total) {
+                guard let next = await fetch(startingAt: start) else { return }
+                cursor = next
+                continue
             }
+            cursor = 0
+            total = file.knownTotal()
+            if let start = file.nextMissingOffset(from: cursor, limit: total) {
+                guard let next = await fetch(startingAt: start) else { return }
+                cursor = next
+                continue
+            }
+            file.markCompleteIfCovered()
+            return
         }
     }
 
-    /// Fetches one range starting at an offset; returns false to stop the loop.
-    private func fetch(startingAt start: Int64) async -> Bool {
-        if isClosed { return false }
+    /// Fetches one range starting at an offset; returns the next cursor, or nil to stop.
+    private func fetch(startingAt start: Int64) async -> Int64? {
+        if isClosed { return nil }
         var request = self.request
         request.setValue(
             "bytes=\(start)-\(start + Self.chunkSize - 1)",
@@ -138,7 +157,7 @@ package final class RangedSource: ByteSource, @unchecked Sendable {
             let stream = try await http.stream(for: request)
             guard attachStream(stream) else {
                 stream.cancel()
-                return false
+                return nil
             }
             defer { clearCurrentStream(stream) }
 
@@ -148,13 +167,13 @@ package final class RangedSource: ByteSource, @unchecked Sendable {
                 guard let range = Self.contentRange(from: response) else {
                     stream.cancel()
                     file.markFailure(.decoding)
-                    return false
+                    return nil
                 }
                 noteResponse(etag: HTTPHeaderLookup.value("ETag", in: response))
                 guard file.setTotal(range.total) else {
                     stream.cancel()
                     file.markFailure(.sourceReplaced)
-                    return false
+                    return nil
                 }
                 var offset = range.start
                 for try await chunk in stream.chunks {
@@ -162,12 +181,12 @@ package final class RangedSource: ByteSource, @unchecked Sendable {
                     try file.write(chunk, at: offset)
                     offset += Int64(chunk.count)
                 }
-                return true
+                return offset
             case 200:
                 if !state.first {
                     stream.cancel()
                     file.markFailure(.sourceReplaced)
-                    return false
+                    return nil
                 }
                 guard let lengthText = HTTPHeaderLookup.value("Content-Length", in: response),
                       let total = Int64(lengthText.trimmingCharacters(in: .whitespaces)),
@@ -175,13 +194,13 @@ package final class RangedSource: ByteSource, @unchecked Sendable {
                 else {
                     stream.cancel()
                     file.markFailure(.decoding)
-                    return false
+                    return nil
                 }
                 noteResponse(etag: nil)
                 guard file.setTotal(total) else {
                     stream.cancel()
                     file.markFailure(.sourceReplaced)
-                    return false
+                    return nil
                 }
                 var offset: Int64 = 0
                 for try await chunk in stream.chunks {
@@ -189,20 +208,20 @@ package final class RangedSource: ByteSource, @unchecked Sendable {
                     try file.write(chunk, at: offset)
                     offset += Int64(chunk.count)
                 }
-                return true
+                return offset
             default:
                 stream.cancel()
                 file.markFailure(RestClient.failure(for: response))
-                return false
+                return nil
             }
         } catch let error as HSError {
-            if error == .cancelled && isClosed { return false }
+            if error == .cancelled && isClosed { return nil }
             file.markFailure(error)
-            return false
+            return nil
         } catch {
-            if isClosed { return false }
+            if isClosed { return nil }
             file.markFailure(.unreachable)
-            return false
+            return nil
         }
     }
 
@@ -310,8 +329,17 @@ package final class LinearSource: ByteSource, @unchecked Sendable {
     }
 
     /// Reads bytes up to the received end, waiting for more.
-    package func read(at offset: Int64, into buffer: UnsafeMutableRawBufferPointer) throws -> Int {
-        try file.read(at: offset, into: buffer)
+    package func read(
+        at offset: Int64,
+        into buffer: UnsafeMutableRawBufferPointer,
+        isCancelled: @Sendable () -> Bool
+    ) throws -> Int {
+        try file.read(at: offset, into: buffer, isCancelled: isCancelled)
+    }
+
+    /// Wakes blocked readers so they can recheck cancellation.
+    package func wakeReaders() {
+        file.wakeReaders()
     }
 
     /// Wakes blocked readers with `HSError.cancelled` and removes the file.
@@ -419,8 +447,17 @@ package final class FileSource: ByteSource, @unchecked Sendable {
     }
 
     /// Reads bytes at an offset.
-    package func read(at offset: Int64, into buffer: UnsafeMutableRawBufferPointer) throws -> Int {
-        try file.read(at: offset, into: buffer)
+    package func read(
+        at offset: Int64,
+        into buffer: UnsafeMutableRawBufferPointer,
+        isCancelled: @Sendable () -> Bool
+    ) throws -> Int {
+        try file.read(at: offset, into: buffer, isCancelled: isCancelled)
+    }
+
+    /// Wakes blocked readers so they can recheck cancellation.
+    package func wakeReaders() {
+        file.wakeReaders()
     }
 
     /// Wakes blocked readers with `HSError.cancelled` and removes the file.
