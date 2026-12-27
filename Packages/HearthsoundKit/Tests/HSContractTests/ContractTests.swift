@@ -195,6 +195,64 @@ struct ContractTests {
         await eventStream.finishSignals()
         await eventStream.stop()
 
+        // Library endpoints against the seeded library.
+        let playlists = try await rest.playlists()
+        let testPlaylist = try #require(playlists.first { $0.name == "Test Playlist" })
+        #expect(testPlaylist.songCount == 11)
+        #expect(!testPlaylist.changed.isEmpty)
+        let toneOrder = [
+            "Tone flac", "Tone mp3", "Tone aac", "Tone alac", "Tone vorbis",
+            "Tone opus", "Tone wav", "Tone aiff", "Tone wavpack", "Tone flac 96", "Tone surround",
+        ]
+        let playlistSongs = try await native.songs(in: .playlist(testPlaylist.id))
+        #expect(playlistSongs.map(\.title) == toneOrder)
+        #expect(playlistSongs.allSatisfy { $0.availability.isStored && $0.hasImage })
+
+        let albums = try await rest.albums(offset: 0, count: 500)
+        let formats = try #require(albums.first { $0.title == "Formats" })
+        #expect(!formats.artistIDs.isEmpty)
+        #expect(formats.sortName != nil)
+        let formatSongs = try await native.songs(in: .album(formats.id))
+        #expect(Set(formatSongs.map(\.title)) == Set(toneOrder))
+
+        let artists = try await rest.artists()
+        let testTones = try #require(artists.first { $0.name == "Test Tones" })
+        #expect(!testTones.indexTitle.isEmpty)
+        let artistSongs = try await native.songs(in: .artist(testTones.id))
+        #expect(artistSongs.count >= 11)
+        #expect(artistSongs.contains { $0.title == "Tone flac" })
+
+        let liked = try await native.songs(in: .liked)
+        #expect(liked.contains { $0.title == "Tone flac" })
+        #expect(liked.contains { $0.title == "Tone mp3" })
+
+        let recent = try await native.recentItems()
+        #expect(recent.contains { $0.kind == .playlist && $0.itemID == testPlaylist.id })
+        let fixtureAlbumID = try #require(fixtureOne.albumID)
+        #expect(recent.contains { $0.kind == .album && $0.itemID == fixtureAlbumID })
+
+        // Recording a recent item adds it to the list.
+        try await native.recordRecent(.artist(testTones.id))
+        let recentAfterRecord = try await native.recentItems()
+        #expect(recentAfterRecord.contains { $0.kind == .artist && $0.itemID == testTones.id })
+
+        // Playback reports succeed without recording plays; a submitted scrobble
+        // raises the song's play count by one.
+        try await rest.reportPlayback(id: flacSong.id, state: .starting, position: 0, ignoresScrobble: true)
+        try await rest.reportPlayback(id: flacSong.id, state: .playing, position: 5, ignoresScrobble: true)
+        try await rest.reportPlayback(id: flacSong.id, state: .stopped, position: 6, ignoresScrobble: true)
+        let countBefore = try await playCount(songID: flacSong.id, connection: connection, http: http)
+        try await rest.scrobble(id: flacSong.id, submission: false, at: Date())
+        let countAfterStart = try await playCount(songID: flacSong.id, connection: connection, http: http)
+        #expect(countAfterStart == countBefore)
+        try await rest.scrobble(id: flacSong.id, submission: true, at: Date())
+        let countAfterPlay = try await playCount(songID: flacSong.id, connection: connection, http: http)
+        #expect(countAfterPlay == countBefore + 1)
+
+        // Declaring the queue with a following song is accepted.
+        let mp3Song = try #require(toneResults.songs.first { $0.title == "Tone mp3" })
+        try await rest.setQueue(current: flacSong.id, next: [mp3Song.id])
+
         // Revoking the key invalidates it.
         try await native.revokeKey(id: keyID)
         do {
@@ -203,6 +261,38 @@ struct ContractTests {
         } catch let error as HSError {
             #expect(error == .unauthorized)
         }
+    }
+
+    /// Reads a song's play count from the REST `getSong` answer.
+    ///
+    /// - Parameters:
+    ///   - songID: The song's client id.
+    ///   - connection: The server connection.
+    ///   - http: The HTTP client.
+    /// - Returns: The song's play count.
+    private func playCount(
+        songID: String,
+        connection: ServerConnection,
+        http: HTTPClient
+    ) async throws -> Int {
+        let request = connection.rest("getSong", [("id", songID)])
+        let (data, response) = try await http.data(for: request)
+        #expect(response.statusCode == 200)
+        struct Envelope: Decodable {
+            struct Body: Decodable {
+                struct Song: Decodable {
+                    let playCount: Int?
+                }
+                let song: Song?
+            }
+            let response: Body
+
+            enum CodingKeys: String, CodingKey {
+                case response = "subsonic-response"
+            }
+        }
+        let envelope = try JSONDecoder().decode(Envelope.self, from: data)
+        return envelope.response.song?.playCount ?? 0
     }
 
     /// Polls an acquisition until the predicate matches or the timeout passes.
