@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // ConnectView: the onboarding screen for connecting to a Hearthsound server.
 import Foundation
+import HSDesign
 import HSModel
 import HSScreens
 import SwiftUI
@@ -52,10 +53,8 @@ struct ConnectView: View {
                 .autocorrectionDisabled()
                 .keyboardType(.URL)
                 .accessibilityIdentifier("connect.address")
-                Button {
+                AccentButton(Text("Connect", bundle: #bundle)) {
                     model.connect()
-                } label: {
-                    Text("Connect", bundle: #bundle)
                 }
                 .accessibilityIdentifier("connect.button")
                 .disabled(
@@ -199,12 +198,9 @@ private struct CertificateSheet: View {
                     Text("Compare this fingerprint with the one shown by your server before trusting it.", bundle: #bundle)
                 }
                 Section {
-                    Button {
+                    AccentButton(Text("Trust", bundle: #bundle)) {
                         onTrust()
-                    } label: {
-                        Text("Trust", bundle: #bundle)
                     }
-                    .buttonStyle(.borderedProminent)
                     .accessibilityIdentifier("certificate.trust")
                     Button(role: .cancel) {
                         onCancel()

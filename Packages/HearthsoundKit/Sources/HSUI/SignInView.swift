@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // SignInView: the username/password and API key sign-in form.
 import Foundation
+import HSDesign
 import HSScreens
 import Observation
 import SwiftUI
@@ -38,10 +39,8 @@ struct SignInView: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .accessibilityIdentifier("signin.apiKey")
-                    Button {
+                    AccentButton(Text("Sign In", bundle: #bundle)) {
                         model.signInWithAPIKey()
-                    } label: {
-                        Text("Sign In", bundle: #bundle)
                     }
                     .disabled(!model.canSubmit)
                     .accessibilityIdentifier("signin.button")
@@ -76,10 +75,8 @@ struct SignInView: View {
                     }
                     .textContentType(.password)
                     .accessibilityIdentifier("signin.password")
-                    Button {
+                    AccentButton(Text("Sign In", bundle: #bundle)) {
                         model.signIn()
-                    } label: {
-                        Text("Sign In", bundle: #bundle)
                     }
                     .disabled(!model.canSubmit)
                     .accessibilityIdentifier("signin.button")

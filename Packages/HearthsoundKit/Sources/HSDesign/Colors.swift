@@ -12,7 +12,7 @@ extension Color {
 
     /// Accent for running status and the main action background.
     public static var hsRunning: Color {
-        .accentColor
+        Color("AccentColor", bundle: .module)
     }
 
     /// Failure and error states.

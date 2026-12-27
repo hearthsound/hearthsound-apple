@@ -29,6 +29,7 @@ public struct AppView: View {
                 failedView
             }
         }
+        .tint(Color.primary)
     }
 
     /// The screen shown when the saved account key could not be read.
