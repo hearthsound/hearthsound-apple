@@ -1340,6 +1340,11 @@ struct PlaybackControllerTests {
         let mediaDirectory = MediaDirectory(accountID: "second", cachesDirectory: harness.directory)
         try mediaDirectory.prepare()
         let media = FakeMediaPublisher()
+        let library = LibraryStore(
+            accountID: "second",
+            supportDirectory: harness.directory,
+            log: HSLog { _, _ in }
+        )
         let second = PlaybackController(
             engine: harness.engine,
             session: harness.session,
@@ -1347,6 +1352,7 @@ struct PlaybackControllerTests {
             rest: rest,
             canAcquire: true,
             mediaDirectory: mediaDirectory,
+            library: library,
             http: harness.client,
             clock: harness.clock
         )

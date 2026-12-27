@@ -14,6 +14,16 @@ package enum Delivery: Sendable, Hashable {
     case growing
 }
 
+/// The state a playback report tells the server.
+package enum PlaybackReportState: String, Sendable {
+    /// The song is loading and about to play.
+    case starting
+    /// The song is playing.
+    case playing
+    /// The song stopped, paused, ended or failed.
+    case stopped
+}
+
 /// What the server knows about one entity.
 package struct AvailabilityEntry: Sendable, Hashable {
     /// The entity's client id.
@@ -337,6 +347,63 @@ package struct RestClient: Sendable {
             }
         }
         return result
+    }
+
+    /// Reports that a song started or that a play should be recorded.
+    ///
+    /// - Parameters:
+    ///   - id: The song's client id.
+    ///   - submission: Whether the play is complete enough for the server to record it.
+    ///   - at: When the song started playing.
+    /// - Throws: `HSError` when the request fails.
+    package func scrobble(id: String, submission: Bool, at: Date) async throws {
+        let milliseconds = Int64((at.timeIntervalSince1970 * 1000).rounded())
+        _ = try await send(connection.rest("scrobble", [
+            ("id", id),
+            ("submission", submission ? "true" : "false"),
+            ("time", String(milliseconds)),
+        ]))
+    }
+
+    /// Reports what the player is doing with a song.
+    ///
+    /// - Parameters:
+    ///   - id: The song's client id.
+    ///   - state: The playback state.
+    ///   - position: How far into the song playback is, in seconds.
+    ///   - ignoresScrobble: Whether the server must not record a play from this report.
+    /// - Throws: `HSError` when the request fails.
+    package func reportPlayback(
+        id: String,
+        state: PlaybackReportState,
+        position: TimeInterval,
+        ignoresScrobble: Bool
+    ) async throws {
+        let milliseconds = max(0, Int64((position * 1000).rounded()))
+        _ = try await send(connection.rest("reportPlayback", [
+            ("mediaId", id),
+            ("mediaType", "song"),
+            ("positionMs", String(milliseconds)),
+            ("state", state.rawValue),
+            ("ignoreScrobble", ignoresScrobble ? "true" : "false"),
+        ]))
+    }
+
+    /// Tells the server which songs play now and follow, for its prefetch scheduler.
+    ///
+    /// - Parameters:
+    ///   - current: The playing song's client id.
+    ///   - next: The client ids of the songs that follow, in order.
+    /// - Throws: `HSError` when the request fails.
+    package func setQueue(current: String, next: [String]) async throws {
+        var params: [(String, String)] = [
+            ("current", current),
+            ("client", connection.clientName),
+        ]
+        for id in next {
+            params.append(("next", id))
+        }
+        _ = try await send(connection.rest("hsSetQueue", params))
     }
 
     /// Builds a GET request for a media stream in the requested delivery.

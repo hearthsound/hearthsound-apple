@@ -101,7 +101,7 @@ package final class SearchModel {
         if !target.availability.isStored {
             guard canAcquire, AcquisitionService.isAvailable else { return }
         }
-        playback.play(songs, startingAt: index)
+        playback.play(songs, startingAt: index, source: .track(target.id))
     }
 
     /// Updates rows from an event.

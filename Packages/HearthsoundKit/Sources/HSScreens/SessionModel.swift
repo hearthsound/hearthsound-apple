@@ -108,6 +108,12 @@ package final class SessionModel {
             cachesDirectory: dependencies.cachesDirectory
         )
         try? mediaDirectory.prepare()
+        let library = LibraryStore(
+            accountID: account.id,
+            supportDirectory: dependencies.supportDirectory,
+            log: log
+        )
+        self.library = library
         let playback = PlaybackController(
             engine: dependencies.engine,
             session: dependencies.session,
@@ -115,6 +121,7 @@ package final class SessionModel {
             rest: rest,
             canAcquire: account.canAcquire,
             mediaDirectory: mediaDirectory,
+            library: library,
             http: http,
             clock: clock
         )
@@ -131,12 +138,6 @@ package final class SessionModel {
             log: log
         )
         self.search = search
-        let library = LibraryStore(
-            accountID: account.id,
-            supportDirectory: dependencies.supportDirectory,
-            log: log
-        )
-        self.library = library
         let sync = LibrarySync(native: native, rest: rest, store: library, clock: clock)
         self.sync = sync
         self.events = EventStream(connection: connection, http: http, clock: clock, log: log)
@@ -147,6 +148,9 @@ package final class SessionModel {
         }
         playback.onUnauthorized = { [weak self] in
             self?.openReauthentication()
+        }
+        playback.onPicked = { [weak self] source in
+            self?.recordPicked(source)
         }
         search.onUnauthorized = { [weak self] in
             self?.openReauthentication()
@@ -166,7 +170,17 @@ package final class SessionModel {
             guard let self else { return }
             await events.start()
         }
+        playback.drainPendingPlays()
         startRefresh()
+    }
+
+    /// Records a picked source in Recently Played and refreshes that list.
+    private func recordPicked(_ source: PlaySource) {
+        Task { [weak self] in
+            guard let self else { return }
+            _ = try? await self.native.recordRecent(source)
+            _ = await self.sync.refresh(.recent)
+        }
     }
 
     /// The scene became active: start the events and reconnect at once.
@@ -279,6 +293,7 @@ package final class SessionModel {
             connectionStatus = .online
             startRefresh()
             sync.refreshAll()
+            playback.drainPendingPlays()
         case .disconnected:
             do {
                 try await rest.ping()

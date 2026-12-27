@@ -90,6 +90,8 @@ public final class PlaybackController: MediaCommandHandling {
 
     /// Called when the server rejects the API key during playback work.
     package var onUnauthorized: (() -> Void)?
+    /// Called when a picked queue starts, with where it came from.
+    package var onPicked: ((PlaySource) -> Void)?
     /// Loads artwork bytes for a song id and pixel size.
     package var artworkProvider: (@Sendable (String, Int) async -> Data?)? {
         didSet { publishNowPlaying() }
@@ -105,6 +107,7 @@ public final class PlaybackController: MediaCommandHandling {
     private let http: HTTPClient
     private let clock: any HSTiming
     private let acquisition: AcquisitionService
+    private let reporter: PlayReporter
 
     private var connectionRevision = 0
     private var sourceRevision = 0
@@ -139,8 +142,10 @@ public final class PlaybackController: MediaCommandHandling {
     ///   - rest: The REST client for song lookup and stream requests.
     ///   - canAcquire: Whether the signed-in account may acquire remote songs.
     ///   - mediaDirectory: The cache directory for fetched audio files.
+    ///   - library: The library store holding pending plays.
     ///   - http: The HTTP client for streaming sources.
     ///   - clock: The clock for retries and deactivation.
+    ///   - now: The wall clock for play start times.
     package init(
         engine: any AudioEngine,
         session: any AudioSessionControlling,
@@ -148,8 +153,10 @@ public final class PlaybackController: MediaCommandHandling {
         rest: RestClient,
         canAcquire: Bool,
         mediaDirectory: MediaDirectory,
+        library: LibraryStore,
         http: HTTPClient,
-        clock: any HSTiming = SystemTiming()
+        clock: any HSTiming = SystemTiming(),
+        now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.engine = engine
         self.session = session
@@ -160,6 +167,7 @@ public final class PlaybackController: MediaCommandHandling {
         self.http = http
         self.clock = clock
         self.acquisition = AcquisitionService(rest: rest, clock: clock)
+        self.reporter = PlayReporter(rest: rest, store: library, clock: clock, now: now)
 
         self.acquisition.onChange = { [weak self] status in
             self?.acquisitionChanged(status)
@@ -181,13 +189,17 @@ public final class PlaybackController: MediaCommandHandling {
     /// - Parameters:
     ///   - songs: The songs to queue.
     ///   - startingAt: The index of the first song, clamped to the queue.
-    public func play(_ songs: [Song], startingAt: Int) {
+    ///   - source: Where the queue came from, for Recently Played.
+    public func play(_ songs: [Song], startingAt: Int, source: PlaySource? = nil) {
         guard !songs.isEmpty else { return }
         let index = min(max(startingAt, 0), songs.count - 1)
         queue = Queue(items: songs, currentIndex: index)
         origin = .picked
         skippedCount = 0
         isPlayRequested = true
+        if let source {
+            onPicked?(source)
+        }
         startCurrentSong(acquisitionRetry: false)
     }
 
@@ -220,6 +232,7 @@ public final class PlaybackController: MediaCommandHandling {
         switch phase {
         case .playing, .buffering:
             setPhase(.paused)
+            reporter.paused(position: position)
             enqueueEngine { [engine = self.engine] in
                 await engine.pause()
             }
@@ -315,6 +328,12 @@ public final class PlaybackController: MediaCommandHandling {
         rest = updated
         connectionRevision += 1
         acquisition.updateRest(updated)
+        reporter.updateRest(updated)
+    }
+
+    /// Sends counted plays that wait for the network, oldest first.
+    package func drainPendingPlays() {
+        reporter.drain()
     }
 
     /// Stops playback for good when the account signs out.
@@ -345,6 +364,7 @@ public final class PlaybackController: MediaCommandHandling {
             return
         }
         let song = queue.items[index]
+        reporter.finished(position: position)
         token += 1
         cancelTasks()
         acquisition.leave()
@@ -365,6 +385,7 @@ public final class PlaybackController: MediaCommandHandling {
         }
         phase = .resolving
         publishNowPlaying()
+        reportQueue()
         let expected = token
         resolveTask = Task { [weak self] in
             await self?.resolve(song: song, token: expected)
@@ -657,6 +678,9 @@ public final class PlaybackController: MediaCommandHandling {
             guard isPlayRequested else { break }
             cancelDeactivation()
             setPhase(.playing)
+            if let song = currentSong {
+                reporter.started(token: token, song: song)
+            }
         case .paused:
             guard !isPlayRequested else { break }
             if phase != .paused {
@@ -666,6 +690,7 @@ public final class PlaybackController: MediaCommandHandling {
         case .position(let value, let receivedValue):
             position = value
             received = receivedValue
+            reporter.moved(token: token, position: value, duration: duration)
             if value > 0 {
                 skippedCount = 0
             }
@@ -685,6 +710,7 @@ public final class PlaybackController: MediaCommandHandling {
     /// Handles the end of a source.
     private func handleEnded(token expected: Int) {
         guard isCurrent(expected), let song = currentSong else { return }
+        reporter.finished(position: duration ?? position)
         if currentDelivery == .growing {
             let total = song.duration ?? duration
             if let total, position < total - Self.earlyEndTolerance {
@@ -920,6 +946,7 @@ public final class PlaybackController: MediaCommandHandling {
             isPlayRequested = false
             if phase == .playing || phase == .buffering {
                 setPhase(.paused)
+                reporter.paused(position: position)
                 enqueueEngine { [engine = self.engine] in
                     await engine.pause()
                 }
@@ -937,6 +964,7 @@ public final class PlaybackController: MediaCommandHandling {
             isPlayRequested = false
             if phase == .playing || phase == .buffering {
                 setPhase(.paused)
+                reporter.paused(position: position)
                 enqueueEngine { [engine = self.engine] in
                     await engine.pause()
                 }
@@ -1011,6 +1039,7 @@ public final class PlaybackController: MediaCommandHandling {
             next()
             return
         }
+        reporter.finished(position: position)
         token += 1
         cancelTasks()
         acquisition.clear()
@@ -1025,6 +1054,8 @@ public final class PlaybackController: MediaCommandHandling {
 
     /// Ends playback at the end of the queue or on stop.
     private func endPlayback() {
+        reporter.finished(position: position)
+        reporter.queueChanged(current: nil, next: [])
         token += 1
         cancelTasks()
         acquisition.clear()
@@ -1098,6 +1129,17 @@ public final class PlaybackController: MediaCommandHandling {
     /// Whether a generation token still belongs to the current song.
     private func isCurrent(_ expected: Int) -> Bool {
         expected == token && currentSong != nil
+    }
+
+    /// Declares the current and upcoming songs of the queue to the server.
+    private func reportQueue() {
+        guard let index = queue.currentIndex, queue.items.indices.contains(index) else {
+            reporter.queueChanged(current: nil, next: [])
+            return
+        }
+        let current = queue.items[index].id
+        let following = queue.items[(index + 1)...].map(\.id)
+        reporter.queueChanged(current: current, next: following)
     }
 
     /// Cancels every per-song task.

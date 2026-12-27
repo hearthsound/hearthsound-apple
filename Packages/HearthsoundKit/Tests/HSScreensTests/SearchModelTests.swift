@@ -54,6 +54,11 @@ struct SearchModelTests {
             rest: rest,
             canAcquire: account.canAcquire,
             mediaDirectory: MediaDirectory(accountID: "search", cachesDirectory: harness.cachesDirectory),
+            library: LibraryStore(
+                accountID: "search",
+                supportDirectory: harness.supportDirectory,
+                log: HSLog { _, _ in }
+            ),
             http: harness.client,
             clock: harness.clock
         )
@@ -136,6 +141,11 @@ struct SearchModelTests {
             rest: rest,
             canAcquire: account.canAcquire,
             mediaDirectory: MediaDirectory(accountID: "search", cachesDirectory: harness.cachesDirectory),
+            library: LibraryStore(
+                accountID: "search",
+                supportDirectory: harness.supportDirectory,
+                log: HSLog { _, _ in }
+            ),
             http: harness.client,
             clock: harness.clock
         )
@@ -186,6 +196,11 @@ struct SearchModelTests {
             rest: rest,
             canAcquire: account.canAcquire,
             mediaDirectory: MediaDirectory(accountID: "search", cachesDirectory: harness.cachesDirectory),
+            library: LibraryStore(
+                accountID: "search",
+                supportDirectory: harness.supportDirectory,
+                log: HSLog { _, _ in }
+            ),
             http: harness.client,
             clock: harness.clock
         )

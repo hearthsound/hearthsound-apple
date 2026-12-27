@@ -701,4 +701,60 @@ struct SessionTests {
         #expect(firstSongs ?? nil == [stored])
         await session.signOut()
     }
+
+    /// Checks a stored pending play is sent once the event stream connects.
+    @MainActor
+    @Test func pendingPlaySentWhenStreamConnects() async throws {
+        let connected = Locked(false)
+        let harness = try ScreensHarness { request in
+            switch request.path {
+            case "/api/v1/auth/session":
+                return json(sessionResponseJSON)
+            case "/api/v1/system/info":
+                return json(systemInfoJSON())
+            case "/api/v1/events":
+                connected.set(true)
+                return StubResponse(
+                    status: 200,
+                    headers: ["Content-Type": "text/event-stream"],
+                    body: .chunks([.init(Data(": keepalive\n\n".utf8), delay: .seconds(10))])
+                )
+            case "/rest/scrobble":
+                if connected.get() {
+                    return restEnvelope("")
+                }
+                return json("{}", status: 503)
+            default:
+                return json("{}", status: 404)
+            }
+        }
+        defer { harness.shutdown() }
+        let account = sampleAccount(address: harness.server.baseURL)
+        _ = try await harness.accountStore.save(account)
+        try harness.secrets.setSecret("hs_key", for: account.id)
+        let session = SessionModel(
+            account: account,
+            key: "hs_key",
+            clientName: "hearthsound-ios-test",
+            dependencies: harness.dependencies,
+            http: harness.client,
+            trustPolicy: harness.trustPolicy,
+            accountStore: harness.accountStore,
+            clock: harness.clock
+        )
+        await session.library.addPlay(PendingPlay(
+            id: "play-1",
+            songID: "tr_1",
+            startedAt: Date(),
+            attempts: 0
+        ))
+        session.start()
+        await poll { session.library.pendingPlays().isEmpty }
+        #expect(connected.get())
+        let sent = harness.server.requests.filter {
+            $0.path == "/rest/scrobble" && $0.formValues.contains { $0.name == "submission" && $0.value == "true" }
+        }
+        #expect(sent.contains { $0.formValues.contains { $0.name == "id" && $0.value == "tr_1" } })
+        await session.signOut()
+    }
 }

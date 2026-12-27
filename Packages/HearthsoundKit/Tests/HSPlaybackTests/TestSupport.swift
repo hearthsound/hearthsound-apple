@@ -121,6 +121,7 @@ final class PlaybackHarness {
     let media: FakeMediaPublisher
     let clock: ManualClock
     let controller: PlaybackController
+    let library: LibraryStore
     let directory: URL
 
     /// Creates a harness around a stub handler.
@@ -165,6 +166,12 @@ final class PlaybackHarness {
         let rest = RestClient(connection: connection, http: client)
         let mediaDirectory = MediaDirectory(accountID: resolvedAccount.id, cachesDirectory: directory)
         try mediaDirectory.prepare()
+        let library = LibraryStore(
+            accountID: resolvedAccount.id,
+            supportDirectory: directory,
+            log: HSLog { _, _ in }
+        )
+        self.library = library
         self.controller = PlaybackController(
             engine: engine,
             session: session,
@@ -172,6 +179,7 @@ final class PlaybackHarness {
             rest: rest,
             canAcquire: resolvedAccount.canAcquire,
             mediaDirectory: mediaDirectory,
+            library: library,
             http: client,
             clock: clock
         )
