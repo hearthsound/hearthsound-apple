@@ -29,6 +29,8 @@ package final class CarScreenModel {
     private let limits: @MainActor () -> CarLimits
     private var isActive = false
     private var latest: Latest?
+    private var refreshError: HSError?
+    private var isRefreshing = false
     private var streamTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
 
@@ -104,12 +106,7 @@ package final class CarScreenModel {
         }
         rebuild()
         observePlayback()
-        if let part = refreshPart {
-            refreshTask = Task { [weak self] in
-                guard let self else { return }
-                _ = await self.sync.refresh(part)
-            }
-        }
+        refreshOwnPart()
     }
 
     /// Stops following streams and playback state.
@@ -119,6 +116,7 @@ package final class CarScreenModel {
         streamTask = nil
         refreshTask?.cancel()
         refreshTask = nil
+        isRefreshing = false
     }
 
     /// Rebuilds the content, for example after the car's list limits change.
@@ -219,7 +217,25 @@ package final class CarScreenModel {
                 guard let self, self.isActive else { return }
                 self.rebuild()
                 self.observePlayback()
+                if self.refreshError != nil, self.session.connectionStatus == .online {
+                    self.refreshOwnPart()
+                }
             }
+        }
+    }
+
+    /// Refreshes this screen's own library part, rebuilding on the result.
+    private func refreshOwnPart() {
+        guard let part = refreshPart, !isRefreshing, isActive else { return }
+        isRefreshing = true
+        refreshTask?.cancel()
+        refreshTask = Task { [weak self] in
+            guard let self else { return }
+            let error = await self.sync.refresh(part)
+            self.isRefreshing = false
+            guard self.isActive, !Task.isCancelled else { return }
+            self.refreshError = error
+            self.rebuild()
         }
     }
 
@@ -230,7 +246,7 @@ package final class CarScreenModel {
         guard isActive else { return }
         let carLimits = limits()
         let playbackState = CarPlaybackState(playback: playback)
-        let built: CarContent
+        var built: CarContent
         switch route {
         case .home:
             built = CarContentBuilder.home(latestRecent, limits: carLimits)
@@ -254,6 +270,10 @@ package final class CarScreenModel {
         case .queue:
             built = CarContentBuilder.queue(playback: playbackState, limits: carLimits)
         }
+        // A list that was never stored shows why it cannot load instead of spinning forever.
+        if case .loading = built.state, let error = refreshError {
+            built = CarContent.empty(failureText(for: error))
+        }
         let header: CarConnectionHeader?
         switch session.connectionStatus {
         case .online:
@@ -264,6 +284,34 @@ package final class CarScreenModel {
             header = .serverNotReachable
         }
         content = CarContentBuilder.applying(header, to: built)
+    }
+
+    /// The text shown when this screen's first refresh failed and no data exists.
+    private func failureText(for error: HSError) -> CarText {
+        switch error {
+        case .offline:
+            return .offline
+        case .unauthorized:
+            return .notSignedIn
+        default:
+            return routeEmptyText
+        }
+    }
+
+    /// The empty-state text of this route.
+    private var routeEmptyText: CarText {
+        switch route {
+        case .home:
+            return .nothingPlayedYet
+        case .playlists:
+            return .noPlaylists
+        case .artists, .artist:
+            return .noArtists
+        case .albums:
+            return .noAlbums
+        case .library, .songs, .queue:
+            return .noSongs
+        }
     }
 
     /// The latest recent items delivered, if the route follows them.
