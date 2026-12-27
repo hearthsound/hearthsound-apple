@@ -7,25 +7,46 @@ import HSTestSupport
 import HSTransport
 import Testing
 
+/// Runs blocking work on its own thread and returns its result.
+///
+/// Byte source reads block until a download delivers the bytes. The download
+/// needs a thread of Swift's shared pool, so blocking a pool thread can
+/// deadlock on machines with few cores.
+///
+/// - Parameter work: The blocking work to run.
+/// - Returns: The value returned by `work`.
+/// - Throws: The error thrown by `work`.
+private func onOwnThread<Value: Sendable>(
+    _ work: @escaping @Sendable () throws -> Value
+) async throws -> Value {
+    try await withCheckedThrowingContinuation { continuation in
+        Thread.detachNewThread {
+            continuation.resume(with: Result { try work() })
+        }
+    }
+}
+
 /// Reads exactly `count` bytes (or less at the end) through the byte source.
 private func readBytes(
     _ source: any ByteSource,
     offset: Int64,
     count: Int
-) throws -> Data {
-    let buffer = UnsafeMutableRawBufferPointer.allocate(byteCount: count, alignment: 1)
-    defer { buffer.deallocate() }
-    var read = 0
-    while read < count {
-        let slice = UnsafeMutableRawBufferPointer(
-            start: buffer.baseAddress!.advanced(by: read),
-            count: count - read
-        )
-        let result = try source.read(at: offset + Int64(read), into: slice)
-        if result == 0 { break }
-        read += result
+) async throws -> Data {
+    try await onOwnThread {
+        let buffer = UnsafeMutableRawBufferPointer.allocate(byteCount: count, alignment: 1)
+        defer { buffer.deallocate() }
+        var read = 0
+        while read < count {
+            let slice = UnsafeMutableRawBufferPointer(
+                start: buffer.baseAddress!.advanced(by: read),
+                count: count - read
+            )
+            let result = try source.read(at: offset + Int64(read), into: slice)
+            if result == 0 { break }
+            read += result
+        }
+        return Data(bytes: buffer.baseAddress!, count: read)
     }
-    return Data(bytes: buffer.baseAddress!, count: read)
 }
 
 /// Parses a `Range: bytes=start-end` header.
@@ -108,18 +129,18 @@ struct ByteSourceTests {
         let source = RangedSource(request: request, http: client, file: sparse)
         defer { source.close() }
 
-        let length = try source.length()
+        let length = try await onOwnThread { try source.length() }
         #expect(length == Int64(original.count))
 
-        let tail = try readBytes(source, offset: 150_000, count: 10_000)
+        let tail = try await readBytes(source, offset: 150_000, count: 10_000)
         #expect(tail == original.subdata(in: 150_000..<160_000))
 
-        let middle = try readBytes(source, offset: 20_000, count: 70_000)
+        let middle = try await readBytes(source, offset: 20_000, count: 70_000)
         #expect(middle == original.subdata(in: 20_000..<90_000))
 
         for offset in stride(from: 0, to: original.count, by: 30_000) {
             let count = min(30_000, original.count - offset)
-            let chunk = try readBytes(source, offset: Int64(offset), count: count)
+            let chunk = try await readBytes(source, offset: Int64(offset), count: count)
             #expect(chunk == original.subdata(in: offset..<(offset + count)), "offset \(offset)")
         }
 
@@ -157,19 +178,19 @@ struct ByteSourceTests {
         let source = RangedSource(request: request, http: client, file: sparse)
         defer { source.close() }
 
-        let first = try readBytes(source, offset: 0, count: 100)
+        let first = try await readBytes(source, offset: 0, count: 100)
         #expect(first == original.subdata(in: 0..<100))
 
         var caught: HSError?
         do {
-            _ = try readBytes(source, offset: 200, count: 10)
+            _ = try await readBytes(source, offset: 200, count: 10)
         } catch let error as HSError {
             caught = error
         }
         #expect(caught == .sourceReplaced)
 
         // Already received bytes stay readable after the failure.
-        let retained = try readBytes(source, offset: 10, count: 10)
+        let retained = try await readBytes(source, offset: 10, count: 10)
         #expect(retained == original.subdata(in: 10..<20))
 
         let requests = server.requests
@@ -205,7 +226,7 @@ struct ByteSourceTests {
         let probe = ReadProbe()
         let reader = Task.detached {
             do {
-                let data = try readBytes(source, offset: 0, count: 10)
+                let data = try await readBytes(source, offset: 0, count: 10)
                 probe.set(data: data)
             } catch let error as HSError {
                 probe.set(error: error)
@@ -276,7 +297,7 @@ struct ByteSourceTests {
         let probe = ReadProbe()
         let reader = Task.detached {
             do {
-                let data = try readBytes(source, offset: 400_000, count: 1000)
+                let data = try await readBytes(source, offset: 400_000, count: 1000)
                 probe.set(data: data)
             } catch let error as HSError {
                 probe.set(error: error)
@@ -301,12 +322,15 @@ struct ByteSourceTests {
         let cancelled = Locked(false)
         let probe = ReadProbe()
         let reader = Task.detached {
-            var buffer = [UInt8](repeating: 0, count: 4)
             do {
-                let count = try buffer.withUnsafeMutableBytes { raw in
-                    try sparse.read(at: 0, into: raw, isCancelled: { cancelled.get() })
+                let data = try await onOwnThread {
+                    var buffer = [UInt8](repeating: 0, count: 4)
+                    let count = try buffer.withUnsafeMutableBytes { raw in
+                        try sparse.read(at: 0, into: raw, isCancelled: { cancelled.get() })
+                    }
+                    return Data(buffer.prefix(count))
                 }
-                probe.set(data: Data(buffer.prefix(count)))
+                probe.set(data: data)
             } catch let error as HSError {
                 probe.set(error: error)
             } catch {
@@ -352,7 +376,7 @@ struct ByteSourceTests {
 
         var caught: HSError?
         do {
-            _ = try source.length()
+            _ = try await onOwnThread { try source.length() }
         } catch let error as HSError {
             caught = error
         }
