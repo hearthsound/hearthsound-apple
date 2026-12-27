@@ -319,7 +319,7 @@ package struct RestClient: Sendable {
             guard let id = row.id else { return nil }
             let edition = row.version.flatMap { $0.isEmpty ? nil : $0 }
             let year = row.year.flatMap { $0 > 0 ? $0 : nil }
-            let artists = row.artists?.artist?.compactMap(\.id) ?? []
+            let artists = row.artists?.compactMap(\.id) ?? []
             return Album(
                 id: id,
                 title: row.name ?? "",
@@ -708,12 +708,7 @@ private struct AlbumRow: Decodable {
     let version: String?
     let year: Int?
     let sortName: String?
-    let artists: AlbumArtistsContainer?
-}
-
-/// The `artists` member of an album row.
-private struct AlbumArtistsContainer: Decodable {
-    let artist: [AlbumArtistRow]?
+    let artists: [AlbumArtistRow]?
 }
 
 /// One credited artist of an album row.

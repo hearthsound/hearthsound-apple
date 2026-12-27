@@ -69,8 +69,8 @@ struct LibraryRestTests {
                 "albumList2":{"album":[
                   {"id":"al_1","name":"Second","artist":"Displayed","displayArtist":"Displayed Artist",
                    "version":"Deluxe","year":2001,"sortName":"Second Sort","extra":"ignored",
-                   "artists":{"artist":[{"id":"ar_1","name":"One"},{"id":"ar_2","name":"Two"}]}},
-                  {"id":"al_2","name":"Zero Year","artist":"","version":"","year":0,"artists":{"artist":[]}},
+                   "artists":[{"id":"ar_1","name":"One"},{"id":"ar_2","name":"Two"}]},
+                  {"id":"al_2","name":"Zero Year","artist":"","version":"","year":0,"artists":[]},
                   {"name":"No Id","artist":"Nobody"},
                   {"id":"al_3","name":"Unknown Fields","unknown":true}
                 ]}
