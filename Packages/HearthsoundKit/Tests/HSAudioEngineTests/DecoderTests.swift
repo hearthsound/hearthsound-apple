@@ -186,4 +186,46 @@ final class DecoderTests: XCTestCase {
             )
         }
     }
+
+    /// The streaming decoder keeps the whole Ogg stream across short reads.
+    func testStreamDecoderHandlesShortReads() throws {
+        let data = try Fixtures.data("piped-opus.ogg")
+        for maxRead in [1000, 24000] {
+            let source = DataByteSource(data: data, isRandomAccess: false, maxRead: maxRead)
+            let decoder = try StreamDecoder(source: source, skipSeconds: 0, progress: DecoderProgress())
+            let decoded = try decodeAll(decoder)
+            XCTAssertEqual(decoded.frames, 144000, "maxRead \(maxRead)")
+        }
+    }
+
+    /// Seeking an MP3 trims the encoder padding at the end.
+    func testMP3SeekStopsAtTrimmedEnd() throws {
+        let data = try Fixtures.data("tone-128k.mp3")
+        let decoder = try RandomAccessDecoder(
+            source: DataByteSource(data: data, isRandomAccess: true),
+            startingAt: 1.5
+        )
+        let decoded = try decodeAll(decoder)
+        XCTAssertEqual(decoded.frames, 66150)
+    }
+
+    /// MP3 gapless info is found after a large ID3v2 tag.
+    func testMP3GaplessInfoSkipsLargeID3Tag() throws {
+        let payloadSize = 9990
+        var tagged = Data([0x49, 0x44, 0x33, 0x04, 0x00, 0x00])
+        tagged.append(contentsOf: [
+            UInt8((payloadSize >> 21) & 0x7F),
+            UInt8((payloadSize >> 14) & 0x7F),
+            UInt8((payloadSize >> 7) & 0x7F),
+            UInt8(payloadSize & 0x7F),
+        ])
+        tagged.append(Data(count: payloadSize))
+        tagged.append(try Fixtures.data("tone-128k.mp3"))
+        let decoder = try RandomAccessDecoder(
+            source: DataByteSource(data: tagged, isRandomAccess: true),
+            startingAt: 0
+        )
+        let decoded = try decodeAll(decoder)
+        XCTAssertEqual(decoded.frames, 132300)
+    }
 }

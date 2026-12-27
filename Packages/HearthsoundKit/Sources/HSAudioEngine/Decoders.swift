@@ -75,6 +75,7 @@ final class DecoderProgress: @unchecked Sendable {
 /// `ExtAudioFile` that converts the file to interleaved 32-bit float PCM.
 final class RandomAccessDecoder: PCMDecoding, @unchecked Sendable {
     private let source: any ByteSource
+    private let isCancelled: @Sendable () -> Bool
     private let errorBox = SourceErrorBox()
     private var file: AudioFileID?
     private var extFile: ExtAudioFileRef?
@@ -102,9 +103,15 @@ final class RandomAccessDecoder: PCMDecoding, @unchecked Sendable {
     /// - Parameters:
     ///   - source: The random-access encoded source.
     ///   - seconds: The source-relative start position in seconds.
+    ///   - isCancelled: Whether the decoder should stop blocked reads.
     /// - Throws: The source's `HSError`, or `HSError.decoding` when the file cannot be opened.
-    init(source: any ByteSource, startingAt seconds: TimeInterval) throws {
+    init(
+        source: any ByteSource,
+        startingAt seconds: TimeInterval,
+        isCancelled: @escaping @Sendable () -> Bool = { false }
+    ) throws {
         self.source = source
+        self.isCancelled = isCancelled
         let opaque = Unmanaged.passUnretained(self).toOpaque()
         var audioFile: AudioFileID?
         let openStatus = AudioFileOpenWithCallbacks(
@@ -181,10 +188,13 @@ final class RandomAccessDecoder: PCMDecoding, @unchecked Sendable {
                         framesRemaining = 0
                     } else {
                         try check(ExtAudioFileSeek(ext, plainTarget))
+                        framesRemaining = lengthFrames - plainTarget
                     }
                 } else {
                     try check(seekStatus)
                 }
+            } else {
+                framesRemaining = lengthFrames - trimmedSeconds
             }
         }
     }
@@ -197,12 +207,38 @@ final class RandomAccessDecoder: PCMDecoding, @unchecked Sendable {
         let buffer = UnsafeMutableRawBufferPointer.allocate(byteCount: capacity, alignment: 1)
         defer { buffer.deallocate() }
         guard let base = buffer.baseAddress else { return nil }
-        var total = 0
+        var headerTotal = 0
+        while headerTotal < 10 {
+            let piece = UnsafeMutableRawBufferPointer(
+                start: base.advanced(by: headerTotal),
+                count: 10 - headerTotal
+            )
+            let count: Int
+            do {
+                count = try source.read(at: Int64(headerTotal), into: piece, isCancelled: isCancelled)
+            } catch {
+                break
+            }
+            if count <= 0 { break }
+            headerTotal += count
+        }
+        guard headerTotal >= 10 else { return nil }
+        let header = Array(UnsafeRawBufferPointer(start: base, count: 10))
+        var startOffset: Int64 = 0
+        var total = headerTotal
+        if header[0] == 0x49, header[1] == 0x44, header[2] == 0x33 {
+            let size = (Int64(header[6] & 0x7F) << 21)
+                | (Int64(header[7] & 0x7F) << 14)
+                | (Int64(header[8] & 0x7F) << 7)
+                | Int64(header[9] & 0x7F)
+            startOffset = 10 + size + ((header[5] & 0x10) != 0 ? 10 : 0)
+            total = 0
+        }
         while total < capacity {
             let piece = UnsafeMutableRawBufferPointer(start: base.advanced(by: total), count: capacity - total)
             let count: Int
             do {
-                count = try source.read(at: Int64(total), into: piece)
+                count = try source.read(at: startOffset + Int64(total), into: piece, isCancelled: isCancelled)
             } catch {
                 break
             }
@@ -348,7 +384,11 @@ final class RandomAccessDecoder: PCMDecoding, @unchecked Sendable {
                 count: target - total
             )
             do {
-                let count = try source.read(at: position + Int64(total), into: destination)
+                let count = try source.read(
+                    at: position + Int64(total),
+                    into: destination,
+                    isCancelled: isCancelled
+                )
                 if count <= 0 {
                     break
                 }
@@ -462,6 +502,7 @@ final class StreamDecoder: PCMDecoding, @unchecked Sendable {
     }
 
     private let source: any ByteSource
+    private let isCancelled: @Sendable () -> Bool
     private let progress: DecoderProgress
     private let skipSeconds: TimeInterval
     private var streamID: AudioFileStreamID?
@@ -515,9 +556,16 @@ final class StreamDecoder: PCMDecoding, @unchecked Sendable {
     ///   - source: The linear encoded source.
     ///   - skipSeconds: Valid audio seconds to decode and discard from the start.
     ///   - progress: Shared progress for reachability estimates.
+    ///   - isCancelled: Whether the decoder should stop blocked reads.
     /// - Throws: `HSError.decoding` when the parser cannot be created.
-    init(source: any ByteSource, skipSeconds: TimeInterval, progress: DecoderProgress) throws {
+    init(
+        source: any ByteSource,
+        skipSeconds: TimeInterval,
+        progress: DecoderProgress,
+        isCancelled: @escaping @Sendable () -> Bool = { false }
+    ) throws {
         self.source = source
+        self.isCancelled = isCancelled
         self.skipSeconds = max(0, skipSeconds)
         self.progress = progress
         var identifier: AudioFileStreamID?
@@ -661,7 +709,7 @@ final class StreamDecoder: PCMDecoding, @unchecked Sendable {
         defer { buffer.deallocate() }
         let count: Int
         do {
-            count = try source.read(at: sourcePosition, into: buffer)
+            count = try source.read(at: sourcePosition, into: buffer, isCancelled: isCancelled)
         } catch let error as HSError {
             throw error
         } catch {
@@ -676,10 +724,10 @@ final class StreamDecoder: PCMDecoding, @unchecked Sendable {
             return true
         }
         sourcePosition += Int64(count)
-        let raw = UnsafeRawBufferPointer(buffer)
+        let raw = UnsafeRawBufferPointer(rebasing: buffer[..<count])
         oggScanner.feed(raw)
         updateOpusGranuleTrim()
-        let status = AudioFileStreamParseBytes(streamID, UInt32(count), buffer.baseAddress, [])
+        let status = AudioFileStreamParseBytes(streamID, UInt32(count), raw.baseAddress, [])
         try checkParseStatus(status)
         publishProgress()
         return true
