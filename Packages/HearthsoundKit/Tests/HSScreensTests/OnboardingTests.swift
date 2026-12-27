@@ -217,5 +217,73 @@ struct OnboardingTests {
         #expect(result.0 == "us_1")
         #expect(result.1 == "pasted_key")
         #expect(result.2 == nil)
+
+        model.apiKey = "bad_key"
+        model.signInWithAPIKey()
+        await poll { model.error == .apiKeyRejected }
+        #expect(model.error == .apiKeyRejected)
+    }
+
+    /// Checks cancelling sign-in returns to the address form and keeps the address.
+    @MainActor
+    @Test func cancelSignInReturnsToAddress() async throws {
+        let harness = try ScreensHarness(handler: Self.makeHandler())
+        defer { harness.shutdown() }
+        let model = AppModel(dependencies: harness.dependencies)
+        model.start()
+        await poll {
+            if case .signedOut = model.state { return true }
+            return false
+        }
+        guard case .signedOut(let connect) = model.state else {
+            Issue.record("expected signedOut")
+            return
+        }
+        connect.address = "http://127.0.0.1:\(harness.server.port)"
+        connect.connect()
+        await poll { connect.phase == .signingIn }
+        let address = connect.address
+        connect.cancelSignIn()
+        #expect(connect.phase == .idle)
+        #expect(connect.address == address)
+        #expect(connect.signIn == nil)
+    }
+
+    /// Checks a failed key save discards the created key and leaves no account.
+    @MainActor
+    @Test func connectSignInKeySaveFailureRemovesAccount() async throws {
+        let harness = try ScreensHarness(handler: Self.makeHandler())
+        defer { harness.shutdown() }
+        harness.secrets.failsOnSet = true
+        let model = AppModel(dependencies: harness.dependencies)
+        model.start()
+        await poll {
+            if case .signedOut = model.state { return true }
+            return false
+        }
+        guard case .signedOut(let connect) = model.state else {
+            Issue.record("expected signedOut")
+            return
+        }
+        connect.address = "http://127.0.0.1:\(harness.server.port)"
+        connect.connect()
+        await poll { connect.phase == .signingIn }
+        let signIn = try #require(connect.signIn)
+        signIn.username = "admin"
+        signIn.password = "secret-password"
+        signIn.signIn()
+        await poll {
+            harness.server.requests.contains {
+                $0.path == "/api/v1/me/api-keys/ak_1" && $0.method == "DELETE"
+            }
+        }
+        await poll { connect.phase == .signingIn && signIn.error == .keyNotSaved }
+        #expect(connect.phase == .signingIn)
+        #expect(signIn.error == .keyNotSaved)
+        let accounts = await harness.accountStore.accounts
+        #expect(accounts.isEmpty)
+        #expect(harness.server.requests.contains {
+            $0.path == "/api/v1/me/api-keys/ak_1" && $0.method == "DELETE"
+        })
     }
 }

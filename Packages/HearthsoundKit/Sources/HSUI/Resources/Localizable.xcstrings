@@ -21,6 +21,16 @@
         }
       }
     },
+    "App Version" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "App Version"
+          }
+        }
+      }
+    },
     "Buffering" : {
       "localizations" : {
         "en" : {
@@ -157,6 +167,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Could not read the saved account."
+          }
+        }
+      }
+    },
+    "Could not save the key on this device. Try again." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Could not save the key on this device. Try again."
           }
         }
       }
@@ -481,6 +501,16 @@
         }
       }
     },
+    "Server Version" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Server Version"
+          }
+        }
+      }
+    },
     "Server address" : {
       "localizations" : {
         "en" : {
@@ -497,6 +527,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Sign In"
+          }
+        }
+      }
+    },
+    "Sign in as %@. To use another account, sign out first." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sign in as %@. To use another account, sign out first."
           }
         }
       }
@@ -607,6 +647,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "This app is too old for this server. Update the app."
+          }
+        }
+      }
+    },
+    "This API key is not valid." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This API key is not valid."
           }
         }
       }

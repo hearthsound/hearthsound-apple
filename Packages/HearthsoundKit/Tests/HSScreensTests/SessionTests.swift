@@ -41,6 +41,9 @@ struct SessionTests {
                     headers: ["Content-Type": "audio/flac"]
                 )
             case "/api/v1/auth/session":
+                if request.header("authorization") == "Bearer hs_new_key" {
+                    return json(sessionResponseJSON)
+                }
                 return json(
                     #"{"type":"https://hearthsound.app/problems/unauthenticated","title":"Unauthenticated","status":401,"code":"unauthenticated"}"#,
                     status: 401,
@@ -122,6 +125,12 @@ struct SessionTests {
         })
         #expect(session.playback.phase == .playing)
         #expect(harness.engine.stopCount == stopsBefore)
+        await poll {
+            harness.server.requests.contains {
+                $0.path == "/api/v1/auth/session" && $0.header("authorization") == "Bearer hs_new_key"
+            }
+        }
+        #expect(session.reauthentication == nil)
 
         await session.signOut()
     }
@@ -256,5 +265,394 @@ struct SessionTests {
         #expect(called.get())
         #expect(notice.get() == nil)
         #expect(harness.server.requests.contains { $0.path == "/api/v1/me/api-keys/ak_1" })
+        #expect(session.playback.queue.items.isEmpty)
+        #expect(session.playback.queue.currentIndex == nil)
+        #expect(harness.media.commands == nil)
+    }
+
+    /// Checks re-authenticating as a different user keeps the account unchanged.
+    @MainActor
+    @Test func reauthenticationDifferentUserKeepsAccount() async throws {
+        let otherLogin = loginSuccessJSON.replacingOccurrences(
+            of: "\"id\": \"us_1\"",
+            with: "\"id\": \"us_2\""
+        )
+        let harness = try ScreensHarness { request in
+            switch request.path {
+            case "/api/v1/events":
+                return StubResponse(
+                    status: 200,
+                    headers: ["Content-Type": "text/event-stream"],
+                    body: .chunks([.init(Data(": keepalive\n\n".utf8), delay: .seconds(10))])
+                )
+            case "/api/v1/auth/session":
+                return json(
+                    #"{"type":"https://hearthsound.app/problems/unauthenticated","title":"Unauthenticated","status":401,"code":"unauthenticated"}"#,
+                    status: 401,
+                    headers: ["Content-Type": "application/problem+json"]
+                )
+            case "/api/v1/auth/login":
+                return StubResponse.data(
+                    Data(otherLogin.utf8),
+                    status: 200,
+                    headers: [
+                        "Content-Type": "application/json",
+                        "Set-Cookie": "hs_session=sess123; Path=/; HttpOnly",
+                    ]
+                )
+            case "/api/v1/me/api-keys":
+                return json(createdKeyJSON, status: 201)
+            case "/api/v1/auth/logout":
+                return StubResponse(status: 204, headers: [:], body: .data(Data()))
+            case "/api/v1/me/api-keys/ak_1":
+                return StubResponse(status: 204, headers: [:], body: .data(Data()))
+            default:
+                return json("{}", status: 404)
+            }
+        }
+        defer { harness.shutdown() }
+        let account = sampleAccount(address: harness.server.baseURL, keyID: "ak_old")
+        _ = try await harness.accountStore.save(account)
+        try harness.secrets.setSecret("hs_old_key", for: account.id)
+        let session = SessionModel(
+            account: account,
+            key: "hs_old_key",
+            clientName: "hearthsound-ios-test",
+            dependencies: harness.dependencies,
+            http: harness.client,
+            trustPolicy: harness.trustPolicy,
+            accountStore: harness.accountStore,
+            clock: harness.clock
+        )
+        session.start()
+        await poll { session.reauthentication != nil }
+        let signIn = try #require(session.reauthentication)
+        signIn.password = "pw"
+        signIn.signIn()
+        await poll { session.reauthentication?.error == .differentUser(username: "admin") }
+        await poll {
+            harness.server.requests.contains {
+                $0.path == "/api/v1/me/api-keys/ak_1" && $0.method == "DELETE"
+            }
+        }
+        #expect(session.account.userID == "us_1")
+        #expect(session.account.keyID == "ak_old")
+        #expect(try harness.secrets.secret(for: account.id) == "hs_old_key")
+        #expect(session.reauthentication?.error == .differentUser(username: "admin"))
+    }
+
+    /// Checks a key save failure during re-authentication discards the new key.
+    @MainActor
+    @Test func reauthenticationKeySaveFailureDiscardsKey() async throws {
+        let harness = try ScreensHarness { request in
+            switch request.path {
+            case "/api/v1/events":
+                return StubResponse(
+                    status: 200,
+                    headers: ["Content-Type": "text/event-stream"],
+                    body: .chunks([.init(Data(": keepalive\n\n".utf8), delay: .seconds(10))])
+                )
+            case "/api/v1/auth/session":
+                return json(
+                    #"{"type":"https://hearthsound.app/problems/unauthenticated","title":"Unauthenticated","status":401,"code":"unauthenticated"}"#,
+                    status: 401,
+                    headers: ["Content-Type": "application/problem+json"]
+                )
+            case "/api/v1/auth/login":
+                return StubResponse.data(
+                    Data(loginSuccessJSON.utf8),
+                    status: 200,
+                    headers: [
+                        "Content-Type": "application/json",
+                        "Set-Cookie": "hs_session=sess123; Path=/; HttpOnly",
+                    ]
+                )
+            case "/api/v1/me/api-keys":
+                return json(createdKeyJSON, status: 201)
+            case "/api/v1/auth/logout":
+                return StubResponse(status: 204, headers: [:], body: .data(Data()))
+            case "/api/v1/me/api-keys/ak_1":
+                return StubResponse(status: 204, headers: [:], body: .data(Data()))
+            default:
+                return json("{}", status: 404)
+            }
+        }
+        defer { harness.shutdown() }
+        let account = sampleAccount(address: harness.server.baseURL, keyID: "ak_old")
+        _ = try await harness.accountStore.save(account)
+        try harness.secrets.setSecret("hs_old_key", for: account.id)
+        harness.secrets.failsOnSet = true
+        let session = SessionModel(
+            account: account,
+            key: "hs_old_key",
+            clientName: "hearthsound-ios-test",
+            dependencies: harness.dependencies,
+            http: harness.client,
+            trustPolicy: harness.trustPolicy,
+            accountStore: harness.accountStore,
+            clock: harness.clock
+        )
+        session.start()
+        await poll { session.reauthentication != nil }
+        let signIn = try #require(session.reauthentication)
+        signIn.password = "pw"
+        signIn.signIn()
+        await poll { session.reauthentication?.error == .keyNotSaved }
+        await poll {
+            harness.server.requests.contains {
+                $0.path == "/api/v1/me/api-keys/ak_1" && $0.method == "DELETE"
+            }
+        }
+        #expect(session.reauthentication?.error == .keyNotSaved)
+        #expect(session.account.keyID == "ak_old")
+        #expect(try harness.secrets.secret(for: account.id) == "hs_old_key")
+    }
+
+    /// Checks sign-out ignores scene activation, removes an unshared pin and guards repeat calls.
+    @MainActor
+    @Test func signOutGuardAndPinRemoval() async throws {
+        let gate = DispatchSemaphore(value: 0)
+        let revokeSeen = Locked(false)
+        let harness = try ScreensHarness { request in
+            if request.path == "/api/v1/me/api-keys/ak_1" {
+                revokeSeen.set(true)
+                gate.wait()
+                return StubResponse(status: 204, headers: [:], body: .data(Data()))
+            }
+            return json("{}", status: 404)
+        }
+        defer {
+            gate.signal()
+            harness.shutdown()
+        }
+        let account = sampleAccount(address: harness.server.baseURL, keyID: "ak_1")
+        _ = try await harness.accountStore.save(account)
+        try harness.secrets.setSecret("hs_key", for: account.id)
+        harness.trustPolicy.setPin("pin", for: account.address)
+        let session = SessionModel(
+            account: account,
+            key: "hs_key",
+            clientName: "hearthsound-ios-test",
+            dependencies: harness.dependencies,
+            http: harness.client,
+            trustPolicy: harness.trustPolicy,
+            accountStore: harness.accountStore,
+            clock: harness.clock
+        )
+        let signOutTask = Task { await session.signOut() }
+        await poll { revokeSeen.get() }
+        #expect(session.isSigningOut)
+        let eventsBefore = harness.server.requests.filter { $0.path == "/api/v1/events" }.count
+        session.sceneBecameActive()
+        try? await Task.sleep(for: .milliseconds(80))
+        let eventsAfter = harness.server.requests.filter { $0.path == "/api/v1/events" }.count
+        #expect(eventsAfter == eventsBefore)
+        gate.signal()
+        await signOutTask.value
+        #expect(harness.trustPolicy.pin(
+            host: account.address.host ?? "",
+            port: TrustPolicy.port(of: account.address)
+        ) == nil)
+    }
+
+    /// Checks an unauthorized revoke answer produces no removal notice.
+    @MainActor
+    @Test func signOutUnauthorizedRevokeHasNoNotice() async throws {
+        let harness = try ScreensHarness { request in
+            if request.path == "/api/v1/me/api-keys/ak_1" {
+                return json(
+                    #"{"type":"https://hearthsound.app/problems/unauthenticated","title":"Unauthenticated","status":401,"code":"unauthenticated"}"#,
+                    status: 401,
+                    headers: ["Content-Type": "application/problem+json"]
+                )
+            }
+            return json("{}", status: 404)
+        }
+        defer { harness.shutdown() }
+        let account = sampleAccount(address: harness.server.baseURL, keyID: "ak_1")
+        _ = try await harness.accountStore.save(account)
+        try harness.secrets.setSecret("hs_key", for: account.id)
+        let session = SessionModel(
+            account: account,
+            key: "hs_key",
+            clientName: "hearthsound-ios-test",
+            dependencies: harness.dependencies,
+            http: harness.client,
+            trustPolicy: harness.trustPolicy,
+            accountStore: harness.accountStore,
+            clock: harness.clock
+        )
+        let notice = Locked<StatusMessage?>(.server)
+        session.onSignedOut = { notice.set($0) }
+        await session.signOut()
+        #expect(notice.get() == nil)
+    }
+
+    /// Checks sign-out keeps a certificate pin shared with another stored account.
+    @MainActor
+    @Test func signOutKeepsSharedPin() async throws {
+        let harness = try ScreensHarness { request in
+            if request.path == "/api/v1/me/api-keys/ak_1" {
+                return StubResponse(status: 204, headers: [:], body: .data(Data()))
+            }
+            return json("{}", status: 404)
+        }
+        defer { harness.shutdown() }
+        let account = sampleAccount(id: "account-1", address: harness.server.baseURL, keyID: "ak_1")
+        let other = sampleAccount(id: "account-2", address: harness.server.baseURL, keyID: "ak_2", userID: "us_2")
+        _ = try await harness.accountStore.save(account, makeActive: false)
+        _ = try await harness.accountStore.save(other)
+        try harness.secrets.setSecret("hs_key", for: account.id)
+        harness.trustPolicy.setPin("pin", for: account.address)
+        let session = SessionModel(
+            account: account,
+            key: "hs_key",
+            clientName: "hearthsound-ios-test",
+            dependencies: harness.dependencies,
+            http: harness.client,
+            trustPolicy: harness.trustPolicy,
+            accountStore: harness.accountStore,
+            clock: harness.clock
+        )
+        await session.signOut()
+        let host = account.address.host ?? ""
+        let port = TrustPolicy.port(of: account.address)
+        #expect(harness.trustPolicy.pin(host: host, port: port) == "pin")
+    }
+
+    /// Checks a first failed refresh retries when the event stream connects.
+    @MainActor
+    @Test func refreshRetriesAfterConnected() async throws {
+        let firstDone = DispatchSemaphore(value: 0)
+        let sessionCalls = Locked(0)
+        let harness = try ScreensHarness { request in
+            switch request.path {
+            case "/api/v1/events":
+                firstDone.wait()
+                Thread.sleep(forTimeInterval: 0.2)
+                return StubResponse(
+                    status: 200,
+                    headers: ["Content-Type": "text/event-stream"],
+                    body: .chunks([
+                        .init(Data(": keepalive\n\n".utf8), delay: .zero),
+                        .init(Data(": keepalive\n\n".utf8), delay: .seconds(10)),
+                    ])
+                )
+            case "/api/v1/auth/session":
+                let call = sessionCalls.update { value -> Int in
+                    value += 1
+                    return value
+                }
+                if call == 1 {
+                    firstDone.signal()
+                    return json("{}", status: 500)
+                }
+                return json(sessionResponseJSON)
+            case "/api/v1/system/info":
+                return json(systemInfoJSON())
+            case "/rest/hsGetServerInfo":
+                return serverInfoResponse()
+            default:
+                return json("{}", status: 404)
+            }
+        }
+        defer {
+            firstDone.signal()
+            harness.shutdown()
+        }
+        let account = sampleAccount(address: harness.server.baseURL)
+        _ = try await harness.accountStore.save(account)
+        try harness.secrets.setSecret("hs_key", for: account.id)
+        let session = SessionModel(
+            account: account,
+            key: "hs_key",
+            clientName: "hearthsound-ios-test",
+            dependencies: harness.dependencies,
+            http: harness.client,
+            trustPolicy: harness.trustPolicy,
+            accountStore: harness.accountStore,
+            clock: harness.clock
+        )
+        session.start()
+        await poll { sessionCalls.get() == 2 }
+        #expect(sessionCalls.get() == 2, "paths: \(harness.server.requests.map(\.path))")
+        await poll { harness.server.requests.contains { $0.path == "/rest/hsGetServerInfo" } }
+        await session.signOut()
+    }
+
+    /// Checks a paused catalog song still receives events after entering the background.
+    @MainActor
+    @Test func backgroundKeepsEventsForPausedCatalogSong() async throws {
+        let stored = Locked(false)
+        let eventData = Data("event: acquisition.updated\ndata: {\"id\":1,\"type\":\"acquisition.updated\",\"data\":{\"acquisitionId\":\"ac_1\",\"targetId\":\"tr_1\",\"state\":\"completed\"}}\n\n".utf8)
+        let harness = try ScreensHarness { request in
+            switch request.path {
+            case "/api/v1/events":
+                return StubResponse(
+                    status: 200,
+                    headers: ["Content-Type": "text/event-stream"],
+                    body: .chunks([
+                        .init(eventData, delay: .seconds(1.5)),
+                        .init(Data(": keepalive\n\n".utf8), delay: .seconds(10)),
+                    ])
+                )
+            case "/api/v1/auth/session":
+                return json(sessionResponseJSON)
+            case "/api/v1/system/info":
+                return json(systemInfoJSON())
+            case "/rest/hsGetServerInfo":
+                return serverInfoResponse()
+            case "/rest/getSong":
+                if stored.get() {
+                    return restEnvelope(
+                        "\"song\":{\"id\":\"tr_1\",\"title\":\"Song\",\"contentType\":\"audio/flac\",\"suffix\":\"flac\",\"size\":123,\"duration\":120,\"hearthsound\":{\"availability\":\"local\",\"inLibrary\":true}}"
+                    )
+                }
+                return restEnvelope(
+                    "\"song\":{\"id\":\"tr_1\",\"title\":\"Song\",\"contentType\":\"\",\"suffix\":\"\",\"size\":0,\"duration\":0,\"hearthsound\":{\"availability\":\"remote\",\"inLibrary\":false}}"
+                )
+            case "/rest/hsAcquire":
+                return restEnvelope(
+                    "\"acquisitions\":{\"acquisition\":[{\"id\":\"ac_1\",\"targetId\":\"tr_1\",\"state\":\"searching\"}]}"
+                )
+            case "/rest/stream":
+                return StubResponse.data(
+                    Data(repeating: 1, count: 1024),
+                    status: 200,
+                    headers: ["Content-Type": "audio/flac"]
+                )
+            default:
+                return json("{}", status: 404)
+            }
+        }
+        defer { harness.shutdown() }
+        let account = sampleAccount(address: harness.server.baseURL)
+        _ = try await harness.accountStore.save(account)
+        try harness.secrets.setSecret("hs_key", for: account.id)
+        let session = SessionModel(
+            account: account,
+            key: "hs_key",
+            clientName: "hearthsound-ios-test",
+            dependencies: harness.dependencies,
+            http: harness.client,
+            trustPolicy: harness.trustPolicy,
+            accountStore: harness.accountStore,
+            clock: harness.clock
+        )
+        session.start()
+        let song = Song(id: "tr_1", title: "Song", artists: [], duration: 120, availability: .remote)
+        session.playback.play([song], startingAt: 0)
+        await poll {
+            if case .waiting(let acquisition) = session.playback.phase {
+                return acquisition.id == "ac_1"
+            }
+            return false
+        }
+        session.playback.pause()
+        session.sceneEnteredBackground()
+        stored.set(true)
+        await poll(timeout: 4) { harness.engine.loadRecords.count == 1 }
+        #expect(harness.engine.loadRecords.count == 1)
+        await session.signOut()
     }
 }

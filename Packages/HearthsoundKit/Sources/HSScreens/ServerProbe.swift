@@ -164,7 +164,7 @@ package enum ServerProbe {
                         details: details,
                         changed: changed
                     )
-                case .unreachable:
+                case .unreachable, .offline:
                     if let host = candidate.host, ServerAddress.isLocal(host: host) {
                         let port = candidate.port
                             ?? (candidate.scheme?.lowercased() == "https" ? 443 : 80)
@@ -172,10 +172,11 @@ package enum ServerProbe {
                             throw ServerProbeFailure.error(.localNetworkDenied)
                         }
                     }
+                    if error == .offline {
+                        throw ServerProbeFailure.error(.offline)
+                    }
                     lastError = error
                     continue
-                case .offline:
-                    throw ServerProbeFailure.error(.offline)
                 case .notFound, .decoding:
                     throw ServerProbeFailure.error(.notHearthsound)
                 default:

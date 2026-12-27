@@ -32,6 +32,7 @@ package final class SignInModel {
     private let clientName: String
     private let keyName: String
     private let http: HTTPClient
+    private var requestTask: Task<Void, Never>?
 
     /// Creates a sign-in model.
     ///
@@ -75,6 +76,35 @@ package final class SignInModel {
         error = nil
     }
 
+    /// Cancels an in-flight sign-in request.
+    package func cancel() {
+        requestTask?.cancel()
+        requestTask = nil
+        isSubmitting = false
+    }
+
+    /// Shows a failure message and clears the submitting state.
+    ///
+    /// - Parameter message: The message shown on the form.
+    package func fail(_ message: StatusMessage) {
+        error = message
+        isSubmitting = false
+    }
+
+    /// Revokes a newly created key that will not be kept.
+    ///
+    /// - Parameters:
+    ///   - key: The new key's secret.
+    ///   - keyID: The new key's id, when the server reported one.
+    package func discard(key: String, keyID: String?) {
+        guard let keyID, !keyID.isEmpty else { return }
+        let connection = ServerConnection(address: address, apiKey: key, clientName: clientName)
+        let api = NativeAPI(connection: connection, http: http)
+        Task {
+            try? await api.revokeKey(id: keyID)
+        }
+    }
+
     /// Signs in with the username and password, creating a device API key.
     package func signIn() {
         guard !isSubmitting else { return }
@@ -83,26 +113,27 @@ package final class SignInModel {
         isSubmitting = true
         error = nil
         let password = self.password
-        let address = self.address
-        let keyName = self.keyName
-        Task { [weak self] in
-            guard let self else { return }
+        requestTask = Task { [self] in
             do {
-                let result = try await SignInService(http: self.http).signIn(
+                let result = try await SignInService(http: http).signIn(
                     address: address,
                     username: name,
                     password: password,
                     keyName: keyName
                 )
-                self.isSubmitting = false
+                if Task.isCancelled {
+                    discard(key: result.key, keyID: result.keyID)
+                    return
+                }
+                isSubmitting = false
                 self.password = ""
-                self.onSuccess?(result.0, result.key, result.keyID)
+                onSuccess?(result.0, result.key, result.keyID)
             } catch let error as HSError {
-                self.isSubmitting = false
-                self.error = StatusMessage(error: error)
+                guard !Task.isCancelled else { return }
+                fail(StatusMessage(error: error))
             } catch {
-                self.isSubmitting = false
-                self.error = .server
+                guard !Task.isCancelled else { return }
+                fail(.server)
             }
         }
     }
@@ -116,18 +147,22 @@ package final class SignInModel {
         error = nil
         let connection = ServerConnection(address: address, apiKey: key, clientName: clientName)
         let api = NativeAPI(connection: connection, http: http)
-        Task { [weak self] in
-            guard let self else { return }
+        requestTask = Task { [self] in
             do {
                 let user = try await api.session()
-                self.isSubmitting = false
-                self.onSuccess?(user, key, nil)
+                guard !Task.isCancelled else { return }
+                isSubmitting = false
+                onSuccess?(user, key, nil)
             } catch let error as HSError {
-                self.isSubmitting = false
-                self.error = StatusMessage(error: error)
+                guard !Task.isCancelled else { return }
+                if error == .unauthorized {
+                    fail(.apiKeyRejected)
+                } else {
+                    fail(StatusMessage(error: error))
+                }
             } catch {
-                self.isSubmitting = false
-                self.error = .server
+                guard !Task.isCancelled else { return }
+                fail(.server)
             }
         }
     }

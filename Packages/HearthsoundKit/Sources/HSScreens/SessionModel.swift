@@ -34,6 +34,8 @@ package final class SessionModel {
     package private(set) var requiresUpdate = false
     /// The server capabilities, when read.
     package private(set) var capabilities: ServerCapabilities?
+    /// Whether sign-out is in progress.
+    package private(set) var isSigningOut = false
     /// The playback controller.
     package let playback: PlaybackController
     /// The search model.
@@ -57,6 +59,9 @@ package final class SessionModel {
     private var events: EventStream
     private var consumerTask: Task<Void, Never>?
     private var startTask: Task<Void, Never>?
+    private var refreshTask: Task<Void, Never>?
+    private var refreshPending = false
+    private var refreshed = false
     private var started = false
 
     /// Creates a session.
@@ -150,12 +155,13 @@ package final class SessionModel {
         startTask = Task { [weak self] in
             guard let self else { return }
             await events.start()
-            await self.refreshFromServer()
         }
+        startRefresh()
     }
 
     /// The scene became active: start the events and reconnect at once.
     package func sceneBecameActive() {
+        guard !isSigningOut, !requiresUpdate else { return }
         Task { [weak self] in
             guard let self else { return }
             await self.events.start()
@@ -168,24 +174,21 @@ package final class SessionModel {
         sceneBecameActive()
     }
 
-    /// The scene entered the background: stop the events when not playing.
+    /// The scene entered the background: stop the events only when idle or failed.
     package func sceneEnteredBackground() {
-        let playing: Bool
         switch playback.phase {
-        case .playing, .buffering, .recovering:
-            playing = playback.isPlayRequested
-        default:
-            playing = false
-        }
-        if !playing {
+        case .idle, .failed:
             Task { [weak self] in
                 await self?.events.stop()
             }
+        default:
+            break
         }
     }
 
     /// Dismisses the re-authentication sheet.
     package func cancelReauthentication() {
+        reauthentication?.cancel()
         reauthentication = nil
     }
 
@@ -194,27 +197,52 @@ package final class SessionModel {
     /// Revoking the key is best effort; a failure does not block sign-out and
     /// reports the key that must be removed in the web client.
     package func signOut() async {
-        playback.stop()
+        guard !isSigningOut else { return }
+        isSigningOut = true
         startTask?.cancel()
+        startTask = nil
+        refreshTask?.cancel()
+        refreshTask = nil
         consumerTask?.cancel()
+        consumerTask = nil
+        reauthentication?.cancel()
+        reauthentication = nil
+        playback.shutdown()
         await events.finishSignals()
         await events.stop()
+
+        let accountID = account.id
+        let host = account.address.host ?? ""
+        let port = TrustPolicy.port(of: account.address)
+        let keyID = account.keyID
+        try? dependencies.secrets.removeSecret(for: accountID)
+        try? await accountStore.remove(id: accountID)
+        let media = MediaDirectory(
+            accountID: accountID,
+            cachesDirectory: dependencies.cachesDirectory
+        )
+        media.remove()
+
         var notice: StatusMessage?
-        if let keyID = account.keyID, !keyID.isEmpty {
+        if let keyID, !keyID.isEmpty {
             do {
                 try await native.revokeKey(id: keyID)
+            } catch let error as HSError {
+                if error != .unauthorized && error != .notFound {
+                    notice = .keyNotRevoked(keyName: keyName)
+                }
             } catch {
                 notice = .keyNotRevoked(keyName: keyName)
             }
         }
-        try? dependencies.secrets.removeSecret(for: account.id)
-        try? await accountStore.remove(id: account.id)
-        let media = MediaDirectory(
-            accountID: account.id,
-            cachesDirectory: dependencies.cachesDirectory
-        )
-        media.remove()
-        reauthentication = nil
+        let savedAccounts = await accountStore.accounts
+        let shared = savedAccounts.contains { other in
+            other.address.host == host && TrustPolicy.port(of: other.address) == port
+        }
+        if !shared {
+            trustPolicy.removePin(host: host, port: port)
+        }
+        playback.shutdown()
         onSignedOut?(notice)
     }
 
@@ -233,9 +261,11 @@ package final class SessionModel {
 
     /// Handles one event stream signal.
     private func handle(_ signal: EventSignal) async {
+        guard !isSigningOut else { return }
         switch signal {
         case .connected:
             connectionStatus = .online
+            startRefresh()
         case .disconnected:
             do {
                 try await rest.ping()
@@ -250,8 +280,28 @@ package final class SessionModel {
             search.apply(event)
         case .resync:
             playback.resync()
+            search.resync()
         case .unauthorized:
             openReauthentication()
+        }
+    }
+
+    /// Starts a server refresh unless one is running or already succeeded.
+    private func startRefresh() {
+        guard !refreshed, !isSigningOut else { return }
+        guard refreshTask == nil else {
+            refreshPending = true
+            return
+        }
+        refreshPending = false
+        refreshTask = Task { [weak self] in
+            guard let self else { return }
+            await self.refreshFromServer()
+            self.refreshTask = nil
+            if self.refreshPending, !self.refreshed, !self.isSigningOut {
+                self.refreshPending = false
+                self.startRefresh()
+            }
         }
     }
 
@@ -259,15 +309,20 @@ package final class SessionModel {
     private func refreshFromServer() async {
         do {
             let user = try await native.session()
+            guard !isSigningOut else { return }
             await apply(user: user)
+            guard !isSigningOut else { return }
             let info = try await native.systemInfo()
+            guard !isSigningOut else { return }
             if info.version != account.serverVersion {
                 let updated = account.withServerVersion(info.version)
                 account = updated
                 if let saved = try? await accountStore.save(updated) {
+                    guard !isSigningOut else { return }
                     account = saved
                 }
             }
+            refreshed = true
             if info.apiVersion != 1 {
                 requiresUpdate = true
                 await events.stop()
@@ -275,10 +330,13 @@ package final class SessionModel {
                 return
             }
             connectionStatus = .online
+            guard !isSigningOut else { return }
             capabilities = try? await rest.serverInfo()
         } catch let error as HSError {
+            guard !isSigningOut else { return }
             handleStartError(error)
         } catch {
+            guard !isSigningOut else { return }
             connectionStatus = .unreachable
         }
     }
@@ -289,7 +347,7 @@ package final class SessionModel {
         account = updated
         search.canAcquire = user.canAcquire
         playback.canAcquire = user.canAcquire
-        if let saved = try? await accountStore.save(updated) {
+        if let saved = try? await accountStore.save(updated), !isSigningOut {
             account = saved
         }
     }
@@ -299,16 +357,16 @@ package final class SessionModel {
         switch error {
         case .unauthorized:
             openReauthentication()
-        case .offline:
-            connectionStatus = .offline
-        default:
+        case .unreachable, .untrustedCertificate:
             connectionStatus = .unreachable
+        default:
+            break
         }
     }
 
     /// Opens the re-authentication sheet with the server and username filled in.
     private func openReauthentication() {
-        guard reauthentication == nil else { return }
+        guard reauthentication == nil, !isSigningOut else { return }
         let model = SignInModel(
             address: account.address,
             serverVersion: account.serverVersion,
@@ -330,9 +388,21 @@ package final class SessionModel {
         key: String,
         keyID: String?
     ) async {
+        let sheet = reauthentication
+        guard !isSigningOut else {
+            sheet?.discard(key: key, keyID: keyID)
+            return
+        }
+        guard user.id == account.userID else {
+            sheet?.discard(key: key, keyID: keyID)
+            sheet?.fail(.differentUser(username: account.username))
+            return
+        }
         do {
             try dependencies.secrets.setSecret(key, for: account.id)
         } catch {
+            sheet?.discard(key: key, keyID: keyID)
+            sheet?.fail(.keyNotSaved)
             return
         }
         let updated = account.applying(user: user).replacingKeyID(keyID)
@@ -340,9 +410,18 @@ package final class SessionModel {
         search.canAcquire = user.canAcquire
         playback.canAcquire = user.canAcquire
         if let saved = try? await accountStore.save(updated) {
+            guard !isSigningOut else {
+                sheet?.discard(key: key, keyID: keyID)
+                return
+            }
             account = saved
         }
+        guard !isSigningOut else {
+            sheet?.discard(key: key, keyID: keyID)
+            return
+        }
         reauthentication = nil
+        refreshed = false
 
         let newConnection = ServerConnection(address: account.address, apiKey: key, clientName: clientName)
         connection = newConnection
@@ -358,6 +437,10 @@ package final class SessionModel {
         consumerTask?.cancel()
         await events.finishSignals()
         await events.stop()
+        guard !isSigningOut else {
+            sheet?.discard(key: key, keyID: keyID)
+            return
+        }
         let newEvents = EventStream(connection: newConnection, http: http, clock: clock, log: log)
         events = newEvents
         startEventConsumer()

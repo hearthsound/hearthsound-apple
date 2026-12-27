@@ -176,4 +176,25 @@ struct ProbeTests {
         #expect(caught == .error(.localNetworkDenied))
         #expect(calls.get() == 1)
     }
+
+    /// Checks an offline local candidate asks about local network permission too.
+    @Test func offlineLocalDeniedBecomesDenied() async throws {
+        let https = try #require(URL(string: "https://192.168.1.5:4399"))
+        var caught: ServerProbeFailure?
+        do {
+            _ = try await ServerProbe.probe(
+                candidates: [https],
+                isLocalNetworkDenied: { host, port in
+                    #expect(host == "192.168.1.5")
+                    #expect(port == 4399)
+                    return true
+                },
+                identify: { _ in throw HSError.offline },
+                setupRequired: { _ in false }
+            )
+        } catch let failure as ServerProbeFailure {
+            caught = failure
+        }
+        #expect(caught == .error(.localNetworkDenied))
+    }
 }

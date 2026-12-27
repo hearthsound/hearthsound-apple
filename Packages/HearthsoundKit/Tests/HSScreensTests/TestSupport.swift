@@ -150,12 +150,13 @@ func sampleAccount(
     id: String = "account-1",
     address: URL,
     keyID: String? = "ak_1",
-    canAcquire: Bool = true
+    canAcquire: Bool = true,
+    userID: String = "us_1"
 ) -> Account {
     Account(
         id: id,
         address: address,
-        userID: "us_1",
+        userID: userID,
         username: "admin",
         displayName: "Admin",
         keyID: keyID,

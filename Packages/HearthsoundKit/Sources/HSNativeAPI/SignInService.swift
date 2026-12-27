@@ -117,15 +117,23 @@ package struct SignInService: Sendable {
             }
             createdKey = (created.value2.secret, created.value1.id)
         } catch let error as HSError {
-            _ = try? await http.data(for: logoutRequest)
+            await logout(logoutRequest)
             throw error
         } catch {
-            _ = try? await http.data(for: logoutRequest)
+            await logout(logoutRequest)
             throw HSError.decoding
         }
 
-        _ = try? await http.data(for: logoutRequest)
+        await logout(logoutRequest)
         return (NativeAPI.user(from: login.user), key: createdKey.secret, keyID: createdKey.id)
+    }
+
+    /// Sends a logout in its own task so caller cancellation cannot drop it.
+    private func logout(_ request: URLRequest) async {
+        let http = self.http
+        await Task {
+            _ = try? await http.data(for: request)
+        }.value
     }
 
     /// Extracts a named cookie value from a `Set-Cookie` header value.

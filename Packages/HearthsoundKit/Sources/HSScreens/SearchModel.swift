@@ -141,6 +141,31 @@ package final class SearchModel {
         }
     }
 
+    /// Repeats the current search after lost events, keeping rows on failure.
+    package func resync() {
+        guard case .results = state else { return }
+        let trimmed = queryText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let expected = generation
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let result = try await self.native.searchSongs(trimmed)
+                guard expected == self.generation, case .results = self.state else { return }
+                self.incomplete = result.incomplete
+                self.acquisitions = [:]
+                self.state = result.songs.isEmpty ? .empty : .results(result.songs)
+            } catch let error as HSError {
+                guard expected == self.generation else { return }
+                if error == .unauthorized {
+                    self.onUnauthorized?()
+                }
+            } catch {
+                return
+            }
+        }
+    }
+
     /// Starts or cancels the 300 ms debounce for a trimmed text.
     private func scheduleSearch(trimmed: String) {
         debounceTask?.cancel()

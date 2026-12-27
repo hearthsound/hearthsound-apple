@@ -22,7 +22,7 @@ struct ConnectView: View {
         NavigationStack {
             Group {
                 if model.phase == .signingIn, let signIn = model.signIn {
-                    SignInView(model: signIn, onCancel: nil)
+                    SignInView(model: signIn, onCancel: { model.cancelSignIn() })
                 } else {
                     connectForm
                 }
@@ -100,6 +100,7 @@ struct ConnectView: View {
             if let details = model.certificate {
                 CertificateSheet(
                     details: details,
+                    changed: model.certificateChanged,
                     onTrust: { model.trustCertificate() },
                     onCancel: { model.cancelCertificate() }
                 )
@@ -162,6 +163,8 @@ struct ConnectView: View {
 private struct CertificateSheet: View {
     /// The certificate details to show.
     let details: CertificateDetails
+    /// Whether the public key changed from the saved pin.
+    let changed: Bool
     /// The action for the Trust button.
     let onTrust: () -> Void
     /// The action for the Cancel button.
@@ -171,6 +174,12 @@ private struct CertificateSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                if changed {
+                    Section {
+                        Text(StatusMessage.certificateChanged.text)
+                            .foregroundStyle(.red)
+                    }
+                }
                 Section {
                     LabeledContent {
                         Text(details.name)

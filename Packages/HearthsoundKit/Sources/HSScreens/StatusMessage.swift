@@ -35,6 +35,12 @@ package enum StatusMessage: Sendable, Equatable {
     case localNetworkDenied
     /// The username, password or API key was not accepted.
     case unauthorized
+    /// The pasted API key was rejected.
+    case apiKeyRejected
+    /// Re-authentication used another account than the signed-in one.
+    case differentUser(username: String)
+    /// The API key could not be saved on the device.
+    case keyNotSaved
     /// Too many attempts; retry after the given seconds when known.
     case rateLimited(after: TimeInterval?)
     /// The server is not a Hearthsound server.

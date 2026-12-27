@@ -35,6 +35,8 @@ package final class ConnectModel {
     package private(set) var phase: Phase = .idle
     /// The certificate of the server waiting for trust.
     package private(set) var certificate: CertificateDetails?
+    /// Whether the certificate's public key changed from the saved pin.
+    package private(set) var certificateChanged = false
     /// The server address shown by the needs-setup state.
     package private(set) var needsSetupAddress: URL?
     /// The sign-in form, when the phase is `signingIn`.
@@ -89,6 +91,7 @@ package final class ConnectModel {
         notice = nil
         lastProbeText = text
         certificate = nil
+        certificateChanged = false
         pendingTrustAddress = nil
         pendingPlainResult = nil
         needsSetupAddress = nil
@@ -107,7 +110,15 @@ package final class ConnectModel {
     /// Dismisses the certificate without trusting it.
     package func cancelCertificate() {
         certificate = nil
+        certificateChanged = false
         pendingTrustAddress = nil
+        phase = .idle
+    }
+
+    /// Cancels the sign-in form and returns to the address form.
+    package func cancelSignIn() {
+        signIn?.cancel()
+        signIn = nil
         phase = .idle
     }
 
@@ -162,13 +173,10 @@ package final class ConnectModel {
     private func handleProbeFailure(_ failure: ServerProbeFailure) {
         switch failure {
         case .untrustedCertificate(let address, let details, let changed):
-            if changed {
-                phase = .failed(.certificateChanged)
-            } else {
-                certificate = details
-                pendingTrustAddress = address
-                phase = .certificate
-            }
+            certificate = details
+            certificateChanged = changed
+            pendingTrustAddress = address
+            phase = .certificate
         case .error(let error):
             phase = .failed(StatusMessage(error: error))
         }
@@ -221,12 +229,19 @@ package final class ConnectModel {
         )
         Task { [weak self] in
             guard let self else { return }
+            var savedID: String?
             do {
                 let saved = try await self.accountStore.save(account)
+                savedID = saved.id
                 try self.dependencies.secrets.setSecret(key, for: saved.id)
                 self.onSignedIn?(saved, key)
             } catch {
-                self.phase = .failed(.server)
+                self.signIn?.discard(key: key, keyID: keyID)
+                if let savedID, savedID == account.id {
+                    try? await self.accountStore.remove(id: savedID)
+                }
+                self.phase = .signingIn
+                self.signIn?.fail(.keyNotSaved)
             }
         }
     }

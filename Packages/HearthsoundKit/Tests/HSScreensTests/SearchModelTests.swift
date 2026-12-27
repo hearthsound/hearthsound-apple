@@ -154,4 +154,74 @@ struct SearchModelTests {
         await poll { search.state == .empty }
         #expect(search.state == .empty)
     }
+
+    /// Checks a resync after lost events refreshes rows to their stored state.
+    @MainActor
+    @Test func resyncRefreshesRows() async throws {
+        let stored = Locked(false)
+        let harness = try ScreensHarness { request in
+            guard request.path == "/api/v1/search" else {
+                return json("{}", status: 404)
+            }
+            let availability = stored.get() ? "local" : "remote"
+            return json("""
+            {
+              "tracks": [
+                {"id":"tr_1","title":"Song","artists":[],"availability":"\(availability)","inLibrary":\(stored.get() ? "true" : "false"),
+                 "liked":false,"disliked":false,"hasImage":false,"score":1.0}
+              ],
+              "albums": [],
+              "artists": [],
+              "incomplete": false
+            }
+            """)
+        }
+        defer { harness.shutdown() }
+        let connection = ServerConnection(address: harness.server.baseURL, apiKey: "k", clientName: "c")
+        let native = NativeAPI(connection: connection, http: harness.client)
+        let rest = RestClient(connection: connection, http: harness.client)
+        let account = sampleAccount(address: harness.server.baseURL)
+        let playback = PlaybackController(
+            engine: harness.engine,
+            session: harness.session,
+            media: harness.media,
+            rest: rest,
+            canAcquire: account.canAcquire,
+            mediaDirectory: MediaDirectory(accountID: "search", cachesDirectory: harness.cachesDirectory),
+            http: harness.client,
+            clock: harness.clock,
+            log: HSLog { _, _ in }
+        )
+        let search = SearchModel(
+            native: native,
+            playback: playback,
+            canAcquire: true,
+            clock: harness.clock,
+            log: HSLog { _, _ in }
+        )
+        search.query = "song"
+        await waitForDeadline(harness.clock, after: 0.3)
+        harness.clock.advance(by: .seconds(0.31))
+        await poll {
+            if case .results(let songs) = search.state {
+                return songs.first?.availability == .remote
+            }
+            return false
+        }
+        stored.set(true)
+        search.resync()
+        await poll {
+            if case .results(let songs) = search.state {
+                return songs.first?.availability == .local
+            }
+            return false
+        }
+        if case .results(let songs) = search.state {
+            #expect(songs.first?.availability == .local)
+        } else {
+            Issue.record("expected stored result, got \(search.state)")
+        }
+        let searchRequests = harness.server.requests.filter { $0.path == "/api/v1/search" }
+        #expect(searchRequests.count == 2)
+    }
 }
