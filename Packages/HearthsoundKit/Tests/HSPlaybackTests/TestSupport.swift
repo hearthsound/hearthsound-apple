@@ -125,8 +125,14 @@ final class PlaybackHarness {
     let directory: URL
 
     /// Creates a harness around a stub handler.
+    ///
+    /// - Parameters:
+    ///   - account: The account to use, when the test needs another one.
+    ///   - handler: The stub server handler.
+    ///   - shuffle: Shuffles queue indices; defaults to a real shuffle.
     init(
         account: Account? = nil,
+        shuffle: @escaping @Sendable ([Int]) -> [Int] = { $0.shuffled() },
         handler: @escaping @Sendable (StubRequest) -> StubResponse
     ) throws {
         let server = StubServer(handler: handler)
@@ -181,7 +187,8 @@ final class PlaybackHarness {
             mediaDirectory: mediaDirectory,
             library: library,
             http: client,
-            clock: clock
+            clock: clock,
+            shuffle: shuffle
         )
     }
 

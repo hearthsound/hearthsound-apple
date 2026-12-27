@@ -180,6 +180,10 @@ public protocol MediaCommandHandling: AnyObject {
     func previous()
     /// Seeks to a position.
     func seek(to position: TimeInterval)
+    /// Turns shuffle on or off.
+    func setShuffle(_ isShuffled: Bool)
+    /// Changes what plays at the end of a song.
+    func setRepeatMode(_ repeatMode: RepeatMode)
 }
 
 /// The state published to the system's Now Playing surfaces.
@@ -204,16 +208,32 @@ public struct NowPlayingState: Sendable {
     public let duration: TimeInterval?
     /// The time the position was taken.
     public let date: Date
+    /// Whether the queue plays in shuffled order.
+    public let isShuffled: Bool
+    /// What plays at the end of a song.
+    public let repeatMode: RepeatMode
     /// Loads the artwork bytes, when artwork is available.
     public let artwork: (@Sendable () async -> Data?)?
 
     /// Creates a Now Playing state.
+    ///
+    /// - Parameters:
+    ///   - song: The current song.
+    ///   - phase: Whether it is playing, paused or buffering.
+    ///   - position: The position at the date.
+    ///   - duration: The total duration, when known.
+    ///   - date: The time the position was taken.
+    ///   - isShuffled: Whether the queue plays shuffled.
+    ///   - repeatMode: What plays at the end of a song.
+    ///   - artwork: Loads the artwork bytes, when artwork is available.
     public init(
         song: Song,
         phase: NowPlayingPhase,
         position: TimeInterval,
         duration: TimeInterval?,
         date: Date,
+        isShuffled: Bool = false,
+        repeatMode: RepeatMode = .off,
         artwork: (@Sendable () async -> Data?)? = nil
     ) {
         self.song = song
@@ -221,7 +241,53 @@ public struct NowPlayingState: Sendable {
         self.position = position
         self.duration = duration
         self.date = date
+        self.isShuffled = isShuffled
+        self.repeatMode = repeatMode
         self.artwork = artwork
+    }
+}
+
+/// What happened to a pick made while music plays.
+package enum PickOutcome: Sendable, Equatable {
+    /// The picked song started at once.
+    case started
+    /// The server is fetching the picked song; music keeps playing.
+    case fetching
+    /// The pick failed.
+    case failed(PlaybackController.PlaybackFailure)
+    /// A newer pick, play, stop or shutdown replaced this pick.
+    case replaced
+}
+
+/// A song picked while another one plays, waiting to be fetched or failed.
+public struct PendingPick: Sendable, Equatable {
+    /// Where the pending pick stands.
+    public enum State: Sendable, Equatable {
+        /// The server is fetching the song.
+        case waiting(Acquisition)
+        /// Fetching the song failed.
+        case failed(PlaybackController.PlaybackFailure)
+    }
+
+    /// The picked song's client id.
+    public let songID: String
+    /// The fetch state.
+    public var state: State
+
+    /// Creates a pending pick.
+    ///
+    /// - Parameters:
+    ///   - songID: The picked song's client id.
+    ///   - state: The fetch state.
+    public init(songID: String, state: State) {
+        self.songID = songID
+        self.state = state
+    }
+
+    /// Whether the fetch failed.
+    public var isFailed: Bool {
+        if case .failed = state { return true }
+        return false
     }
 }
 

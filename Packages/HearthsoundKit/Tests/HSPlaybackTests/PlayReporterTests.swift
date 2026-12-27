@@ -235,9 +235,12 @@ struct PlayReporterTests {
         #expect(next.first == "tr_3")
         #expect(next.last == "tr_52")
 
-        // The last song has nothing following it: no declaration is sent.
-        harness.controller.play(songs, startingAt: 59)
+        // Moving to the last song has nothing following it: no declaration is sent.
+        harness.controller.play(songs, startingAt: 58)
+        try? await Task.sleep(for: .milliseconds(20))
         await waitForDeadline(harness.clock, after: 0.5)
+        harness.controller.next()
+        try? await Task.sleep(for: .milliseconds(20))
         harness.clock.advance(by: .seconds(0.5))
         try? await Task.sleep(for: .milliseconds(50))
         #expect(queueRequests().count == 1)

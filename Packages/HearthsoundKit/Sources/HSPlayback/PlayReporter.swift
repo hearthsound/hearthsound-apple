@@ -163,7 +163,7 @@ package final class PlayReporter {
         queuedNext = next
         queueTask?.cancel()
         queueTask = nil
-        guard current != nil else { return }
+        guard current != nil, !next.isEmpty else { return }
         queueTask = Task { [weak self] in
             guard let self else { return }
             do {

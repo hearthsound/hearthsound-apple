@@ -85,6 +85,12 @@ public final class PlaybackController: MediaCommandHandling {
     public private(set) var quality: Quality?
     /// Whether playback is requested (as opposed to paused).
     public private(set) var isPlayRequested = false
+    /// Whether the queue plays in shuffled order.
+    public private(set) var isShuffled = false
+    /// What plays at the end of a song.
+    public private(set) var repeatMode: RepeatMode = .off
+    /// The song picked while another plays, waiting to be fetched or failed.
+    public private(set) var pendingPick: PendingPick?
     /// Whether the signed-in account may acquire remote songs.
     package var canAcquire: Bool
 
@@ -104,10 +110,27 @@ public final class PlaybackController: MediaCommandHandling {
     private let media: any SystemMediaPublishing
     private var rest: RestClient
     private let mediaDirectory: MediaDirectory
+    private let library: LibraryStore
     private let http: HTTPClient
     private let clock: any HSTiming
     private let acquisition: AcquisitionService
+    private let pendingAcquisition: AcquisitionService
     private let reporter: PlayReporter
+    private let shuffleOrder: @Sendable ([Int]) -> [Int]
+
+    /// Where a pending pick starts when its song is playable.
+    private enum PendingPlan {
+        /// Jump to this position in the unshuffled queue.
+        case queue(originalIndex: Int)
+        /// Start a new queue at this position in the given songs.
+        case newQueue(songs: [Song], originalIndex: Int, shuffled: Bool, source: PlaySource?)
+    }
+
+    private var original: [Song] = []
+    private var order: [Int] = []
+    private var pendingPlan: PendingPlan?
+    private var pickGeneration = 0
+    private var startReadyMode: AcquisitionService.Mode?
 
     private var connectionRevision = 0
     private var sourceRevision = 0
@@ -132,6 +155,7 @@ public final class PlaybackController: MediaCommandHandling {
     private var deactivationTask: Task<Void, Never>?
     private var eventTask: Task<Void, Never>?
     private var sessionTask: Task<Void, Never>?
+    private var settingsTask: Task<Void, Never>?
 
     /// Creates a playback controller.
     ///
@@ -142,10 +166,11 @@ public final class PlaybackController: MediaCommandHandling {
     ///   - rest: The REST client for song lookup and stream requests.
     ///   - canAcquire: Whether the signed-in account may acquire remote songs.
     ///   - mediaDirectory: The cache directory for fetched audio files.
-    ///   - library: The library store holding pending plays.
+    ///   - library: The library store holding pending plays and player settings.
     ///   - http: The HTTP client for streaming sources.
     ///   - clock: The clock for retries and deactivation.
     ///   - now: The wall clock for play start times.
+    ///   - shuffle: Shuffles a list of queue indices; injectable for tests.
     package init(
         engine: any AudioEngine,
         session: any AudioSessionControlling,
@@ -156,7 +181,8 @@ public final class PlaybackController: MediaCommandHandling {
         library: LibraryStore,
         http: HTTPClient,
         clock: any HSTiming = SystemTiming(),
-        now: @escaping @Sendable () -> Date = { Date() }
+        now: @escaping @Sendable () -> Date = { Date() },
+        shuffle: @escaping @Sendable ([Int]) -> [Int] = { $0.shuffled() }
     ) {
         self.engine = engine
         self.session = session
@@ -164,10 +190,16 @@ public final class PlaybackController: MediaCommandHandling {
         self.rest = rest
         self.canAcquire = canAcquire
         self.mediaDirectory = mediaDirectory
+        self.library = library
         self.http = http
         self.clock = clock
+        self.shuffleOrder = shuffle
         self.acquisition = AcquisitionService(rest: rest, clock: clock)
+        self.pendingAcquisition = AcquisitionService(rest: rest, clock: clock)
         self.reporter = PlayReporter(rest: rest, store: library, clock: clock, now: now)
+        let settings = library.playerSettings()
+        self.isShuffled = settings.isShuffled
+        self.repeatMode = settings.repeatMode
 
         self.acquisition.onChange = { [weak self] status in
             self?.acquisitionChanged(status)
@@ -177,6 +209,19 @@ public final class PlaybackController: MediaCommandHandling {
         }
         self.acquisition.onAbandoned = { [weak self] acquisitionID, songID in
             self?.abandonAcquisition(acquisitionID, songID: songID)
+        }
+        self.pendingAcquisition.onChange = { [weak self] status in
+            self?.pendingAcquisitionChanged(status)
+        }
+        self.pendingAcquisition.onUnauthorized = { [weak self] in
+            self?.onUnauthorized?()
+        }
+        self.pendingAcquisition.onAbandoned = { [weak self] acquisitionID, _ in
+            guard !acquisitionID.isEmpty else { return }
+            let client = self?.rest
+            Task {
+                _ = try? await client?.abandonAcquisition(id: acquisitionID)
+            }
         }
         media.commands = self
         startEventLoops()
@@ -189,18 +234,301 @@ public final class PlaybackController: MediaCommandHandling {
     /// - Parameters:
     ///   - songs: The songs to queue.
     ///   - startingAt: The index of the first song, clamped to the queue.
+    ///   - shuffled: Whether to shuffle the queue; nil keeps the current setting.
     ///   - source: Where the queue came from, for Recently Played.
-    public func play(_ songs: [Song], startingAt: Int, source: PlaySource? = nil) {
+    public func play(
+        _ songs: [Song],
+        startingAt: Int,
+        shuffled: Bool? = nil,
+        source: PlaySource? = nil
+    ) {
         guard !songs.isEmpty else { return }
+        dropPendingPick()
+        pickGeneration += 1
+        startQueue(songs, startingAt: startingAt, shuffled: shuffled, source: source, readyMode: nil)
+    }
+
+    /// Starts a queue, applying shuffle, reporting the pick and starting its song.
+    private func startQueue(
+        _ songs: [Song],
+        startingAt: Int,
+        shuffled: Bool?,
+        source: PlaySource?,
+        readyMode: AcquisitionService.Mode?
+    ) {
+        if let shuffled, shuffled != isShuffled {
+            isShuffled = shuffled
+            savePlayerSettings()
+        }
         let index = min(max(startingAt, 0), songs.count - 1)
-        queue = Queue(items: songs, currentIndex: index)
+        original = songs
+        if shuffled ?? isShuffled {
+            let rest = songs.indices.filter { $0 != index }
+            order = [index] + shuffleOrder(Array(rest))
+            queue = Queue(items: order.map { original[$0] }, currentIndex: 0)
+        } else {
+            order = Array(songs.indices)
+            queue = Queue(items: songs, currentIndex: index)
+        }
         origin = .picked
         skippedCount = 0
         isPlayRequested = true
         if let source {
             onPicked?(source)
         }
-        startCurrentSong(acquisitionRetry: false)
+        startCurrentSong(acquisitionRetry: false, readyMode: readyMode)
+    }
+
+    // MARK: - Shuffle, repeat and picks
+
+    /// Turns shuffle on or off, keeping the current song playing.
+    ///
+    /// Turning it on puts the current song first and shuffles the rest;
+    /// turning it off restores the original order with the same song playing.
+    ///
+    /// - Parameter isShuffled: Whether the queue plays shuffled.
+    public func setShuffle(_ isShuffled: Bool) {
+        guard isShuffled != self.isShuffled else { return }
+        self.isShuffled = isShuffled
+        reshuffleQueue()
+        savePlayerSettings()
+        publishNowPlaying()
+        reportQueue()
+    }
+
+    /// Changes what plays at the end of a song.
+    ///
+    /// - Parameter repeatMode: The new repeat mode.
+    public func setRepeatMode(_ repeatMode: RepeatMode) {
+        guard repeatMode != self.repeatMode else { return }
+        self.repeatMode = repeatMode
+        savePlayerSettings()
+        publishNowPlaying()
+    }
+
+    /// Picks a new queue while keeping whatever plays.
+    ///
+    /// A stored song starts at once. A song without a stored file is fetched in
+    /// the background and starts when playable, leaving the playing song alone
+    /// until then.
+    ///
+    /// - Parameters:
+    ///   - songs: The songs to queue.
+    ///   - startingAt: The index of the picked song.
+    ///   - shuffled: Whether the queue plays shuffled.
+    ///   - source: Where the pick came from, for Recently Played.
+    /// - Returns: What happened to the pick.
+    package func pick(
+        _ songs: [Song],
+        startingAt: Int,
+        shuffled: Bool,
+        source: PlaySource?
+    ) async -> PickOutcome {
+        guard !songs.isEmpty else {
+            return .failed(.playback(.invalid(detail: nil)))
+        }
+        let index = min(max(startingAt, 0), songs.count - 1)
+        let target = songs[index]
+        let retry = pendingPick?.songID == target.id && (pendingPick?.isFailed ?? false)
+        dropPendingPick()
+        pickGeneration += 1
+        let generation = pickGeneration
+        if !isBusy {
+            startQueue(songs, startingAt: index, shuffled: shuffled, source: source, readyMode: nil)
+            return .started
+        }
+        do {
+            let file = try await rest.song(id: target.id)
+            guard generation == pickGeneration else { return .replaced }
+            if file != nil {
+                startQueue(songs, startingAt: index, shuffled: shuffled, source: source, readyMode: nil)
+                return .started
+            }
+        } catch let error as HSError {
+            guard generation == pickGeneration else { return .replaced }
+            return failedLookup(error, songID: target.id)
+        } catch {
+            guard generation == pickGeneration else { return .replaced }
+            return failedLookup(.unreachable, songID: target.id)
+        }
+        return beginPendingPick(
+            plan: .newQueue(songs: songs, originalIndex: index, shuffled: shuffled, source: source),
+            songID: target.id,
+            retry: retry
+        )
+    }
+
+    /// Picks one song already in the queue and jumps to it.
+    ///
+    /// The pick is remembered by the song's index in the unshuffled queue, so
+    /// shuffling while it is fetched does not change which song was picked.
+    ///
+    /// - Parameter queueIndex: The song's index in the current queue order.
+    /// - Returns: What happened to the pick.
+    package func pick(queueIndex: Int) async -> PickOutcome {
+        guard queue.items.indices.contains(queueIndex), order.indices.contains(queueIndex) else {
+            return .failed(.playback(.notFound))
+        }
+        let originalIndex = order[queueIndex]
+        let target = queue.items[queueIndex]
+        let retry = pendingPick?.songID == target.id && (pendingPick?.isFailed ?? false)
+        dropPendingPick()
+        pickGeneration += 1
+        let generation = pickGeneration
+        if !isBusy {
+            jumpToQueueIndex(queueIndex, readyMode: nil)
+            return .started
+        }
+        do {
+            let file = try await rest.song(id: target.id)
+            guard generation == pickGeneration else { return .replaced }
+            if file != nil {
+                guard let index = order.firstIndex(of: originalIndex),
+                      queue.items.indices.contains(index)
+                else { return .replaced }
+                jumpToQueueIndex(index, readyMode: nil)
+                return .started
+            }
+        } catch let error as HSError {
+            guard generation == pickGeneration else { return .replaced }
+            return failedLookup(error, songID: target.id)
+        } catch {
+            guard generation == pickGeneration else { return .replaced }
+            return failedLookup(.unreachable, songID: target.id)
+        }
+        return beginPendingPick(
+            plan: .queue(originalIndex: originalIndex),
+            songID: target.id,
+            retry: retry
+        )
+    }
+
+    /// Records a failed lookup as the pending pick's failure.
+    private func failedLookup(_ error: HSError, songID: String) -> PickOutcome {
+        if error == .unauthorized {
+            onUnauthorized?()
+        }
+        let failure = PlaybackFailure.playback(error)
+        pendingPick = PendingPick(songID: songID, state: .failed(failure))
+        pendingPlan = nil
+        return .failed(failure)
+    }
+
+    /// Starts fetching a pick in the background, or fails without permission.
+    private func beginPendingPick(plan: PendingPlan, songID: String, retry: Bool) -> PickOutcome {
+        guard canAcquire, AcquisitionService.isAvailable else {
+            let failure = PlaybackFailure.acquisition(reason: .permissionDenied, detail: nil)
+            pendingPick = PendingPick(songID: songID, state: .failed(failure))
+            pendingPlan = nil
+            return .failed(failure)
+        }
+        pendingPlan = plan
+        pendingPick = PendingPick(
+            songID: songID,
+            state: .waiting(Acquisition(id: "", targetID: songID, state: .searching))
+        )
+        pendingAcquisition.request(id: songID, retry: retry)
+        return .fetching
+    }
+
+    /// Drops the pending pick and releases the acquisition following it.
+    private func dropPendingPick() {
+        pendingPick = nil
+        pendingPlan = nil
+        pendingAcquisition.leave()
+    }
+
+    /// Whether a song is being prepared or plays right now.
+    private var isBusy: Bool {
+        switch phase {
+        case .idle, .failed, .paused:
+            return false
+        case .resolving, .waiting, .buffering, .playing, .recovering:
+            return true
+        }
+    }
+
+    /// Reacts to the pending acquisition service's status.
+    private func pendingAcquisitionChanged(_ status: AcquisitionService.Status) {
+        switch status {
+        case .idle:
+            break
+        case .waiting(let acquisition):
+            guard let pick = pendingPick, pick.songID == acquisition.targetID else { return }
+            pendingPick = PendingPick(songID: pick.songID, state: .waiting(acquisition))
+        case .ready(let songID, let mode):
+            guard let pick = pendingPick, pick.songID == songID else { return }
+            startPendingPick(mode: mode)
+        case .failed(let songID, let reason, let detail):
+            guard let pick = pendingPick, pick.songID == songID else { return }
+            pendingPick = PendingPick(
+                songID: pick.songID,
+                state: .failed(.acquisition(reason: reason, detail: detail))
+            )
+        case .unauthorized(let songID):
+            guard let pick = pendingPick, pick.songID == songID else { return }
+            pendingPick = PendingPick(songID: pick.songID, state: .failed(.playback(.unauthorized)))
+        }
+    }
+
+    /// Starts the pending pick once its song is playable.
+    private func startPendingPick(mode: AcquisitionService.Mode) {
+        guard let plan = pendingPlan else { return }
+        pendingPick = nil
+        pendingPlan = nil
+        pendingAcquisition.clear()
+        switch plan {
+        case .queue(let originalIndex):
+            guard let index = order.firstIndex(of: originalIndex),
+                  queue.items.indices.contains(index)
+            else { return }
+            jumpToQueueIndex(index, readyMode: mode)
+        case .newQueue(let songs, let originalIndex, let shuffled, let source):
+            startQueue(songs, startingAt: originalIndex, shuffled: shuffled, source: source, readyMode: mode)
+        }
+    }
+
+    /// Jumps to a song in the current queue and starts it.
+    private func jumpToQueueIndex(_ index: Int, readyMode: AcquisitionService.Mode?) {
+        guard queue.items.indices.contains(index) else { return }
+        queue.currentIndex = index
+        origin = .picked
+        skippedCount = 0
+        isPlayRequested = true
+        startCurrentSong(acquisitionRetry: false, readyMode: readyMode)
+    }
+
+    /// Reorders the current queue for the current shuffle setting.
+    private func reshuffleQueue() {
+        guard !original.isEmpty, order.count == original.count else { return }
+        let currentOriginal: Int? = {
+            guard let index = queue.currentIndex, order.indices.contains(index) else { return nil }
+            return order[index]
+        }()
+        if isShuffled {
+            let rest = original.indices.filter { $0 != currentOriginal }
+            order = (currentOriginal.map { [$0] } ?? []) + shuffleOrder(Array(rest))
+            queue.items = order.map { original[$0] }
+            queue.currentIndex = currentOriginal == nil ? nil : 0
+        } else {
+            order = Array(original.indices)
+            queue.items = original
+            queue.currentIndex = currentOriginal
+        }
+    }
+
+    /// Saves the shuffle and repeat choices to the library store.
+    ///
+    /// Writes are chained so an older settings snapshot never lands after a
+    /// newer one.
+    private func savePlayerSettings() {
+        let settings = PlayerSettings(isShuffled: isShuffled, repeatMode: repeatMode)
+        let library = self.library
+        let previous = settingsTask
+        settingsTask = Task {
+            await previous?.value
+            await library.setPlayerSettings(settings)
+        }
     }
 
     /// Resumes, retries or starts the current song.
@@ -263,6 +591,10 @@ public final class PlaybackController: MediaCommandHandling {
             queue.currentIndex = nextIndex
             isPlayRequested = true
             startCurrentSong(acquisitionRetry: false)
+        } else if repeatMode == .all {
+            wrapToStart()
+        } else if pendingPick != nil {
+            endPlayback()
         } else {
             switch phase {
             case .playing, .buffering, .paused:
@@ -273,6 +605,21 @@ public final class PlaybackController: MediaCommandHandling {
                 endPlayback()
             }
         }
+    }
+
+    /// Restarts the queue at its first song, reshuffling when shuffle is on.
+    private func wrapToStart() {
+        guard !queue.items.isEmpty else { return }
+        if isShuffled {
+            order = shuffleOrder(Array(original.indices))
+            queue.items = order.map { original[$0] }
+        } else {
+            order = Array(original.indices)
+            queue.items = original
+        }
+        queue.currentIndex = 0
+        isPlayRequested = true
+        startCurrentSong(acquisitionRetry: false)
     }
 
     /// Restarts the current song after three seconds, or moves to the previous one.
@@ -316,6 +663,8 @@ public final class PlaybackController: MediaCommandHandling {
 
     /// Stops playback and clears the Now Playing surfaces.
     public func stop() {
+        dropPendingPick()
+        pickGeneration += 1
         guard phase != .idle || currentSong != nil else { return }
         endPlayback()
     }
@@ -328,6 +677,7 @@ public final class PlaybackController: MediaCommandHandling {
         rest = updated
         connectionRevision += 1
         acquisition.updateRest(updated)
+        pendingAcquisition.updateRest(updated)
         reporter.updateRest(updated)
     }
 
@@ -339,32 +689,39 @@ public final class PlaybackController: MediaCommandHandling {
     /// Stops playback for good when the account signs out.
     package func shutdown() {
         stop()
+        dropPendingPick()
+        pickGeneration += 1
         queue = Queue()
+        original = []
+        order = []
         media.commands = nil
     }
 
-    /// Applies one server event to the acquisition flow.
+    /// Applies one server event to the acquisition flows.
     ///
     /// - Parameter event: The event to apply.
     package func apply(_ event: ServerEvent) {
         acquisition.apply(event)
+        pendingAcquisition.apply(event)
     }
 
-    /// Asks the acquisition flow to resync with the server after lost events.
+    /// Asks the acquisition flows to resync with the server after lost events.
     package func resync() {
         acquisition.resync()
+        pendingAcquisition.resync()
     }
 
     // MARK: - Song start and resolution
 
     /// Starts the current song with a fresh token.
-    private func startCurrentSong(acquisitionRetry: Bool) {
+    private func startCurrentSong(acquisitionRetry: Bool, readyMode: AcquisitionService.Mode? = nil) {
         guard let index = queue.currentIndex, queue.items.indices.contains(index) else {
             endPlayback()
             return
         }
         let song = queue.items[index]
         reporter.finished(position: position)
+        startReadyMode = readyMode
         token += 1
         cancelTasks()
         acquisition.leave()
@@ -394,6 +751,12 @@ public final class PlaybackController: MediaCommandHandling {
 
     /// Looks up the stored file and either loads it or starts acquiring.
     private func resolve(song: Song, token expected: Int) async {
+        if startReadyMode == .growing {
+            startReadyMode = nil
+            await loadGrowing(token: expected)
+            return
+        }
+        startReadyMode = nil
         do {
             let file = try await rest.song(id: song.id)
             guard isCurrent(expected) else { return }
@@ -720,10 +1083,15 @@ public final class PlaybackController: MediaCommandHandling {
             }
         }
         origin = .advanced
-        if let index = queue.currentIndex, index + 1 < queue.items.count {
+        if repeatMode == .one {
+            isPlayRequested = true
+            startCurrentSong(acquisitionRetry: false)
+        } else if let index = queue.currentIndex, index + 1 < queue.items.count {
             queue.currentIndex = index + 1
             isPlayRequested = true
             startCurrentSong(acquisitionRetry: false)
+        } else if repeatMode == .all {
+            wrapToStart()
         } else {
             endPlayback()
         }
@@ -1080,7 +1448,8 @@ public final class PlaybackController: MediaCommandHandling {
     /// Whether the queue has a song after the current one.
     private var hasNext: Bool {
         guard let index = queue.currentIndex else { return false }
-        return index + 1 < queue.items.count
+        if index + 1 < queue.items.count { return true }
+        return repeatMode == .all && queue.items.count > 1
     }
 
     /// Resumes a paused engine.
@@ -1190,6 +1559,8 @@ public final class PlaybackController: MediaCommandHandling {
             position: position,
             duration: duration,
             date: Date(),
+            isShuffled: isShuffled,
+            repeatMode: repeatMode,
             artwork: artworkClosure
         ))
     }

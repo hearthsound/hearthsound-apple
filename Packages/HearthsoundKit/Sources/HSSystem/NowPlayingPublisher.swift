@@ -30,32 +30,15 @@ public final class NowPlayingPublisher: SystemMediaPublishing {
     private let representable: NowPlayingRepresentable
     private let session: MediaSession<NowPlayingRepresentable>
     private var requestedPrimary = false
+    private var publishedShuffle = false
+    private var publishedRepeat: RepeatMode = .off
 
     /// Creates a publisher with nothing published yet.
     public init() {
         let representable = NowPlayingRepresentable()
         self.representable = representable
         self.session = MediaSession(representable)
-        representable.commands = [
-            .play { [weak self] in
-                await self?.perform { $0.play() }
-            },
-            .pause { [weak self] in
-                await self?.perform { $0.pause() }
-            },
-            .togglePlayPause { [weak self] in
-                await self?.perform { $0.togglePlayPause() }
-            },
-            .next { [weak self] in
-                await self?.perform { $0.next() }
-            },
-            .previous { [weak self] in
-                await self?.perform { $0.previous() }
-            },
-            .seekToPosition { [weak self] position in
-                await self?.perform { $0.seek(to: position) }
-            },
-        ]
+        representable.commands = makeCommands(shuffle: false, repeatMode: .off)
     }
 
     /// Publishes a state, or clears the Now Playing surfaces when nil.
@@ -96,11 +79,71 @@ public final class NowPlayingPublisher: SystemMediaPublishing {
             elapsedTime: state.position,
             timestamp: state.date
         )
+        if state.isShuffled != publishedShuffle || state.repeatMode != publishedRepeat {
+            publishedShuffle = state.isShuffled
+            publishedRepeat = state.repeatMode
+            representable.commands = makeCommands(shuffle: publishedShuffle, repeatMode: publishedRepeat)
+        }
         if !requestedPrimary && state.phase == .playing {
             requestedPrimary = true
             Task { [session] in
                 try? await session.requestToBecomeApplicationPrimary()
             }
+        }
+    }
+
+    /// Builds the remote commands for the given shuffle and repeat state.
+    private func makeCommands(shuffle: Bool, repeatMode: RepeatMode) -> [MediaCommand] {
+        [
+            .play { [weak self] in
+                await self?.perform { $0.play() }
+            },
+            .pause { [weak self] in
+                await self?.perform { $0.pause() }
+            },
+            .togglePlayPause { [weak self] in
+                await self?.perform { $0.togglePlayPause() }
+            },
+            .next { [weak self] in
+                await self?.perform { $0.next() }
+            },
+            .previous { [weak self] in
+                await self?.perform { $0.previous() }
+            },
+            .seekToPosition { [weak self] position in
+                await self?.perform { $0.seek(to: position) }
+            },
+            .changeShuffleMode(
+                current: shuffle ? .items : .off,
+                supported: [.off, .items]
+            ) { [weak self] mode in
+                await self?.perform { $0.setShuffle(mode == .items) }
+            },
+            .changeRepeatMode(
+                current: Self.nowPlayingRepeat(repeatMode),
+                supported: [.off, .one, .all]
+            ) { [weak self] mode in
+                await self?.perform { $0.setRepeatMode(Self.repeatMode(from: mode)) }
+            },
+        ]
+    }
+
+    /// Maps the app's repeat mode to the system's.
+    private static func nowPlayingRepeat(_ mode: RepeatMode) -> MediaCommand.RepeatMode {
+        switch mode {
+        case .off: return .off
+        case .one: return .one
+        case .all: return .all
+        }
+    }
+
+    /// Maps the system's repeat mode to the app's.
+    private static func repeatMode(from mode: MediaCommand.RepeatMode) -> RepeatMode {
+        switch mode {
+        case .off: return .off
+        case .one: return .one
+        case .all: return .all
+        @unknown default: return .off
         }
     }
 
