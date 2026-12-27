@@ -30,15 +30,26 @@ struct AccountView: View {
                     LabeledContent {
                         Text(session.account.serverVersion.description)
                     } label: {
-                        Text("Version", bundle: #bundle)
+                        Text("Server Version", bundle: #bundle)
+                    }
+                    LabeledContent {
+                        Text(appVersion)
+                    } label: {
+                        Text("App Version", bundle: #bundle)
                     }
                 }
                 Section {
                     Button(role: .destructive) {
                         confirmingSignOut = true
                     } label: {
-                        Text("Sign Out", bundle: #bundle)
+                        HStack(spacing: 8) {
+                            Text("Sign Out", bundle: #bundle)
+                            if session.isSigningOut {
+                                ProgressView()
+                            }
+                        }
                     }
+                    .disabled(session.isSigningOut)
                     .accessibilityIdentifier("account.signOut")
                 }
             }
@@ -74,5 +85,10 @@ struct AccountView: View {
                 Text("You will need to sign in again to play music.", bundle: #bundle)
             }
         }
+    }
+
+    /// The app's short version string from its bundle.
+    private var appVersion: String {
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? ""
     }
 }
