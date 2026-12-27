@@ -30,6 +30,7 @@ public final class CarPlayController: NSObject {
 
     private var currentSession: SessionModel?
     private var shownSessionID: ObjectIdentifier?
+    private var observedSession: SessionModel?
     private var stateTask: Task<Void, Never>?
     private var sessionFlagsTask: Task<Void, Never>?
     private var nowPlayingTask: Task<Void, Never>?
@@ -146,6 +147,7 @@ public final class CarPlayController: NSObject {
         isStarted = false
         stateTask?.cancel()
         stateTask = nil
+        stopObservingSession()
         teardownSession()
         configuration?.delegate = nil
         configuration = nil
@@ -164,14 +166,18 @@ public final class CarPlayController: NSObject {
     private func apply(stateKey: AppStateKey) {
         switch stateKey {
         case .launching:
+            stopObservingSession()
             showPlaceholder(.loading)
         case .signedOut:
+            stopObservingSession()
             showPlaceholder(.empty(.notSignedIn))
         case .failed:
+            stopObservingSession()
             showPlaceholder(.empty(.couldNotReadSavedAccount))
         case .signedIn:
             guard case .signedIn(let session) = model.state else { return }
-            bind(session)
+            observeSessionIfNeeded(session)
+            apply(sessionFlags: SessionFlags(session: session), on: session)
         }
     }
 
@@ -207,13 +213,12 @@ public final class CarPlayController: NSObject {
             to: libraryTemplate,
             isRootTab: true
         )
-        observeSessionFlags(session)
         observeNowPlayingControls(session)
         updateNowPlayingButtons()
-        apply(sessionFlags: SessionFlags(session: session), on: session)
     }
 
-    /// Tears down screens and session observations.
+    /// Tears down the screens and per-session playback observations, keeping
+    /// the session flags observation for rebinding after re-authentication.
     private func teardownSession() {
         for entry in entries.values {
             entry.model.stop()
@@ -221,8 +226,6 @@ public final class CarPlayController: NSObject {
             entry.artworkTask?.cancel()
         }
         entries.removeAll()
-        sessionFlagsTask?.cancel()
-        sessionFlagsTask = nil
         nowPlayingTask?.cancel()
         nowPlayingTask = nil
         currentSession = nil
@@ -245,17 +248,29 @@ public final class CarPlayController: NSObject {
     }
 
     /// Follows the session's authentication and update flags.
-    private func observeSessionFlags(_ session: SessionModel) {
-        sessionFlagsTask?.cancel()
+    ///
+    /// The observation lives while the app state holds this session, even
+    /// while a placeholder replaces the screens during re-authentication.
+    private func observeSessionIfNeeded(_ session: SessionModel) {
+        if observedSession === session { return }
+        stopObservingSession()
+        observedSession = session
         sessionFlagsTask = Task { [weak self] in
             guard let self else { return }
             let changes = Observations { SessionFlags(session: session) }
             for await flags in changes {
                 if Task.isCancelled { return }
-                guard self.currentSession === session else { return }
+                guard self.observedSession === session else { return }
                 self.apply(sessionFlags: flags, on: session)
             }
         }
+    }
+
+    /// Stops watching the session flags.
+    private func stopObservingSession() {
+        sessionFlagsTask?.cancel()
+        sessionFlagsTask = nil
+        observedSession = nil
     }
 
     /// Applies the session's authentication and update flags.
