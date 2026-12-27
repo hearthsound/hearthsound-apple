@@ -1,0 +1,1045 @@
+// SPDX-License-Identifier: MPL-2.0
+// PlaybackController: the playback state machine, queue, acquisition and system surfaces.
+import Foundation
+import HSEvents
+import HSModel
+import HSRestAPI
+import HSStore
+import HSTransport
+import Observation
+
+/// The playback state machine, queue, acquisition flow and system surfaces.
+///
+/// The controller is created without a scene; the engine, audio session and
+/// media publisher are injected, and every asynchronous result is tagged with
+/// the play generation token of the song that asked for it.
+@MainActor
+@Observable
+public final class PlaybackController: MediaCommandHandling {
+    /// The phase of playback.
+    public enum Phase: Sendable, Equatable {
+        /// Nothing is loaded.
+        case idle
+        /// Looking up the song's stored file.
+        case resolving
+        /// Waiting for the server to acquire the song.
+        case waiting(Acquisition)
+        /// Loading audio and waiting for enough to play.
+        case buffering
+        /// Playing audio.
+        case playing
+        /// Paused.
+        case paused
+        /// Reloading after a stream failure.
+        case recovering
+        /// Failed for good.
+        case failed(PlaybackFailure)
+    }
+
+    /// Why playback failed.
+    public enum PlaybackFailure: Sendable, Equatable {
+        /// Acquiring the song failed.
+        case acquisition(reason: FailureReason?, detail: String?)
+        /// Playing the song failed.
+        case playback(HSError)
+    }
+
+    /// The queue of songs and the current index.
+    public struct Queue: Sendable, Equatable {
+        /// The songs in order.
+        public var items: [Song]
+        /// The index of the current song, when there is one.
+        public var currentIndex: Int?
+
+        /// Creates a queue.
+        public init(items: [Song] = [], currentIndex: Int? = nil) {
+            self.items = items
+            self.currentIndex = currentIndex
+        }
+    }
+
+    /// Where the current song came from.
+    private enum Origin {
+        case picked
+        case advanced
+    }
+
+    /// The queue of songs.
+    public private(set) var queue = Queue()
+    /// The playback phase.
+    public private(set) var phase: Phase = .idle
+    /// The current song position in seconds.
+    public private(set) var position: TimeInterval = 0
+    /// The current song's duration in seconds, when known.
+    public private(set) var duration: TimeInterval?
+    /// The received extent of a growing stream in seconds, when known.
+    public private(set) var received: TimeInterval?
+    /// The quality of the stored file, when known.
+    public private(set) var quality: Quality?
+    /// Whether playback is requested (as opposed to paused).
+    public private(set) var isPlayRequested = false
+
+    /// Called when the server rejects the API key during playback work.
+    package var onUnauthorized: (() -> Void)?
+    /// Loads artwork bytes for a song id and pixel size.
+    package var artworkProvider: (@Sendable (String, Int) async -> Data?)? {
+        didSet { publishNowPlaying() }
+    }
+
+    private let engine: any AudioEngine
+    private let session: any AudioSessionControlling
+    private let media: any SystemMediaPublishing
+    private var rest: RestClient
+    private let account: Account
+    private let mediaDirectory: MediaDirectory
+    private let http: HTTPClient
+    private let clock: any HSTiming
+    private let log: HSLog
+    private let acquisition: AcquisitionService
+
+    private var token = 0
+    private var currentSong: Song?
+    private var currentDelivery: Delivery?
+    private var currentContentType: String?
+    private var currentAcquisitionRetry = false
+    private var origin: Origin = .picked
+    private var skippedCount = 0
+    private var streamRetryAttempts = 0
+    private var streamRetryPosition: TimeInterval = 0
+    private var rawFallbackUsed = false
+    private var sessionActive = false
+    private var wasPlayingBeforeInterruption = false
+    private var engineChain: Task<Void, Never>?
+    private var resolveTask: Task<Void, Never>?
+    private var recoveryTask: Task<Void, Never>?
+    private var growingTask: Task<Void, Never>?
+    private var acquisitionTask: Task<Void, Never>?
+    private var deactivationTask: Task<Void, Never>?
+    private var eventTask: Task<Void, Never>?
+    private var sessionTask: Task<Void, Never>?
+
+    /// Creates a playback controller.
+    ///
+    /// - Parameters:
+    ///   - engine: The audio engine.
+    ///   - session: The audio session controller.
+    ///   - media: The Now Playing publisher.
+    ///   - rest: The REST client for song lookup and stream requests.
+    ///   - account: The signed-in account, for its acquisition permission.
+    ///   - mediaDirectory: The cache directory for fetched audio files.
+    ///   - http: The HTTP client for streaming sources.
+    ///   - clock: The clock for retries and deactivation.
+    ///   - log: The package log.
+    package init(
+        engine: any AudioEngine,
+        session: any AudioSessionControlling,
+        media: any SystemMediaPublishing,
+        rest: RestClient,
+        account: Account,
+        mediaDirectory: MediaDirectory,
+        http: HTTPClient,
+        clock: any HSTiming = SystemTiming(),
+        log: HSLog = .live
+    ) {
+        self.engine = engine
+        self.session = session
+        self.media = media
+        self.rest = rest
+        self.account = account
+        self.mediaDirectory = mediaDirectory
+        self.http = http
+        self.clock = clock
+        self.log = log
+        self.acquisition = AcquisitionService(rest: rest, clock: clock, log: log)
+
+        self.acquisition.onChange = { [weak self] status in
+            self?.acquisitionChanged(status)
+        }
+        self.acquisition.onUnauthorized = { [weak self] in
+            self?.onUnauthorized?()
+        }
+        media.commands = self
+        startEventLoops()
+    }
+
+    // MARK: - Public controls
+
+    /// Starts a new queue at an index.
+    ///
+    /// - Parameters:
+    ///   - songs: The songs to queue.
+    ///   - startingAt: The index of the first song, clamped to the queue.
+    public func play(_ songs: [Song], startingAt: Int) {
+        guard !songs.isEmpty else { return }
+        let index = min(max(startingAt, 0), songs.count - 1)
+        queue = Queue(items: songs, currentIndex: index)
+        origin = .picked
+        skippedCount = 0
+        isPlayRequested = true
+        startCurrentSong(acquisitionRetry: false)
+    }
+
+    /// Resumes, retries or starts the current song.
+    public func play() {
+        guard let index = queue.currentIndex, queue.items.indices.contains(index) else {
+            return
+        }
+        switch phase {
+        case .paused:
+            resume()
+        case .failed:
+            retry()
+        case .idle:
+            origin = .picked
+            skippedCount = 0
+            isPlayRequested = true
+            startCurrentSong(acquisitionRetry: false)
+        case .resolving, .waiting, .buffering, .recovering:
+            isPlayRequested = true
+        case .playing:
+            isPlayRequested = true
+        }
+    }
+
+    /// Pauses playback.
+    public func pause() {
+        guard phase != .idle else { return }
+        isPlayRequested = false
+        switch phase {
+        case .playing, .buffering:
+            setPhase(.paused)
+            enqueueEngine { [engine = self.engine] in
+                await engine.pause()
+            }
+            scheduleDeactivation()
+        case .paused:
+            scheduleDeactivation()
+        case .idle, .resolving, .waiting, .recovering, .failed:
+            break
+        }
+    }
+
+    /// Toggles between playing and paused.
+    public func togglePlayPause() {
+        if isPlayRequested {
+            pause()
+        } else {
+            play()
+        }
+    }
+
+    /// Moves to the next song, or stops at the end of the queue.
+    public func next() {
+        guard !queue.items.isEmpty else { return }
+        origin = .advanced
+        let current = queue.currentIndex ?? -1
+        let nextIndex = current + 1
+        if nextIndex < queue.items.count {
+            queue.currentIndex = nextIndex
+            isPlayRequested = true
+            startCurrentSong(acquisitionRetry: false)
+        } else {
+            endPlayback()
+        }
+    }
+
+    /// Restarts the current song after three seconds, or moves to the previous one.
+    public func previous() {
+        guard let index = queue.currentIndex, queue.items.indices.contains(index) else {
+            return
+        }
+        origin = .picked
+        skippedCount = 0
+        let targetIndex = (position > 3 || index == 0) ? index : index - 1
+        queue.currentIndex = targetIndex
+        isPlayRequested = true
+        startCurrentSong(acquisitionRetry: false)
+    }
+
+    /// Seeks to a position in the current song.
+    ///
+    /// A position outside a transcode reloads the transcode at that offset; a
+    /// position beyond a growing stream is clamped to the received end.
+    ///
+    /// - Parameter position: The requested song position in seconds.
+    public func seek(to position: TimeInterval) {
+        let requested = max(0, position)
+        guard phase != .idle, currentSong != nil else { return }
+        let expected = token
+        Task { [weak self] in
+            await self?.performSeek(to: requested, token: expected)
+        }
+    }
+
+    /// Retries the current song, ignoring a failed acquisition's cooldown.
+    public func retry() {
+        guard let index = queue.currentIndex, queue.items.indices.contains(index) else {
+            return
+        }
+        origin = .picked
+        skippedCount = 0
+        isPlayRequested = true
+        startCurrentSong(acquisitionRetry: true)
+    }
+
+    /// Stops playback and clears the Now Playing surfaces.
+    public func stop() {
+        guard phase != .idle || currentSong != nil else { return }
+        endPlayback()
+    }
+
+    /// Replaces the REST client after the account's API key changes.
+    ///
+    /// - Parameter connection: The connection carrying the new key.
+    package func updateConnection(_ connection: ServerConnection) {
+        let updated = RestClient(connection: connection, http: http)
+        rest = updated
+        acquisition.updateRest(updated)
+    }
+
+    /// Applies one server event to the acquisition flow.
+    ///
+    /// - Parameter event: The event to apply.
+    package func apply(_ event: ServerEvent) {
+        acquisition.apply(event)
+    }
+
+    /// Asks the acquisition flow to resync with the server after lost events.
+    package func resync() {
+        acquisition.resync()
+    }
+
+    // MARK: - Song start and resolution
+
+    /// Starts the current song with a fresh token.
+    private func startCurrentSong(acquisitionRetry: Bool) {
+        guard let index = queue.currentIndex, queue.items.indices.contains(index) else {
+            endPlayback()
+            return
+        }
+        let song = queue.items[index]
+        token += 1
+        cancelTasks()
+        acquisition.clear()
+        currentSong = song
+        currentDelivery = nil
+        currentContentType = nil
+        currentAcquisitionRetry = acquisitionRetry
+        streamRetryAttempts = 0
+        streamRetryPosition = 0
+        rawFallbackUsed = false
+        position = 0
+        received = nil
+        duration = song.duration
+        quality = nil
+        cancelDeactivation()
+        enqueueEngine { [engine = self.engine] in
+            await engine.stop()
+        }
+        setPhase(.resolving)
+        let expected = token
+        resolveTask = Task { [weak self] in
+            await self?.resolve(song: song, token: expected)
+        }
+    }
+
+    /// Looks up the stored file and either loads it or starts acquiring.
+    private func resolve(song: Song, token expected: Int) async {
+        do {
+            let file = try await rest.song(id: song.id)
+            guard isCurrent(expected) else { return }
+            if let file {
+                await loadStored(file: file, token: expected, at: 0)
+            } else if !account.canAcquire {
+                finalFailure(token: expected, .acquisition(reason: .permissionDenied, detail: nil))
+            } else {
+                acquisition.request(id: song.id, retry: currentAcquisitionRetry)
+            }
+        } catch let error as HSError {
+            guard isCurrent(expected) else { return }
+            if error == .unauthorized { onUnauthorized?() }
+            finalFailure(token: expected, .playback(error))
+        } catch {
+            guard isCurrent(expected) else { return }
+            finalFailure(token: expected, .playback(.unreachable))
+        }
+    }
+
+    /// Loads a stored file as raw or transcode, starting at a position.
+    private func loadStored(file: StoredFile, token expected: Int, at start: TimeInterval) async {
+        guard isCurrent(expected), let song = currentSong else { return }
+        quality = file.quality
+        let delivery = FormatPolicy.delivery(contentType: file.contentType)
+        do {
+            if delivery == .raw {
+                let source = try makeRangedSource(songID: song.id)
+                guard isCurrent(expected) else { source.close(); return }
+                await loadEngine(
+                    token: expected,
+                    source: source,
+                    contentType: file.contentType,
+                    timeBase: 0,
+                    at: start,
+                    delivery: .raw
+                )
+            } else {
+                let source = try makeLinearSource(songID: song.id, delivery: .transcode, offset: start)
+                guard isCurrent(expected) else { source.close(); return }
+                await loadEngine(
+                    token: expected,
+                    source: source,
+                    contentType: FormatPolicy.transcodedContentType,
+                    timeBase: start,
+                    at: 0,
+                    delivery: .transcode
+                )
+            }
+        } catch let error as HSError {
+            guard isCurrent(expected) else { return }
+            finalFailure(token: expected, .playback(error))
+        } catch {
+            guard isCurrent(expected) else { return }
+            finalFailure(token: expected, .playback(.invalid(detail: "Could not create the audio file.")))
+        }
+    }
+
+    /// Loads a growing stream from the beginning.
+    private func loadGrowing(token expected: Int) async {
+        guard isCurrent(expected), let song = currentSong else { return }
+        do {
+            let source = try makeLinearSource(songID: song.id, delivery: .growing, offset: 0)
+            guard isCurrent(expected) else { source.close(); return }
+            await loadEngine(
+                token: expected,
+                source: source,
+                contentType: FormatPolicy.transcodedContentType,
+                timeBase: 0,
+                at: 0,
+                delivery: .growing
+            )
+        } catch let error as HSError {
+            guard isCurrent(expected) else { return }
+            finalFailure(token: expected, .playback(error))
+        } catch {
+            guard isCurrent(expected) else { return }
+            finalFailure(token: expected, .playback(.invalid(detail: "Could not create the audio file.")))
+        }
+    }
+
+    /// Builds a ranged source for a stored raw stream.
+    private func makeRangedSource(songID: String) throws -> RangedSource {
+        let fileURL = try mediaDirectory.createFile()
+        let sparse = try SparseFile(url: fileURL)
+        let request = rest.streamRequest(id: songID, delivery: .raw)
+        return RangedSource(request: request, http: http, file: sparse)
+    }
+
+    /// Builds a linear source for a transcode or growing stream.
+    private func makeLinearSource(
+        songID: String,
+        delivery: Delivery,
+        offset: TimeInterval
+    ) throws -> LinearSource {
+        let fileURL = try mediaDirectory.createFile()
+        let sparse = try SparseFile(url: fileURL)
+        let request = rest.streamRequest(id: songID, delivery: delivery, offset: offset)
+        return LinearSource(request: request, http: http, file: sparse)
+    }
+
+    /// Activates the audio session and loads the item into the engine.
+    private func loadEngine(
+        token expected: Int,
+        source: any ByteSource,
+        contentType: String,
+        timeBase: TimeInterval,
+        at songPosition: TimeInterval,
+        delivery: Delivery
+    ) async {
+        guard isCurrent(expected) else {
+            source.close()
+            return
+        }
+        let playing = isPlayRequested
+        if playing {
+            do {
+                try await activateSessionIfNeeded()
+            } catch {
+                source.close()
+                guard isCurrent(expected) else { return }
+                let mapped: HSError = (error as? HSError) ?? .invalid(detail: "Could not start audio.")
+                finalFailure(token: expected, .playback(mapped))
+                return
+            }
+        }
+        guard isCurrent(expected) else {
+            source.close()
+            return
+        }
+        currentDelivery = delivery
+        currentContentType = contentType
+        position = timeBase + songPosition
+        cancelDeactivation()
+        setPhase(playing ? .buffering : .paused)
+        let item = EngineItem(
+            token: expected,
+            source: source,
+            contentType: contentType,
+            timeBase: timeBase
+        )
+        await performEngine { [engine = self.engine] in
+            await engine.load(item, at: songPosition, playing: playing)
+        }
+    }
+
+    // MARK: - Acquisition callbacks
+
+    /// Reacts to the acquisition service's status.
+    private func acquisitionChanged(_ status: AcquisitionService.Status) {
+        guard currentSong != nil else { return }
+        switch status {
+        case .idle:
+            break
+        case .waiting(let acquisition):
+            switch phase {
+            case .resolving, .waiting, .recovering:
+                setPhase(.waiting(acquisition))
+            default:
+                break
+            }
+        case .ready(let songID, let mode):
+            guard let song = currentSong, songID == song.id, isAwaitingAcquisition else {
+                return
+            }
+            let expected = token
+            if mode == .stored {
+                reReadStoredFile(token: expected)
+            } else {
+                Task { [weak self] in
+                    await self?.loadGrowing(token: expected)
+                }
+            }
+        case .failed(let songID, let reason, let detail):
+            guard let song = currentSong, songID == song.id, isAwaitingAcquisition else {
+                return
+            }
+            finalFailure(token: token, .acquisition(reason: reason, detail: detail))
+        }
+    }
+
+    /// Reads the song again after a stored acquisition and loads the file.
+    private func reReadStoredFile(token expected: Int) {
+        guard let song = currentSong else { return }
+        acquisitionTask?.cancel()
+        acquisitionTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let file = try await self.rest.song(id: song.id)
+                guard self.isCurrent(expected) else { return }
+                if let file {
+                    await self.loadStored(file: file, token: expected, at: 0)
+                } else {
+                    self.finalFailure(token: expected, .acquisition(reason: nil, detail: nil))
+                }
+            } catch let error as HSError {
+                guard self.isCurrent(expected) else { return }
+                if error == .unauthorized { self.onUnauthorized?() }
+                self.finalFailure(token: expected, .playback(error))
+            } catch {
+                guard self.isCurrent(expected) else { return }
+                self.finalFailure(token: expected, .playback(.unreachable))
+            }
+        }
+    }
+
+    /// Whether the current phase is waiting for the acquisition service.
+    private var isAwaitingAcquisition: Bool {
+        switch phase {
+        case .resolving, .waiting:
+            return true
+        default:
+            return false
+        }
+    }
+
+    // MARK: - Engine events
+
+    /// Consumes engine and session events for the controller's lifetime.
+    private func startEventLoops() {
+        let engineEvents = engine.events
+        eventTask = Task { [weak self] in
+            for await event in engineEvents {
+                guard let self else { return }
+                self.handleEngineEvent(event)
+            }
+        }
+        let sessionEvents = session.events
+        sessionTask = Task { [weak self] in
+            for await event in sessionEvents {
+                guard let self else { return }
+                self.handleSessionEvent(event)
+            }
+        }
+    }
+
+    /// Handles one engine event.
+    private func handleEngineEvent(_ event: EngineEvent) {
+        guard event.token == token else { return }
+        switch event.kind {
+        case .buffering:
+            if case .paused = phase { break }
+            setPhase(.buffering)
+        case .playing:
+            isPlayRequested = true
+            cancelDeactivation()
+            setPhase(.playing)
+        case .paused:
+            if phase != .paused {
+                setPhase(.paused)
+            }
+            scheduleDeactivation()
+        case .position(let value, let receivedValue):
+            position = value
+            received = receivedValue
+            if value > 0 {
+                skippedCount = 0
+            }
+            if streamRetryAttempts > 0, value >= streamRetryPosition + 10 {
+                streamRetryAttempts = 0
+            }
+        case .duration(let value):
+            duration = value
+            publishNowPlaying()
+        case .ended:
+            handleEnded(token: event.token)
+        case .failed(let error):
+            handleEngineFailure(error, token: event.token)
+        }
+    }
+
+    /// Handles the end of a source.
+    private func handleEnded(token expected: Int) {
+        guard isCurrent(expected), let song = currentSong else { return }
+        if currentDelivery == .growing {
+            let total = song.duration ?? duration
+            if let total, position < total - 2 {
+                handleEngineFailure(.unreachable, token: expected)
+                return
+            }
+        }
+        origin = .advanced
+        if let index = queue.currentIndex, index + 1 < queue.items.count {
+            queue.currentIndex = index + 1
+            isPlayRequested = true
+            startCurrentSong(acquisitionRetry: false)
+        } else {
+            endPlayback()
+        }
+    }
+
+    /// Handles an engine failure with the raw fallback, growing check and retry rules.
+    private func handleEngineFailure(_ error: HSError, token expected: Int) {
+        guard isCurrent(expected) else { return }
+        if error == .unauthorized {
+            onUnauthorized?()
+            finalFailure(token: expected, .playback(error))
+            return
+        }
+        if currentDelivery == .raw, error == .decoding, !rawFallbackUsed {
+            rawFallbackUsed = true
+            let target = position
+            recoveryTask?.cancel()
+            recoveryTask = Task { [weak self] in
+                await self?.reloadAsTranscode(at: target, token: expected)
+            }
+            return
+        }
+        if currentDelivery == .growing {
+            checkStoredAfterGrowingFailure(error: error, token: expected)
+            return
+        }
+        scheduleRecovery(error: error, token: expected, growingAtZero: false)
+    }
+
+    /// Reloads the song as a transcode starting at a position.
+    private func reloadAsTranscode(at target: TimeInterval, token expected: Int) async {
+        guard isCurrent(expected), let song = currentSong else { return }
+        do {
+            let source = try makeLinearSource(songID: song.id, delivery: .transcode, offset: target)
+            guard isCurrent(expected) else { source.close(); return }
+            await loadEngine(
+                token: expected,
+                source: source,
+                contentType: FormatPolicy.transcodedContentType,
+                timeBase: target,
+                at: 0,
+                delivery: .transcode
+            )
+        } catch let error as HSError {
+            guard isCurrent(expected) else { return }
+            finalFailure(token: expected, .playback(error))
+        } catch {
+            guard isCurrent(expected) else { return }
+            finalFailure(token: expected, .playback(.invalid(detail: "Could not create the audio file.")))
+        }
+    }
+
+    /// Checks whether a failed growing stream has a stored file now.
+    private func checkStoredAfterGrowingFailure(error streamingError: HSError, token expected: Int) {
+        guard let song = currentSong else { return }
+        growingTask?.cancel()
+        growingTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let file = try await self.rest.song(id: song.id)
+                guard self.isCurrent(expected) else { return }
+                if let file {
+                    await self.loadStored(file: file, token: expected, at: self.position)
+                } else {
+                    self.scheduleRecovery(error: streamingError, token: expected, growingAtZero: true)
+                }
+            } catch let lookupError as HSError {
+                guard self.isCurrent(expected) else { return }
+                if lookupError == .unauthorized {
+                    self.onUnauthorized?()
+                    self.finalFailure(token: expected, .playback(lookupError))
+                    return
+                }
+                self.scheduleRecovery(error: streamingError, token: expected, growingAtZero: true)
+            } catch {
+                guard self.isCurrent(expected) else { return }
+                self.scheduleRecovery(error: streamingError, token: expected, growingAtZero: true)
+            }
+        }
+    }
+
+    /// Enters `recovering` and schedules the next reload.
+    private func scheduleRecovery(error: HSError, token expected: Int, growingAtZero: Bool) {
+        guard isCurrent(expected), currentSong != nil else { return }
+        if streamRetryAttempts >= 2 {
+            finalFailure(token: expected, .playback(error))
+            return
+        }
+        let delay: TimeInterval = streamRetryAttempts == 0 ? 0.5 : 2.0
+        streamRetryAttempts += 1
+        streamRetryPosition = position
+        setPhase(.recovering)
+        recoveryTask?.cancel()
+        recoveryTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.clock.sleep(for: delay)
+            } catch {
+                return
+            }
+            guard self.isCurrent(expected), case .recovering = self.phase else { return }
+            if growingAtZero {
+                await self.loadGrowing(token: expected)
+            } else {
+                await self.reloadAtCurrentPosition(token: expected)
+            }
+        }
+    }
+
+    /// Reloads the current source at the current position.
+    private func reloadAtCurrentPosition(token expected: Int) async {
+        guard isCurrent(expected), let song = currentSong else { return }
+        let target = position
+        switch currentDelivery {
+        case .raw:
+            guard let contentType = currentContentType else {
+                await reloadAsTranscode(at: target, token: expected)
+                return
+            }
+            do {
+                let source = try makeRangedSource(songID: song.id)
+                guard isCurrent(expected) else { source.close(); return }
+                await loadEngine(
+                    token: expected,
+                    source: source,
+                    contentType: contentType,
+                    timeBase: 0,
+                    at: target,
+                    delivery: .raw
+                )
+            } catch let error as HSError {
+                guard isCurrent(expected) else { return }
+                finalFailure(token: expected, .playback(error))
+            } catch {
+                guard isCurrent(expected) else { return }
+                finalFailure(token: expected, .playback(.invalid(detail: "Could not create the audio file.")))
+            }
+        case .transcode:
+            await reloadAsTranscode(at: target, token: expected)
+        case .growing, .none:
+            await loadGrowing(token: expected)
+        }
+    }
+
+    // MARK: - Seeking
+
+    /// Performs a seek, reloading a transcode or clamping a growing stream.
+    private func performSeek(to requested: TimeInterval, token expected: Int) async {
+        guard isCurrent(expected) else { return }
+        var target = requested
+        if currentDelivery == .growing {
+            let end = received ?? 0
+            if target > end {
+                target = max(0, end - 1)
+            }
+        }
+        let ok = await performEngine { [engine = self.engine] in
+            await engine.seek(to: target)
+        }
+        guard isCurrent(expected) else { return }
+        if ok {
+            position = target
+            publishNowPlaying()
+            return
+        }
+        switch currentDelivery {
+        case .transcode:
+            await reloadAsTranscode(at: target, token: expected)
+        case .growing:
+            let fallback = max(0, (received ?? 0) - 1)
+            if fallback != target {
+                let retryOK = await performEngine { [engine = self.engine] in
+                    await engine.seek(to: fallback)
+                }
+                guard isCurrent(expected) else { return }
+                if retryOK {
+                    position = fallback
+                    publishNowPlaying()
+                }
+            }
+        case .raw, .none:
+            break
+        }
+    }
+
+    // MARK: - Session events
+
+    /// Handles one audio session event.
+    private func handleSessionEvent(_ event: AudioSessionEvent) {
+        switch event {
+        case .interrupted:
+            wasPlayingBeforeInterruption = isPlayRequested
+            isPlayRequested = false
+            if phase == .playing || phase == .buffering {
+                setPhase(.paused)
+                enqueueEngine { [engine = self.engine] in
+                    await engine.pause()
+                }
+                scheduleDeactivation()
+            }
+        case .resumeRecommended(let shouldResume):
+            if shouldResume, wasPlayingBeforeInterruption {
+                wasPlayingBeforeInterruption = false
+                play()
+            } else if !shouldResume {
+                wasPlayingBeforeInterruption = false
+            }
+        case .outputLost:
+            wasPlayingBeforeInterruption = false
+            isPlayRequested = false
+            if phase == .playing || phase == .buffering {
+                setPhase(.paused)
+                enqueueEngine { [engine = self.engine] in
+                    await engine.pause()
+                }
+                scheduleDeactivation()
+            }
+        }
+    }
+
+    /// Activates the audio session the first time a load plays.
+    private func activateSessionIfNeeded() async throws {
+        guard !sessionActive else { return }
+        try await session.activate()
+        sessionActive = true
+    }
+
+    /// Schedules audio session deactivation after 60 seconds paused.
+    private func scheduleDeactivation() {
+        deactivationTask?.cancel()
+        deactivationTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.clock.sleep(for: 60)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            guard case .paused = self.phase, !self.isPlayRequested else { return }
+            if self.sessionActive {
+                self.sessionActive = false
+                self.session.deactivate()
+            }
+            self.deactivationTask = nil
+        }
+    }
+
+    /// Cancels a pending audio session deactivation.
+    private func cancelDeactivation() {
+        deactivationTask?.cancel()
+        deactivationTask = nil
+    }
+
+    // MARK: - Failure and end handling
+
+    /// Skips an automatically reached song when it may be, then fails for good.
+    private func finalFailure(token expected: Int, _ failure: PlaybackFailure) {
+        guard isCurrent(expected) else { return }
+        if origin == .advanced, skippedCount < 3, hasNext {
+            skippedCount += 1
+            next()
+            return
+        }
+        token += 1
+        cancelTasks()
+        acquisition.clear()
+        enqueueEngine { [engine = self.engine] in
+            await engine.stop()
+        }
+        isPlayRequested = false
+        received = nil
+        setPhase(.failed(failure))
+    }
+
+    /// Ends playback at the end of the queue or on stop.
+    private func endPlayback() {
+        token += 1
+        cancelTasks()
+        acquisition.clear()
+        enqueueEngine { [engine = self.engine] in
+            await engine.stop()
+        }
+        currentSong = nil
+        currentDelivery = nil
+        currentContentType = nil
+        phase = .idle
+        position = 0
+        received = nil
+        isPlayRequested = false
+        publishNowPlaying()
+        cancelDeactivation()
+        if sessionActive {
+            sessionActive = false
+            session.deactivate()
+        }
+    }
+
+    /// Whether the queue has a song after the current one.
+    private var hasNext: Bool {
+        guard let index = queue.currentIndex else { return false }
+        return index + 1 < queue.items.count
+    }
+
+    /// Resumes a paused engine.
+    private func resume() {
+        let expected = token
+        isPlayRequested = true
+        cancelDeactivation()
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.activateSessionIfNeeded()
+            } catch {
+                guard self.token == expected else { return }
+                let mapped: HSError = (error as? HSError) ?? .invalid(detail: "Could not start audio.")
+                self.finalFailure(token: expected, .playback(mapped))
+                return
+            }
+            guard self.token == expected else { return }
+            self.setPhase(.playing)
+            self.enqueueEngine { [engine = self.engine] in
+                await engine.play()
+            }
+        }
+    }
+
+    // MARK: - Helpers
+
+    /// Whether a generation token still belongs to the current song.
+    private func isCurrent(_ expected: Int) -> Bool {
+        expected == token && currentSong != nil
+    }
+
+    /// Cancels every per-song task.
+    private func cancelTasks() {
+        resolveTask?.cancel()
+        resolveTask = nil
+        recoveryTask?.cancel()
+        recoveryTask = nil
+        growingTask?.cancel()
+        growingTask = nil
+        acquisitionTask?.cancel()
+        acquisitionTask = nil
+        deactivationTask?.cancel()
+        deactivationTask = nil
+    }
+
+    /// Assigns a phase and publishes the change when it differs.
+    private func setPhase(_ newPhase: Phase) {
+        if phase != newPhase {
+            phase = newPhase
+            publishNowPlaying()
+        }
+    }
+
+    /// Publishes the current Now Playing state.
+    private func publishNowPlaying() {
+        guard let song = currentSong, phase != .idle else {
+            media.publish(nil)
+            return
+        }
+        let nowPlayingPhase: NowPlayingPhase
+        switch phase {
+        case .playing:
+            nowPlayingPhase = .playing
+        case .paused, .failed:
+            nowPlayingPhase = .paused
+        default:
+            nowPlayingPhase = .buffering
+        }
+        var artworkClosure: (@Sendable () async -> Data?)?
+        if let provider = artworkProvider {
+            let songID = song.id
+            artworkClosure = { await provider(songID, 600) }
+        }
+        media.publish(NowPlayingState(
+            song: song,
+            phase: nowPlayingPhase,
+            position: position,
+            duration: duration,
+            date: Date(),
+            artwork: artworkClosure
+        ))
+    }
+
+    /// Enqueues an engine operation behind the previous one.
+    private func enqueueEngine(_ operation: @escaping @MainActor () async -> Void) {
+        let previous = engineChain
+        let task = Task { @MainActor in
+            await previous?.value
+            await operation()
+        }
+        engineChain = Task { @MainActor in
+            await task.value
+        }
+    }
+
+    /// Runs an engine operation behind the previous one and returns its result.
+    private func performEngine<T: Sendable>(
+        _ operation: @escaping @MainActor () async -> T
+    ) async -> T {
+        let previous = engineChain
+        let task = Task { @MainActor in
+            await previous?.value
+            return await operation()
+        }
+        engineChain = Task { @MainActor in
+            _ = await task.value
+        }
+        return await task.value
+    }
+}

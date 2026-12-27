@@ -1,0 +1,203 @@
+// SPDX-License-Identifier: MPL-2.0
+// HSStoreTests: account persistence, id reuse, corrupt files, secret storage and media directories.
+import Foundation
+import HSModel
+import HSStore
+import HSTestSupport
+import HSTransport
+import Testing
+
+/// Creates a fresh temporary directory for a test.
+private func makeTemporaryDirectory() throws -> URL {
+    let url = FileManager.default.temporaryDirectory
+        .appendingPathComponent("hs-store-tests-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    return url
+}
+
+/// A sample account.
+private func sampleAccount(
+    id: String = "account-1",
+    address: String = "http://192.168.1.5:4399",
+    userID: String = "us_1",
+    displayName: String = "Admin"
+) throws -> Account {
+    Account(
+        id: id,
+        address: try #require(URL(string: address)),
+        userID: userID,
+        username: "admin",
+        displayName: displayName,
+        keyID: "ak_1",
+        isAdmin: true,
+        canAcquire: true,
+        canDownload: true,
+        canUpload: false,
+        pinnedKeySHA256: nil,
+        serverVersion: ServerVersion.minimum
+    )
+}
+
+@Suite("HSStore")
+struct HSStoreTests {
+    /// Checks the account round trip, active account and install id.
+    @Test func accountRoundTrip() async throws {
+        let directory = try makeTemporaryDirectory()
+        let store = AccountStore(directory: directory, log: HSLog { _, _ in })
+        #expect(await store.load().isEmpty)
+        #expect(await store.accounts.isEmpty)
+        #expect(await store.active == nil)
+        let installID = await store.installID
+        #expect(installID.count == 8)
+        #expect(installID.allSatisfy { $0.isHexDigit && !$0.isUppercase })
+        #expect(await store.clientName == "hearthsound-ios-\(installID)")
+
+        let account = try sampleAccount()
+        let saved = try await store.save(account)
+        #expect(saved == account)
+        #expect(await store.accounts == [account])
+        #expect(await store.active == account)
+
+        let second = AccountStore(directory: directory, log: HSLog { _, _ in })
+        let loaded = await second.load()
+        #expect(loaded == [account])
+        #expect(await second.active == account)
+        #expect(await second.installID == installID)
+        #expect(await second.clientName == "hearthsound-ios-\(installID)")
+
+        let fileURL = directory.appendingPathComponent("accounts.json")
+        let data = try Data(contentsOf: fileURL)
+        let object = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(object["version"] as? Int == 1)
+        #expect(object["installID"] as? String == installID)
+        #expect(object["activeID"] as? String == "account-1")
+        #expect((object["accounts"] as? [Any])?.count == 1)
+    }
+
+    /// Checks a re-sign-in with the same address and user reuses the account id.
+    @Test func resignInReusesID() async throws {
+        let directory = try makeTemporaryDirectory()
+        let store = AccountStore(directory: directory, log: HSLog { _, _ in })
+        let first = try sampleAccount(id: "account-first", displayName: "Old Name")
+        _ = try await store.save(first)
+
+        let reSignIn = try sampleAccount(id: "account-new", displayName: "New Name")
+        let saved = try await store.save(reSignIn)
+        #expect(saved.id == "account-first")
+        #expect(saved.displayName == "New Name")
+        #expect(await store.accounts.count == 1)
+        #expect(await store.accounts.first?.id == "account-first")
+        #expect(await store.accounts.first?.displayName == "New Name")
+        #expect(await store.active?.id == "account-first")
+
+        // A different user on the same address is a separate account.
+        let otherUser = try sampleAccount(id: "account-other", userID: "us_2")
+        let otherSaved = try await store.save(otherUser)
+        #expect(otherSaved.id == "account-other")
+        #expect(await store.accounts.count == 2)
+        #expect(await store.active?.id == "account-other")
+
+        // Removing the active account clears the active id.
+        try await store.remove(id: "account-other")
+        let remaining = await store.accounts.map(\.id)
+        #expect(remaining == ["account-first"])
+        #expect(await store.active == nil)
+    }
+
+    /// Checks unreadable JSON loads empty and is only replaced by the next save.
+    @Test func corruptFileIsLeftUntilSave() async throws {
+        let directory = try makeTemporaryDirectory()
+        let fileURL = directory.appendingPathComponent("accounts.json")
+        let garbage = Data("{ not valid json".utf8)
+        try garbage.write(to: fileURL)
+
+        let store = AccountStore(directory: directory, log: HSLog { _, _ in })
+        let loaded = await store.load()
+        #expect(loaded.isEmpty)
+        #expect(await store.active == nil)
+        #expect(try Data(contentsOf: fileURL) == garbage)
+
+        let account = try sampleAccount()
+        _ = try await store.save(account)
+        let data = try Data(contentsOf: fileURL)
+        #expect(data != garbage)
+        let decoded = try JSONDecoder().decode([String: AnyJSON].self, from: data)
+        #expect(decoded["version"] == .number(1))
+
+        // A missing file also loads empty.
+        let missingStore = AccountStore(
+            directory: directory.appendingPathComponent("missing"),
+            log: HSLog { _, _ in }
+        )
+        #expect(await missingStore.load().isEmpty)
+    }
+
+    /// Checks the API key lives only in the secret store, never in the JSON.
+    @Test func keyNeverAppearsInAccountFile() async throws {
+        let directory = try makeTemporaryDirectory()
+        let secretStore = MemorySecretStore()
+        let account = try sampleAccount()
+        let key = "hs_secret_canary_value"
+        try secretStore.setSecret(key, for: account.id)
+        #expect(try secretStore.secret(for: account.id) == key)
+
+        let store = AccountStore(directory: directory, log: HSLog { _, _ in })
+        _ = try await store.save(account)
+        let text = try String(
+            contentsOf: directory.appendingPathComponent("accounts.json"),
+            encoding: .utf8
+        )
+        #expect(!text.contains(key))
+
+        try secretStore.removeSecret(for: account.id)
+        #expect(try secretStore.secret(for: account.id) == nil)
+    }
+
+    /// Checks the media directory empties once and creates random files.
+    @Test func mediaDirectoryEmptiesAndCreatesFiles() throws {
+        let caches = try makeTemporaryDirectory()
+        let media = MediaDirectory(accountID: "account-1", cachesDirectory: caches)
+        #expect(media.url.path.hasSuffix("/accounts/account-1/media"))
+
+        try media.prepare()
+        let stale = media.url.appendingPathComponent("stale.tmp")
+        try Data("old".utf8).write(to: stale)
+        try media.prepare()
+        #expect(!FileManager.default.fileExists(atPath: stale.path))
+
+        let first = try media.createFile()
+        let second = try media.createFile()
+        #expect(first != second)
+        #expect(first.deletingLastPathComponent() == media.url)
+        #expect(FileManager.default.fileExists(atPath: first.path))
+        #expect(FileManager.default.fileExists(atPath: second.path))
+    }
+}
+
+/// A minimal JSON value used to inspect the account file.
+private enum AnyJSON: Decodable, Equatable {
+    case number(Double)
+    case string(String)
+    case bool(Bool)
+    case null
+    case array([AnyJSON])
+    case object([String: AnyJSON])
+
+    /// Decodes any JSON value.
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if container.decodeNil() {
+            self = .null
+        } else if let value = try? container.decode(Bool.self) {
+            self = .bool(value)
+        } else if let value = try? container.decode(Double.self) {
+            self = .number(value)
+        } else if let value = try? container.decode(String.self) {
+            self = .string(value)
+        } else if let value = try? container.decode([AnyJSON].self) {
+            self = .array(value)
+        } else {
+            self = .object(try container.decode([String: AnyJSON].self))
+        }
+    }
+}

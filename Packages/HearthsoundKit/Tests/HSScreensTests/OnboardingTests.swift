@@ -1,0 +1,221 @@
+// SPDX-License-Identifier: MPL-2.0
+// OnboardingTests: sign-in by password and API key, wrong password, rate limits
+// and the full AppModel connect-to-session flow.
+import Foundation
+import HSModel
+import HSNativeAPI
+import HSScreens
+import HSStore
+import HSTestSupport
+import HSTransport
+import Testing
+
+@Suite("Onboarding")
+struct OnboardingTests {
+    /// Builds the shared stub handler for connect, sign-in and session start.
+    private static func makeHandler() -> @Sendable (StubRequest) -> StubResponse {
+        { request in
+            switch request.path {
+            case "/rest/getOpenSubsonicExtensions":
+                return json("""
+                {"subsonic-response":{"status":"ok","type":"hearthsound","serverVersion":"0.7.2"}}
+                """)
+            case "/api/v1/setup":
+                return json(#"{"required":false}"#)
+            case "/api/v1/auth/login":
+                return StubResponse.data(
+                    Data(loginSuccessJSON.utf8),
+                    status: 200,
+                    headers: [
+                        "Content-Type": "application/json",
+                        "Set-Cookie": "hs_session=sess123; Path=/; HttpOnly",
+                    ]
+                )
+            case "/api/v1/me/api-keys":
+                return json(createdKeyJSON, status: 201)
+            case "/api/v1/auth/logout":
+                return StubResponse(status: 204, headers: [:], body: .data(Data()))
+            case "/api/v1/auth/session":
+                return json(sessionResponseJSON)
+            case "/api/v1/system/info":
+                return json(systemInfoJSON())
+            case "/rest/hsGetServerInfo":
+                return serverInfoResponse()
+            case "/api/v1/events":
+                return StubResponse(
+                    status: 200,
+                    headers: ["Content-Type": "text/event-stream"],
+                    body: .chunks([.init(Data(": keepalive\n\n".utf8), delay: .seconds(10))])
+                )
+            case "/api/v1/me/api-keys/ak_1":
+                return StubResponse(status: 204, headers: [:], body: .data(Data()))
+            default:
+                return json("{}", status: 404)
+            }
+        }
+    }
+
+    /// Checks the whole onboarding flow from Connect through Sign In to a signed-in session.
+    @MainActor
+    @Test func connectSignInReachesSession() async throws {
+        let harness = try ScreensHarness(handler: Self.makeHandler())
+        defer { harness.shutdown() }
+        let model = AppModel(dependencies: harness.dependencies)
+        model.start()
+        await poll {
+            if case .signedOut = model.state { return true }
+            return false
+        }
+        guard case .signedOut(let connect) = model.state else {
+            Issue.record("expected signedOut")
+            return
+        }
+        #expect(connect.phase == .idle)
+
+        connect.address = "http://127.0.0.1:\(harness.server.port)"
+        connect.connect()
+        await poll { connect.phase == .signingIn }
+        let signIn = try #require(connect.signIn)
+        #expect(signIn.address.port == Int(harness.server.port))
+        #expect(signIn.serverVersion == .minimum)
+        #expect(signIn.username == "")
+
+        signIn.username = "admin"
+        signIn.password = "secret-password"
+        #expect(signIn.canSubmit)
+        signIn.signIn()
+        await poll {
+            if case .signedIn = model.state { return true }
+            return false
+        }
+        guard case .signedIn(let session) = model.state else {
+            Issue.record("expected signedIn")
+            return
+        }
+        #expect(session.account.username == "admin")
+        #expect(session.account.keyID == "ak_1")
+        #expect(session.account.serverVersion == .minimum)
+        #expect(try harness.secrets.secret(for: session.account.id) == "hs_secret_value")
+
+        let active = await harness.accountStore.active
+        #expect(active?.id == session.account.id)
+        #expect(active?.keyID == "ak_1")
+
+        await poll {
+            harness.server.requests.contains {
+                $0.path == "/api/v1/auth/session" && $0.header("authorization") == "Bearer hs_secret_value"
+            }
+        }
+        #expect(harness.server.requests.contains {
+            $0.path == "/api/v1/auth/session" && $0.header("authorization") == "Bearer hs_secret_value"
+        })
+
+        await session.signOut()
+        await poll {
+            if case .signedOut = model.state { return true }
+            return false
+        }
+        #expect(try harness.secrets.secret(for: session.account.id) == nil)
+        _ = await harness.accountStore.load()
+        let after = await harness.accountStore.active
+        #expect(after == nil)
+    }
+
+    /// Checks a wrong password shows the wrong-password message.
+    @MainActor
+    @Test func wrongPasswordShowsError() async throws {
+        let harness = try ScreensHarness { request in
+            if request.path == "/api/v1/auth/login" {
+                return json(
+                    #"{"type":"https://hearthsound.app/problems/unauthenticated","title":"Unauthenticated","status":401,"code":"unauthenticated"}"#,
+                    status: 401,
+                    headers: ["Content-Type": "application/problem+json"]
+                )
+            }
+            return json("{}", status: 404)
+        }
+        defer { harness.shutdown() }
+        let model = SignInModel(
+            address: harness.server.baseURL,
+            serverVersion: .minimum,
+            clientName: "hearthsound-ios-test",
+            http: harness.client,
+            keyName: "Hearthsound on iPhone"
+        )
+        model.username = "admin"
+        model.password = "wrong"
+        model.signIn()
+        await poll { model.error == .unauthorized }
+        #expect(model.error == .unauthorized)
+        #expect(!model.isSubmitting)
+    }
+
+    /// Checks a rate-limited sign-in carries the retry wait.
+    @MainActor
+    @Test func rateLimitCarriesWait() async throws {
+        let harness = try ScreensHarness { request in
+            if request.path == "/api/v1/auth/login" {
+                return json(
+                    #"{"type":"https://hearthsound.app/problems/rate-limited","title":"Rate limited","status":429,"code":"rate-limited"}"#,
+                    status: 429,
+                    headers: [
+                        "Content-Type": "application/problem+json",
+                        "Retry-After": "45",
+                    ]
+                )
+            }
+            return json("{}", status: 404)
+        }
+        defer { harness.shutdown() }
+        let model = SignInModel(
+            address: harness.server.baseURL,
+            serverVersion: .minimum,
+            clientName: "hearthsound-ios-test",
+            http: harness.client,
+            keyName: "Hearthsound on iPhone"
+        )
+        model.username = "admin"
+        model.password = "pw"
+        model.signIn()
+        await poll { model.error == .rateLimited(after: 45) }
+        #expect(model.error == .rateLimited(after: 45))
+    }
+
+    /// Checks a pasted API key is validated with session() and returns no key id.
+    @MainActor
+    @Test func apiKeySignIn() async throws {
+        let harness = try ScreensHarness { request in
+            if request.path == "/api/v1/auth/session" {
+                if request.header("authorization") == "Bearer pasted_key" {
+                    return json(sessionResponseJSON)
+                }
+                return json(
+                    #"{"type":"https://hearthsound.app/problems/unauthenticated","title":"Unauthenticated","status":401,"code":"unauthenticated"}"#,
+                    status: 401,
+                    headers: ["Content-Type": "application/problem+json"]
+                )
+            }
+            return json("{}", status: 404)
+        }
+        defer { harness.shutdown() }
+        let model = SignInModel(
+            address: harness.server.baseURL,
+            serverVersion: .minimum,
+            clientName: "hearthsound-ios-test",
+            http: harness.client,
+            keyName: "Hearthsound on iPhone"
+        )
+        let received = Locked<(String, String, String?)?>(nil)
+        model.onSuccess = { user, key, keyID in
+            received.set((user.id, key, keyID))
+        }
+        model.useAPIKey(true)
+        model.apiKey = "pasted_key"
+        model.signInWithAPIKey()
+        await poll { received.get() != nil }
+        let result = try #require(received.get())
+        #expect(result.0 == "us_1")
+        #expect(result.1 == "pasted_key")
+        #expect(result.2 == nil)
+    }
+}

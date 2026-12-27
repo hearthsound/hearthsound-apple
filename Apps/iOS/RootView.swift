@@ -1,24 +1,28 @@
 // SPDX-License-Identifier: MPL-2.0
-// RootView: the app's initial screen, showing the app version.
+// RootView: the app's root view, showing the app UI and forwarding scene phase changes.
+import HSScreens
+import HSUI
 import SwiftUI
 
-/// The root screen: a navigation stack with the app version.
+/// The app's root view.
 struct RootView: View {
-    /// The app version and build number read from the main bundle.
-    private var version: String {
-        let info = Bundle.main.infoDictionary
-        let short = info?["CFBundleShortVersionString"] as? String ?? "-"
-        let build = info?["CFBundleVersion"] as? String ?? "-"
-        return "\(short) (\(build))"
-    }
+    @Environment(\.scenePhase) private var scenePhase
 
-    /// The screen content.
+    /// The app UI, with lifecycle forwarding to the app model.
     var body: some View {
-        NavigationStack {
-            List {
-                LabeledContent("Version", value: version)
+        AppView(model: AppRuntime.shared.model)
+            .onAppear {
+                AppRuntime.shared.model.start()
             }
-            .navigationTitle("Hearthsound")
-        }
+            .onChange(of: scenePhase) { _, phase in
+                switch phase {
+                case .active:
+                    AppRuntime.shared.model.sceneBecameActive()
+                case .background:
+                    AppRuntime.shared.model.sceneEnteredBackground()
+                default:
+                    break
+                }
+            }
     }
 }

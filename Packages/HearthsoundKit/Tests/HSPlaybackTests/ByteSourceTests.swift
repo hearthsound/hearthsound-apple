@@ -1,0 +1,256 @@
+// SPDX-License-Identifier: MPL-2.0
+// ByteSourceTests: ranged reads out of order, If-Range replacement, and close waking a reader.
+import Foundation
+import HSModel
+import HSPlayback
+import HSTestSupport
+import HSTransport
+import Testing
+
+/// Reads exactly `count` bytes (or less at the end) through the byte source.
+private func readBytes(
+    _ source: any ByteSource,
+    offset: Int64,
+    count: Int
+) throws -> Data {
+    let buffer = UnsafeMutableRawBufferPointer.allocate(byteCount: count, alignment: 1)
+    defer { buffer.deallocate() }
+    var read = 0
+    while read < count {
+        let slice = UnsafeMutableRawBufferPointer(
+            start: buffer.baseAddress!.advanced(by: read),
+            count: count - read
+        )
+        let result = try source.read(at: offset + Int64(read), into: slice)
+        if result == 0 { break }
+        read += result
+    }
+    return Data(bytes: buffer.baseAddress!, count: read)
+}
+
+/// Parses a `Range: bytes=start-end` header.
+private func parseRange(_ header: String?) -> (Int64, Int64)? {
+    guard let header, header.hasPrefix("bytes=") else { return nil }
+    let spec = header.dropFirst("bytes=".count)
+    let parts = spec.split(separator: "-", maxSplits: 1)
+    guard parts.count == 2, let start = Int64(parts[0]), let end = Int64(parts[1]) else {
+        return nil
+    }
+    return (start, end)
+}
+
+/// A deterministic byte pattern.
+private func makePattern(count: Int) -> Data {
+    var bytes = [UInt8](repeating: 0, count: count)
+    for index in 0..<count {
+        bytes[index] = UInt8(truncatingIfNeeded: (index &* 31) &+ 7)
+    }
+    return Data(bytes)
+}
+
+/// A thread-safe result of a detached read.
+private final class ReadProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Data?
+    private var failure: HSError?
+
+    /// The read bytes, when the read succeeded.
+    var data: Data? {
+        lock.withLock { value }
+    }
+
+    /// The read error, when the read failed.
+    var error: HSError? {
+        lock.withLock { failure }
+    }
+
+    /// Records a successful read.
+    func set(data: Data) {
+        lock.withLock { value = data }
+    }
+
+    /// Records a failed read.
+    func set(error: HSError) {
+        lock.withLock { failure = error }
+    }
+}
+
+@Suite("ByteSources")
+struct ByteSourceTests {
+    /// Checks out-of-order ranged reads equal the original bytes.
+    @Test func rangedReadsOutOfOrderMatchOriginal() async throws {
+        let original = makePattern(count: 200_000)
+        let server = StubServer { request in
+            guard let (requestedStart, requestedEnd) = parseRange(request.header("range")) else {
+                return StubResponse.data(original, status: 200, headers: ["Content-Type": "audio/flac"])
+            }
+            let start = min(requestedStart, Int64(original.count))
+            let end = min(min(requestedEnd, requestedStart + 49_999), Int64(original.count - 1))
+            let body = original.subdata(in: Int(start)..<Int(end + 1))
+            return StubResponse.data(
+                body,
+                status: 206,
+                headers: [
+                    "Content-Type": "audio/flac",
+                    "Content-Range": "bytes \(start)-\(end)/\(original.count)",
+                    "ETag": "\"v1\"",
+                    "Accept-Ranges": "bytes",
+                ]
+            )
+        }
+        defer { server.stop() }
+        let client = HTTPClient(log: HSLog { _, _ in })
+        defer { client.invalidate() }
+        let fileURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hs-ranged-\(UUID().uuidString)")
+        let sparse = try SparseFile(url: fileURL)
+        let request = URLRequest(url: server.baseURL.appendingPathComponent("stream"))
+        let source = RangedSource(request: request, http: client, file: sparse)
+        defer { source.close() }
+
+        let length = try source.length()
+        #expect(length == Int64(original.count))
+
+        let tail = try readBytes(source, offset: 150_000, count: 10_000)
+        #expect(tail == original.subdata(in: 150_000..<160_000))
+
+        let middle = try readBytes(source, offset: 20_000, count: 70_000)
+        #expect(middle == original.subdata(in: 20_000..<90_000))
+
+        for offset in stride(from: 0, to: original.count, by: 30_000) {
+            let count = min(30_000, original.count - offset)
+            let chunk = try readBytes(source, offset: Int64(offset), count: count)
+            #expect(chunk == original.subdata(in: offset..<(offset + count)), "offset \(offset)")
+        }
+
+        await poll { source.isComplete }
+        #expect(source.isComplete)
+        #expect(source.receivedBytes == Int64(original.count))
+    }
+
+    /// Checks a 200 answer after If-Range fails the source with sourceReplaced
+    /// while already received bytes stay readable.
+    @Test func ifRange200IsSourceReplaced() async throws {
+        let original = makePattern(count: 1000)
+        let server = StubServer { request in
+            if request.header("if-range") != nil {
+                return StubResponse.data(original, status: 200, headers: ["Content-Type": "audio/flac"])
+            }
+            let body = original.subdata(in: 0..<100)
+            return StubResponse.data(
+                body,
+                status: 206,
+                headers: [
+                    "Content-Type": "audio/flac",
+                    "Content-Range": "bytes 0-99/\(original.count)",
+                    "ETag": "\"v1\"",
+                ]
+            )
+        }
+        defer { server.stop() }
+        let client = HTTPClient(log: HSLog { _, _ in })
+        defer { client.invalidate() }
+        let fileURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hs-ifrange-\(UUID().uuidString)")
+        let sparse = try SparseFile(url: fileURL)
+        let request = URLRequest(url: server.baseURL.appendingPathComponent("stream"))
+        let source = RangedSource(request: request, http: client, file: sparse)
+        defer { source.close() }
+
+        let first = try readBytes(source, offset: 0, count: 100)
+        #expect(first == original.subdata(in: 0..<100))
+
+        var caught: HSError?
+        do {
+            _ = try readBytes(source, offset: 200, count: 10)
+        } catch let error as HSError {
+            caught = error
+        }
+        #expect(caught == .sourceReplaced)
+
+        // Already received bytes stay readable after the failure.
+        let retained = try readBytes(source, offset: 10, count: 10)
+        #expect(retained == original.subdata(in: 10..<20))
+
+        let requests = server.requests
+        #expect(requests.count >= 2)
+        #expect(requests[0].header("if-range") == nil)
+        #expect(requests[1].header("if-range") == "\"v1\"")
+    }
+
+    /// Checks close wakes a blocked read with HSError.cancelled and removes the file.
+    @Test func closeWakesBlockedRead() async throws {
+        let server = StubServer { _ in
+            StubResponse(
+                status: 206,
+                headers: [
+                    "Content-Type": "audio/flac",
+                    "Content-Range": "bytes 0-99/1000",
+                    "ETag": "\"v1\"",
+                ],
+                body: .chunks([
+                    .init(Data(repeating: 7, count: 100), delay: .seconds(5)),
+                ])
+            )
+        }
+        defer { server.stop() }
+        let client = HTTPClient(log: HSLog { _, _ in })
+        defer { client.invalidate() }
+        let fileURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hs-close-\(UUID().uuidString)")
+        let sparse = try SparseFile(url: fileURL)
+        let request = URLRequest(url: server.baseURL.appendingPathComponent("stream"))
+        let source = RangedSource(request: request, http: client, file: sparse)
+
+        let probe = ReadProbe()
+        let reader = Task.detached {
+            do {
+                let data = try readBytes(source, offset: 0, count: 10)
+                probe.set(data: data)
+            } catch let error as HSError {
+                probe.set(error: error)
+            } catch {
+                probe.set(error: .unreachable)
+            }
+        }
+
+        await poll { !server.requests.isEmpty }
+        try? await Task.sleep(for: .milliseconds(40))
+        #expect(probe.data == nil)
+        #expect(probe.error == nil)
+
+        source.close()
+        await poll { probe.error != nil }
+        #expect(probe.error == .cancelled)
+        #expect(!FileManager.default.fileExists(atPath: fileURL.path))
+        reader.cancel()
+    }
+
+    /// Checks a first 200 without a Content-Length fails with decoding.
+    @Test func first200WithoutLengthFails() async throws {
+        let server = StubServer { _ in
+            StubResponse(
+                status: 200,
+                headers: ["Content-Type": "audio/flac"],
+                body: .chunks([.init(Data([1, 2, 3]), delay: .zero)])
+            )
+        }
+        defer { server.stop() }
+        let client = HTTPClient(log: HSLog { _, _ in })
+        defer { client.invalidate() }
+        let fileURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hs-nolength-\(UUID().uuidString)")
+        let sparse = try SparseFile(url: fileURL)
+        let request = URLRequest(url: server.baseURL.appendingPathComponent("stream"))
+        let source = RangedSource(request: request, http: client, file: sparse)
+        defer { source.close() }
+
+        var caught: HSError?
+        do {
+            _ = try source.length()
+        } catch let error as HSError {
+            caught = error
+        }
+        #expect(caught == .decoding)
+    }
+}

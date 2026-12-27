@@ -1,0 +1,582 @@
+// SPDX-License-Identifier: MPL-2.0
+// RestClient: the hand-written Subsonic /rest client, envelope decoding and acquisition calls.
+import Foundation
+import HSModel
+import HSTransport
+
+/// Which stream form a request asks the server for.
+package enum Delivery: Sendable, Hashable {
+    /// The stored file, served as it is with range support.
+    case raw
+    /// The server transcodes the file, optionally from an offset.
+    case transcode
+    /// The file is still growing; the server streams what it has.
+    case growing
+}
+
+/// What the server knows about one entity.
+package struct AvailabilityEntry: Sendable, Hashable {
+    /// The entity's client id.
+    package let id: String
+    /// The stored availability state.
+    package let state: Availability
+    /// Whether the requesting account's library holds the entity.
+    package let inLibrary: Bool
+    /// The active acquisition's client id, when one is in flight.
+    package let acquisitionID: String?
+    /// Progress from 0 to 100, when the backend reports it.
+    package let percent: Int?
+    /// Whether a fast-start copy is playable now.
+    package let fastStart: Bool
+    /// Whether the acquisition's own download is playable while it grows.
+    package let progressive: Bool
+    /// Whether the acquisition waits for a download source.
+    package let awaitingSource: Bool
+    /// Why it waits for a source, when the server names a cause.
+    package let parkReason: ParkReason?
+
+    /// Creates an availability entry.
+    package init(
+        id: String,
+        state: Availability,
+        inLibrary: Bool,
+        acquisitionID: String? = nil,
+        percent: Int? = nil,
+        fastStart: Bool = false,
+        progressive: Bool = false,
+        awaitingSource: Bool = false,
+        parkReason: ParkReason? = nil
+    ) {
+        self.id = id
+        self.state = state
+        self.inLibrary = inLibrary
+        self.acquisitionID = acquisitionID
+        self.percent = percent
+        self.fastStart = fastStart
+        self.progressive = progressive
+        self.awaitingSource = awaitingSource
+        self.parkReason = parkReason
+    }
+}
+
+/// What the server's vendor `hsGetServerInfo` endpoint reports.
+package struct ServerCapabilities: Sendable, Hashable {
+    /// One layer and the instances assigned to it.
+    package struct Layer: Sendable, Hashable {
+        /// The layer name, such as `catalog` or `acquisition`.
+        package let name: String
+        /// The instance slugs serving the layer, in order.
+        package let instances: [String]
+
+        /// Creates a layer entry.
+        package init(name: String, instances: [String]) {
+            self.name = name
+            self.instances = instances
+        }
+    }
+
+    /// How a pending stream is answered: `wait`, `fail` or `fast`.
+    package let pendingMode: String?
+    /// Whether catalog search is on.
+    package let catalogEnabled: Bool
+    /// Whether any acquisition provider is enabled.
+    package let acquisitionEnabled: Bool
+    /// The layers that have instances.
+    package let layers: [Layer]
+    /// The vendor features the server implements.
+    package let features: [String]
+
+    /// Creates a server capability description.
+    package init(
+        pendingMode: String?,
+        catalogEnabled: Bool,
+        acquisitionEnabled: Bool,
+        layers: [Layer],
+        features: [String]
+    ) {
+        self.pendingMode = pendingMode
+        self.catalogEnabled = catalogEnabled
+        self.acquisitionEnabled = acquisitionEnabled
+        self.layers = layers
+        self.features = features
+    }
+}
+
+/// The hand-written client for the server's Subsonic `/rest` surface.
+///
+/// Mutating calls travel as form-encoded POST bodies, so the API key stays out
+/// of URLs. Media requests are GETs with the parameters in the query. Every
+/// failed envelope maps to an `HSError`.
+package struct RestClient: Sendable {
+    /// The server connection, including the API key and client name.
+    package let connection: ServerConnection
+    /// The HTTP client that sends requests.
+    package let http: HTTPClient
+
+    /// Creates a REST client.
+    ///
+    /// - Parameters:
+    ///   - connection: The server address, API key and client name.
+    ///   - http: The HTTP client shared with the rest of the app.
+    package init(connection: ServerConnection, http: HTTPClient) {
+        self.connection = connection
+        self.http = http
+    }
+
+    /// Checks that the server answers.
+    package func ping() async throws {
+        _ = try await send(connection.rest("ping", []))
+    }
+
+    /// Identifies a server without credentials.
+    ///
+    /// Calls `getOpenSubsonicExtensions` with GET and no API key, and returns
+    /// the envelope's server type and version.
+    ///
+    /// - Parameters:
+    ///   - address: The server base address.
+    ///   - http: The HTTP client to use.
+    /// - Returns: The server type and version, when the envelope carries them.
+    package static func identify(
+        address: URL,
+        http: HTTPClient
+    ) async throws -> (type: String?, version: String?) {
+        let outcome = try await identifyDetailed(address: address, http: http)
+        return (outcome.type, outcome.version)
+    }
+
+    /// Identifies a server and reports a redirect without following it.
+    ///
+    /// Calls `getOpenSubsonicExtensions` with GET and no API key and a 10
+    /// second timeout, the probe's timeout. A 3xx answer returns its resolved
+    /// `Location` in `redirect`.
+    ///
+    /// - Parameters:
+    ///   - address: The server base address.
+    ///   - http: The HTTP client to use.
+    /// - Returns: The type, version and optional redirect.
+    package static func identifyDetailed(
+        address: URL,
+        http: HTTPClient
+    ) async throws -> IdentifyOutcome {
+        let connection = ServerConnection(address: address, apiKey: nil, clientName: "hearthsound-ios")
+        var request = connection.media("getOpenSubsonicExtensions", [])
+        request.timeoutInterval = 10
+        let (data, response) = try await http.data(for: request)
+        if (300..<400).contains(response.statusCode) {
+            if let location = HTTPHeaderLookup.value("Location", in: response),
+               let redirect = URL(string: location, relativeTo: address)?.absoluteURL {
+                return IdentifyOutcome(type: nil, version: nil, redirect: redirect)
+            }
+            throw HSError.server(status: response.statusCode)
+        }
+        guard (200..<300).contains(response.statusCode) else {
+            throw failure(for: response, body: data)
+        }
+        let body = try decodeBody(data)
+        return IdentifyOutcome(type: body.type, version: body.serverVersion, redirect: nil)
+    }
+
+    /// Reads the stored file of a song.
+    ///
+    /// Returns nil when the song has no stored file (the server sends an empty
+    /// content type).
+    ///
+    /// - Parameter id: The song's client id (`tr_...`).
+    /// - Returns: The stored file, or nil when the song has none.
+    package func song(id: String) async throws -> StoredFile? {
+        let body = try await send(connection.rest("getSong", [("id", id)]))
+        guard let song = body.song else { return nil }
+        let contentType = song.contentType ?? ""
+        guard !contentType.isEmpty else { return nil }
+        let quality = song.hearthsound?.quality.map { item in
+            Quality(
+                format: item.format,
+                bitrateKbps: item.bitrateKbps,
+                sampleRate: item.sampleRate,
+                bitDepth: item.bitDepth,
+                lossless: item.lossless
+            )
+        }
+        return StoredFile(
+            contentType: contentType,
+            suffix: song.suffix ?? "",
+            size: song.size ?? 0,
+            duration: TimeInterval(song.duration ?? 0),
+            quality: quality
+        )
+    }
+
+    /// Reads the server's availability for the given ids.
+    ///
+    /// - Parameter ids: Track or album client ids.
+    /// - Returns: One entry per known id; empty when the answer has no list.
+    package func availability(ids: [String]) async throws -> [AvailabilityEntry] {
+        guard !ids.isEmpty else { return [] }
+        let params = ids.map { ("id", $0) }
+        let body = try await send(connection.rest("hsGetAvailability", params))
+        guard let rows = body.availabilities?.availability else { return [] }
+        return rows.map { row in
+            AvailabilityEntry(
+                id: row.id ?? "",
+                state: Availability(rawValue: row.state ?? ""),
+                inLibrary: row.inLibrary ?? false,
+                acquisitionID: row.acquisitionId,
+                percent: row.percent,
+                fastStart: row.fastStart ?? false,
+                progressive: row.progressive ?? false,
+                awaitingSource: row.awaitingSource ?? false,
+                parkReason: row.parkReason.map { ParkReason(rawValue: $0) }
+            )
+        }
+    }
+
+    /// Asks the server to acquire a track.
+    ///
+    /// - Parameters:
+    ///   - id: The track's client id.
+    ///   - priority: The acquisition priority.
+    ///   - retry: Whether to ignore the track's cooldown.
+    /// - Returns: The row for the id, else the first row, or nil when there is none.
+    package func acquire(
+        id: String,
+        priority: AcquisitionPriority,
+        retry: Bool
+    ) async throws -> Acquisition? {
+        var params: [(String, String)] = [
+            ("id", id),
+            ("priority", priority.rawValue),
+        ]
+        if retry {
+            params.append(("retry", "1"))
+        }
+        let body = try await send(connection.rest("hsAcquire", params))
+        guard let rows = body.acquisitions?.acquisition, let first = rows.first else {
+            return nil
+        }
+        let chosen = rows.first { $0.targetId == id } ?? first
+        return chosen.acquisition
+    }
+
+    /// Reads what the server can do.
+    package func serverInfo() async throws -> ServerCapabilities {
+        let body = try await send(connection.rest("hsGetServerInfo", []))
+        guard let info = body.serverInfo else {
+            throw HSError.decoding
+        }
+        let layers = (info.layers?.layer ?? []).map { layer in
+            ServerCapabilities.Layer(
+                name: layer.name ?? "",
+                instances: layer.instances?.instance ?? []
+            )
+        }
+        return ServerCapabilities(
+            pendingMode: info.pendingMode,
+            catalogEnabled: info.catalogEnabled ?? false,
+            acquisitionEnabled: info.acquisitionEnabled ?? false,
+            layers: layers,
+            features: info.features ?? []
+        )
+    }
+
+    /// Builds a GET request for the stream endpoint in the requested delivery.
+    ///
+    /// - Parameters:
+    ///   - id: The track's client id.
+    ///   - delivery: The requested form of the stream.
+    ///   - offset: The start offset in seconds; used by `transcode` only.
+    /// - Returns: The media request.
+    package func streamRequest(
+        id: String,
+        delivery: Delivery,
+        offset: TimeInterval = 0
+    ) -> URLRequest {
+        var params: [(String, String)] = [("id", id)]
+        switch delivery {
+        case .raw:
+            params.append(("format", "raw"))
+        case .transcode:
+            params.append(("format", "opus"))
+            params.append(("maxBitRate", "256"))
+            let start = max(0, offset)
+            if start > 0 {
+                params.append(("timeOffset", Self.offsetString(start)))
+            }
+        case .growing:
+            params.append(("format", "opus"))
+            params.append(("maxBitRate", "256"))
+            params.append(("hsHandoff", "client"))
+        }
+        return connection.media("stream", params)
+    }
+
+    /// Maps a failed media or REST HTTP response to an `HSError`.
+    ///
+    /// A problem document gives the reason or detail; a failed Subsonic
+    /// envelope gives its `hearthsoundReason` or message.
+    ///
+    /// - Parameters:
+    ///   - status: The HTTP status code.
+    ///   - body: The response body, when available.
+    ///   - retryAfter: The `Retry-After` header in seconds, when present.
+    /// - Returns: The matching `HSError`.
+    package static func failure(
+        status: Int,
+        body: Data = Data(),
+        retryAfter: TimeInterval? = nil
+    ) -> HSError {
+        let problem = try? JSONDecoder().decode(ProblemFailureBody.self, from: body)
+        let envelope = try? JSONDecoder().decode(FailureEnvelope.self, from: body)
+        let subsonic = envelope?.response.error
+        let reason = problem?.code ?? subsonic?.hearthsoundReason
+        let detail = problem?.detail ?? subsonic?.message
+        switch status {
+        case 401:
+            return .unauthorized
+        case 403:
+            return .forbidden(reason: reason)
+        case 404:
+            return .notFound
+        case 409:
+            return .conflict(detail: detail)
+        case 429:
+            return .rateLimited(after: retryAfter)
+        case 503:
+            return .unavailable(after: retryAfter)
+        case 400, 413, 415, 422:
+            return .invalid(detail: detail)
+        default:
+            return .server(status: status)
+        }
+    }
+
+    /// Maps a failed media HTTP response, reading `Retry-After` from its headers.
+    ///
+    /// - Parameters:
+    ///   - response: The failed response.
+    ///   - body: The response body, when available.
+    /// - Returns: The matching `HSError`.
+    package static func failure(for response: HTTPURLResponse, body: Data = Data()) -> HSError {
+        failure(
+            status: response.statusCode,
+            body: body,
+            retryAfter: HTTPHeaderLookup.retryAfter(in: response)
+        )
+    }
+
+    /// Sends a REST request, checks its HTTP status and unwraps the envelope.
+    private func send(_ request: URLRequest) async throws -> SubsonicBody {
+        let (data, response) = try await http.data(for: request)
+        guard (200..<300).contains(response.statusCode) else {
+            throw Self.failure(for: response, body: data)
+        }
+        return try Self.decodeBody(data)
+    }
+
+    /// Decodes a Subsonic envelope and throws its failure, when it failed.
+    private static func decodeBody(_ data: Data) throws -> SubsonicBody {
+        let envelope: SubsonicEnvelope
+        do {
+            envelope = try JSONDecoder().decode(SubsonicEnvelope.self, from: data)
+        } catch {
+            throw HSError.decoding
+        }
+        let body = envelope.response
+        if body.status?.lowercased() == "failed" || (body.status == nil && body.error != nil) {
+            throw envelopeFailure(body.error)
+        }
+        return body
+    }
+
+    /// Maps a failed Subsonic envelope to an `HSError`.
+    private static func envelopeFailure(_ error: SubsonicErrorBody?) -> HSError {
+        guard let error else { return .server(status: 0) }
+        let code = error.code ?? 0
+        switch code {
+        case 40...44:
+            return .unauthorized
+        case 50:
+            return .forbidden(reason: error.hearthsoundReason)
+        case 70:
+            return .notFound
+        case 10:
+            return .invalid(detail: error.message)
+        default:
+            return .server(status: code)
+        }
+    }
+
+    /// Formats an offset in seconds with three decimals.
+    private static func offsetString(_ offset: TimeInterval) -> String {
+        let milliseconds = Int((offset * 1000).rounded())
+        let seconds = milliseconds / 1000
+        let fraction = milliseconds % 1000
+        return "\(seconds)." + String(format: "%03d", fraction)
+    }
+}
+
+/// The outcome of an unauthenticated identification request.
+package struct IdentifyOutcome: Sendable, Equatable {
+    /// The server type from the envelope.
+    package let type: String?
+    /// The server version from the envelope.
+    package let version: String?
+    /// The resolved redirect location of a 3xx answer, when present.
+    package let redirect: URL?
+
+    /// Creates an identification outcome.
+    package init(type: String?, version: String?, redirect: URL?) {
+        self.type = type
+        self.version = version
+        self.redirect = redirect
+    }
+}
+
+/// The top-level Subsonic envelope.
+private struct SubsonicEnvelope: Decodable {
+    let response: SubsonicBody
+
+    enum CodingKeys: String, CodingKey {
+        case response = "subsonic-response"
+    }
+}
+
+/// The members of `subsonic-response` used by this client.
+private struct SubsonicBody: Decodable {
+    let status: String?
+    let type: String?
+    let serverVersion: String?
+    let error: SubsonicErrorBody?
+    let song: SubsonicSong?
+    let availabilities: AvailabilityContainer?
+    let acquisitions: AcquisitionContainer?
+    let serverInfo: ServerInfoPayload?
+}
+
+/// The `error` member of a failed envelope.
+private struct SubsonicErrorBody: Decodable {
+    let code: Int?
+    let message: String?
+    let hearthsoundReason: String?
+}
+
+/// The `song` member of `getSong`.
+private struct SubsonicSong: Decodable {
+    let contentType: String?
+    let suffix: String?
+    let size: Int64?
+    let duration: Int?
+    let hearthsound: SubsonicHearthSound?
+}
+
+/// The vendor `hearthsound` member of a song.
+private struct SubsonicHearthSound: Decodable {
+    let quality: SubsonicQuality?
+}
+
+/// The `quality` member of a song's vendor member.
+private struct SubsonicQuality: Decodable {
+    let format: String?
+    let bitrateKbps: Int?
+    let sampleRate: Int?
+    let bitDepth: Int?
+    let lossless: Bool?
+}
+
+/// The `availabilities` member of `hsGetAvailability`.
+private struct AvailabilityContainer: Decodable {
+    let availability: [AvailabilityRow]?
+}
+
+/// One entry of the availability list.
+private struct AvailabilityRow: Decodable {
+    let id: String?
+    let state: String?
+    let inLibrary: Bool?
+    let acquisitionId: String?
+    let percent: Int?
+    let fastStart: Bool?
+    let progressive: Bool?
+    let awaitingSource: Bool?
+    let parkReason: String?
+}
+
+/// The `acquisitions` member of `hsAcquire`.
+private struct AcquisitionContainer: Decodable {
+    let acquisition: [AcquisitionRow]?
+}
+
+/// One row of the acquisition list.
+private struct AcquisitionRow: Decodable {
+    let id: String?
+    let targetId: String?
+    let state: String?
+    let percent: Int?
+    let awaitingSource: Bool?
+    let parkReason: String?
+    let fastStart: Bool?
+    let progressive: Bool?
+    let failureReason: String?
+    let failureDetail: String?
+
+    /// The mapped acquisition.
+    var acquisition: Acquisition {
+        Acquisition(
+            id: id ?? "",
+            targetID: targetId ?? "",
+            state: AcquisitionState(rawValue: state ?? ""),
+            percent: percent,
+            awaitingSource: awaitingSource ?? false,
+            parkReason: parkReason.map { ParkReason(rawValue: $0) },
+            fastStart: fastStart ?? false,
+            progressive: progressive ?? false,
+            failureReason: failureReason.map { FailureReason(rawValue: $0) },
+            failureDetail: failureDetail
+        )
+    }
+}
+
+/// The `serverInfo` member of `hsGetServerInfo`.
+private struct ServerInfoPayload: Decodable {
+    let pendingMode: String?
+    let catalogEnabled: Bool?
+    let acquisitionEnabled: Bool?
+    let layers: LayersContainer?
+    let features: [String]?
+}
+
+/// The `layers` member of `serverInfo`.
+private struct LayersContainer: Decodable {
+    let layer: [LayerPayload]?
+}
+
+/// One layer of `serverInfo.layers`.
+private struct LayerPayload: Decodable {
+    let name: String?
+    let instances: InstancesContainer?
+}
+
+/// The `instances` member of a layer.
+private struct InstancesContainer: Decodable {
+    let instance: [String]?
+}
+
+/// A problem document used to enrich a failed HTTP status.
+private struct ProblemFailureBody: Decodable {
+    let code: String?
+    let detail: String?
+}
+
+/// A failed Subsonic envelope used to enrich a failed HTTP status.
+private struct FailureEnvelope: Decodable {
+    let response: FailureEnvelopeBody
+
+    enum CodingKeys: String, CodingKey {
+        case response = "subsonic-response"
+    }
+}
+
+/// The `subsonic-response` member holding only its error.
+private struct FailureEnvelopeBody: Decodable {
+    let error: SubsonicErrorBody?
+}

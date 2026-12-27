@@ -1,0 +1,207 @@
+// SPDX-License-Identifier: MPL-2.0
+// StatusText: localized text for status, failure, playback and availability values.
+import Foundation
+import HSModel
+import HSPlayback
+import HSScreens
+
+extension StatusMessage {
+    /// The localized text shown for this status.
+    var text: String {
+        switch self {
+        case .searchingSources:
+            return String(localized: "Searching sources", bundle: #bundle)
+        case .downloading(let percent):
+            if let percent {
+                return String(
+                    format: String(localized: "Downloading %lld%%", bundle: #bundle),
+                    Int64(percent)
+                )
+            }
+            return String(localized: "Downloading", bundle: #bundle)
+        case .verifying:
+            return String(localized: "Verifying", bundle: #bundle)
+        case .waitingForSource:
+            return String(localized: "Waiting for a download source", bundle: #bundle)
+        case .waitingForSourceToAnswer:
+            return String(localized: "Waiting for the download source to answer", bundle: #bundle)
+        case .acquisitionFailed(let reason):
+            if let reason {
+                return String(
+                    format: String(localized: "Could not get this song: %@.", bundle: #bundle),
+                    reason.text
+                )
+            }
+            return String(localized: "Could not get this song.", bundle: #bundle)
+        case .playbackFailed:
+            return String(localized: "Could not play this song.", bundle: #bundle)
+        case .offline:
+            return String(localized: "You are offline", bundle: #bundle)
+        case .unreachable:
+            return String(localized: "No server answered at this address", bundle: #bundle)
+        case .untrustedCertificate:
+            return String(localized: "This server's certificate is not trusted.", bundle: #bundle)
+        case .certificateChanged:
+            return String(localized: "The server's certificate changed from the one you trusted.", bundle: #bundle)
+        case .localNetworkDenied:
+            return String(
+                localized: "Local network access is denied. Allow Hearthsound in Settings to reach this server.",
+                bundle: #bundle
+            )
+        case .unauthorized:
+            return String(localized: "Wrong username or password.", bundle: #bundle)
+        case .rateLimited(let after):
+            if let after, after > 0 {
+                return String(
+                    format: String(localized: "Too many attempts. Try again in %lld seconds.", bundle: #bundle),
+                    Int64(after.rounded(.up))
+                )
+            }
+            return String(localized: "Too many attempts. Try again later.", bundle: #bundle)
+        case .notHearthsound:
+            return String(localized: "This is not a Hearthsound server", bundle: #bundle)
+        case .serverTooOld(let version):
+            return String(
+                format: String(localized: "This server is too old (version %@).", bundle: #bundle),
+                version
+            )
+        case .appTooOld:
+            return String(localized: "This app is too old for this server. Update the app.", bundle: #bundle)
+        case .forbidden(let reason):
+            if let reason, !reason.isEmpty {
+                return String(
+                    format: String(localized: "The server refused the request: %@.", bundle: #bundle),
+                    reason
+                )
+            }
+            return String(localized: "The server refused the request.", bundle: #bundle)
+        case .server:
+            return String(localized: "The server ran into a problem.", bundle: #bundle)
+        case .keyNotRevoked(let keyName):
+            return String(
+                format: String(localized: "The server did not answer. Remove the key \"%@\" in the web client.", bundle: #bundle),
+                keyName
+            )
+        }
+    }
+}
+
+extension FailureReason {
+    /// The localized explanation of this failure reason.
+    var text: String {
+        if self == .noCandidates {
+            return String(localized: "no source has it", bundle: #bundle)
+        }
+        if self == .noAcceptableQuality {
+            return String(localized: "no source meets the quality profile", bundle: #bundle)
+        }
+        if self == .allCandidatesFailed {
+            return String(localized: "every source failed", bundle: #bundle)
+        }
+        if self == .verificationFailed {
+            return String(localized: "the download did not match", bundle: #bundle)
+        }
+        if self == .backendUnavailable {
+            return String(localized: "the download service is unreachable", bundle: #bundle)
+        }
+        if self == .quotaExceeded {
+            return String(localized: "your daily quota is used up", bundle: #bundle)
+        }
+        if self == .permissionDenied {
+            return String(localized: "you may not acquire songs", bundle: #bundle)
+        }
+        if self == .timeout {
+            return String(localized: "it took too long", bundle: #bundle)
+        }
+        if self == .cancelled {
+            return String(localized: "it was cancelled", bundle: #bundle)
+        }
+        return rawValue
+    }
+}
+
+extension Availability {
+    /// The words VoiceOver reads for this availability.
+    var accessibilityText: String {
+        if self == .local {
+            return String(localized: "On server", bundle: #bundle)
+        }
+        if self == .cached {
+            return String(localized: "Cached", bundle: #bundle)
+        }
+        if self == .acquiring {
+            return String(localized: "Downloading", bundle: #bundle)
+        }
+        if self == .remote {
+            return String(localized: "Not on server", bundle: #bundle)
+        }
+        if self == .unavailable {
+            return String(localized: "Unavailable", bundle: #bundle)
+        }
+        return rawValue
+    }
+}
+
+@MainActor
+extension PlaybackController {
+    /// The current song in the queue, when there is one.
+    var currentQueueSong: Song? {
+        guard let index = queue.currentIndex, queue.items.indices.contains(index) else {
+            return nil
+        }
+        return queue.items[index]
+    }
+
+    /// The localized status line for the current phase, or nil while playing,
+    /// paused or idle.
+    var statusText: String? {
+        switch phase {
+        case .idle, .playing, .paused:
+            return nil
+        case .resolving:
+            return String(localized: "Loading", bundle: #bundle)
+        case .waiting(let acquisition):
+            if let message = StatusMessage(acquisition: acquisition) {
+                return message.text
+            }
+            return String(localized: "Searching sources", bundle: #bundle)
+        case .buffering:
+            return String(localized: "Buffering", bundle: #bundle)
+        case .recovering:
+            return String(localized: "Reconnecting", bundle: #bundle)
+        case .failed(let failure):
+            return StatusMessage(failure: failure).text
+        }
+    }
+
+    /// The failure detail shown by the Details button, or nil unless failed.
+    var failureDetailText: String? {
+        guard case .failed(let failure) = phase else { return nil }
+        let message = StatusMessage(failure: failure).text
+        if case .acquisition(_, let detail) = failure, let detail, !detail.isEmpty {
+            return message + "\n" + detail
+        }
+        return message
+    }
+}
+
+/// Formats playback times as clock text.
+enum TimeText {
+    /// Formats a duration in seconds as `m:ss` or `h:mm:ss`.
+    ///
+    /// - Parameter seconds: The duration, or nil when unknown.
+    /// - Returns: The clock text, or a placeholder when unknown.
+    static func string(_ seconds: TimeInterval?) -> String {
+        guard let seconds, seconds.isFinite, seconds >= 0 else {
+            return "--:--"
+        }
+        let total = Int(seconds.rounded(.down))
+        let hours = total / 3600
+        let minutes = (total % 3600) / 60
+        let secs = total % 60
+        if hours > 0 {
+            return String(format: "%d:%02d:%02d", hours, minutes, secs)
+        }
+        return String(format: "%d:%02d", minutes, secs)
+    }
+}

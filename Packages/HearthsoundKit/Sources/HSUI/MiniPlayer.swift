@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: MPL-2.0
+// MiniPlayer: the bottom accessory showing the current song and playback controls.
+import Foundation
+import HSModel
+import HSScreens
+import SwiftUI
+
+/// The persistent mini player shown in the tab bar accessory while the queue
+/// is not empty. Tapping the song opens the Now Playing sheet.
+struct MiniPlayer: View {
+    /// The signed-in session.
+    let session: SessionModel
+    /// The current queue song.
+    let song: Song
+
+    @State private var showPlayer = false
+
+    /// The mini player row with open, play/pause and next buttons.
+    var body: some View {
+        HStack(spacing: 12) {
+            Button {
+                showPlayer = true
+            } label: {
+                HStack(spacing: 12) {
+                    ArtworkView(song: song, loader: session.artwork, pixelSize: 96, pointSize: 44)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(song.title)
+                            .font(.subheadline)
+                            .lineLimit(1)
+                        if let status = session.playback.statusText {
+                            Text(status)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        } else {
+                            Text(song.artistLine)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("mini.open")
+
+            Button {
+                session.playback.togglePlayPause()
+            } label: {
+                Image(systemName: session.playback.isPlayRequested ? "pause.fill" : "play.fill")
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text(playPauseLabel))
+            .accessibilityIdentifier("mini.playPause")
+
+            Button {
+                session.playback.next()
+            } label: {
+                Image(systemName: "forward.fill")
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text("Next", bundle: #bundle))
+        }
+        .padding(.horizontal, 4)
+        .sheet(isPresented: $showPlayer) {
+            NowPlayingView(session: session)
+        }
+    }
+
+    /// The play or pause accessibility label for the current request state.
+    private var playPauseLabel: String {
+        if session.playback.isPlayRequested {
+            return String(localized: "Pause", bundle: #bundle)
+        }
+        return String(localized: "Play", bundle: #bundle)
+    }
+}

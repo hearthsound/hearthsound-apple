@@ -1,0 +1,181 @@
+// SPDX-License-Identifier: MPL-2.0
+// Protocols: the public audio engine, byte source, session and media publishing seams.
+import Foundation
+import HSModel
+
+/// A playable item handed to an audio engine.
+public struct EngineItem: Sendable {
+    /// The play generation token; events carrying another token are stale.
+    public let token: Int
+    /// The source the decoder reads from.
+    public let source: any ByteSource
+    /// The MIME type of the audio in the source.
+    public let contentType: String
+    /// The song position at which the source begins.
+    public let timeBase: TimeInterval
+
+    /// Creates an engine item.
+    public init(token: Int, source: any ByteSource, contentType: String, timeBase: TimeInterval) {
+        self.token = token
+        self.source = source
+        self.contentType = contentType
+        self.timeBase = timeBase
+    }
+}
+
+/// An event an audio engine reports.
+public struct EngineEvent: Sendable {
+    /// What the engine reports.
+    public enum Kind: Sendable, Equatable {
+        /// The engine has too little audio to play and is waiting.
+        case buffering
+        /// Playback started or resumed.
+        case playing
+        /// Playback paused.
+        case paused
+        /// The song position, with the received extent for a growing stream when known.
+        case position(TimeInterval, received: TimeInterval?)
+        /// The source duration.
+        case duration(TimeInterval)
+        /// The source reached its end.
+        case ended
+        /// The engine failed.
+        case failed(HSError)
+    }
+
+    /// The token of the loaded item the event belongs to.
+    public let token: Int
+    /// What happened.
+    public let kind: Kind
+
+    /// Creates an engine event.
+    public init(token: Int, kind: Kind) {
+        self.token = token
+        self.kind = kind
+    }
+}
+
+/// An audio engine that decodes and renders one loaded item at a time.
+public protocol AudioEngine: AnyObject, Sendable {
+    /// The engine's events; one consumer may read the stream.
+    var events: AsyncStream<EngineEvent> { get }
+    /// Loads an item and starts it at a song position, playing or paused.
+    func load(_ item: EngineItem, at position: TimeInterval, playing: Bool) async
+    /// Resumes playback.
+    func play() async
+    /// Pauses playback.
+    func pause() async
+    /// Seeks to a song position; returns false when the position is not in the source.
+    func seek(to position: TimeInterval) async -> Bool
+    /// Stops playback and releases the loaded item.
+    func stop() async
+}
+
+/// A source of encoded audio bytes for the decoder.
+///
+/// Calls block and must be used only from the decoder's thread, except
+/// `receivedBytes`, `isComplete` and `close`, which are safe from any thread.
+public protocol ByteSource: AnyObject, Sendable {
+    /// Whether the source supports random access and a known length.
+    var isRandomAccess: Bool { get }
+    /// The total length in bytes; random access sources block until it is known.
+    func length() throws -> Int64
+    /// Reads bytes at an offset into the buffer; returns 0 at the end.
+    func read(at offset: Int64, into buffer: UnsafeMutableRawBufferPointer) throws -> Int
+    /// How many bytes have been received so far.
+    var receivedBytes: Int64 { get }
+    /// Whether the source has ended cleanly and all bytes were received.
+    var isComplete: Bool { get }
+    /// Wakes blocked readers with `HSError.cancelled` and removes the source's file.
+    func close()
+}
+
+/// An event from the audio session.
+public enum AudioSessionEvent: Sendable, Equatable {
+    /// The system interrupted playback.
+    case interrupted
+    /// The system recommends whether to resume after an interruption.
+    case resumeRecommended(Bool)
+    /// The output route was lost, such as removed headphones.
+    case outputLost
+}
+
+/// Controls the audio session.
+@MainActor
+public protocol AudioSessionControlling: AnyObject {
+    /// The session's events; one consumer may read the stream.
+    var events: AsyncStream<AudioSessionEvent> { get }
+    /// Activates the audio session.
+    func activate() async throws
+    /// Deactivates the audio session.
+    func deactivate()
+}
+
+/// The commands the system sends from the lock screen and headphones.
+@MainActor
+public protocol MediaCommandHandling: AnyObject {
+    /// Starts or resumes playback.
+    func play()
+    /// Pauses playback.
+    func pause()
+    /// Toggles play and pause.
+    func togglePlayPause()
+    /// Moves to the next song.
+    func next()
+    /// Restarts the song or moves to the previous one.
+    func previous()
+    /// Seeks to a position.
+    func seek(to position: TimeInterval)
+}
+
+/// The state published to the system's Now Playing surfaces.
+public enum NowPlayingPhase: Sendable, Equatable {
+    /// Playing.
+    case playing
+    /// Paused.
+    case paused
+    /// Waiting for audio or resolving or acquiring the song.
+    case buffering
+}
+
+/// What the system's Now Playing surfaces show for the current song.
+public struct NowPlayingState: Sendable {
+    /// The current song.
+    public let song: Song
+    /// Whether it is playing, paused or buffering.
+    public let phase: NowPlayingPhase
+    /// The position at `date`.
+    public let position: TimeInterval
+    /// The total duration, when known.
+    public let duration: TimeInterval?
+    /// The time the position was taken.
+    public let date: Date
+    /// Loads the artwork bytes, when artwork is available.
+    public let artwork: (@Sendable () async -> Data?)?
+
+    /// Creates a Now Playing state.
+    public init(
+        song: Song,
+        phase: NowPlayingPhase,
+        position: TimeInterval,
+        duration: TimeInterval?,
+        date: Date,
+        artwork: (@Sendable () async -> Data?)? = nil
+    ) {
+        self.song = song
+        self.phase = phase
+        self.position = position
+        self.duration = duration
+        self.date = date
+        self.artwork = artwork
+    }
+}
+
+/// Publishes the current song to the system's Now Playing surfaces.
+@MainActor
+public protocol SystemMediaPublishing: AnyObject {
+    /// The handler for lock-screen and headphone commands.
+    var commands: (any MediaCommandHandling)? { get set }
+    /// Publishes a state, or nil to clear the Now Playing surfaces.
+    func publish(_ state: NowPlayingState?)
+}

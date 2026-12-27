@@ -1,0 +1,426 @@
+// SPDX-License-Identifier: MPL-2.0
+// HearthsoundUITests: end-to-end UI checks for the M1 thin slice.
+import XCTest
+
+/// The UI test for milestone M1: connect, sign in, search, play, acquire,
+/// fail, relaunch, sign out and optionally the TLS proxy with a path prefix.
+@MainActor
+final class HearthsoundUITests: XCTestCase {
+    private let app = XCUIApplication()
+
+    /// Runs the thin-slice flow and attaches a screenshot at each state.
+    func testThinSlice() throws {
+        continueAfterFailure = false
+        guard let serverURL = environment("HS_URL"), !serverURL.isEmpty else {
+            XCTFail("HS_URL is not set")
+            return
+        }
+        let user = environment("HS_USER") ?? "admin"
+        let password = environment("HS_PASSWORD") ?? ""
+        let proxyURL = environment("HS_PROXY_URL")
+
+        app.launch()
+        ensureSignedOut()
+        attach("01-connect")
+
+        let bareAddress = serverURL
+            .replacingOccurrences(of: "https://", with: "")
+            .replacingOccurrences(of: "http://", with: "")
+        connect(to: bareAddress)
+        waitForSignIn()
+        signIn(username: user, password: password)
+        attach("02-signed-in-search")
+
+        // (a) Stored tone: search, play, elapsed advances, pause, seek, next.
+        search("Tone flac")
+        let flacRow = songRow(titled: "Tone flac")
+        XCTAssertTrue(flacRow.waitForExistence(timeout: 15), "Tone flac row did not appear")
+        attach("03-search-results")
+        flacRow.tap()
+        openNowPlaying()
+        XCTAssertTrue(waitForElapsedToAdvance(timeout: 15), "elapsed time did not advance")
+        attach("04-playing")
+
+        let playPause = app.buttons["player.playPause"]
+        XCTAssertTrue(playPause.waitForExistence(timeout: 5))
+        playPause.tap()
+        waitUntil(timeout: 5) { playPause.exists && playPause.label == "Play" }
+        attach("05-paused")
+
+        let slider = app.sliders.firstMatch
+        XCTAssertTrue(slider.waitForExistence(timeout: 5), "scrubber did not appear")
+        let beforeSeek = elapsedLabel()
+        slider.adjust(toNormalizedSliderPosition: 0.6)
+        Thread.sleep(forTimeInterval: 0.5)
+        XCTAssertTrue(
+            waitUntil(timeout: 10) { self.elapsedLabel() != beforeSeek },
+            "seek did not move the position"
+        )
+        Thread.sleep(forTimeInterval: 0.5)
+
+        app.buttons["player.next"].tap()
+        let playerTitle = app.staticTexts["player.title"]
+        let movedToNext = waitUntil(timeout: 15) {
+            playerTitle.exists && playerTitle.label == "Tone flac 96"
+        }
+        XCTAssertTrue(movedToNext, "next did not move to the next tone")
+        Thread.sleep(forTimeInterval: 1)
+        attach("05b-after-next")
+        let statusLabel = app.staticTexts["player.status"].exists
+            ? app.staticTexts["player.status"].label
+            : "none"
+        XCTAssertTrue(
+            waitForElapsedToAdvance(timeout: 15),
+            "next song did not play: elapsed=\(elapsedLabel()) status=\(statusLabel)"
+        )
+        dismissPlayer()
+
+        // (b) Fixture Song 1: shows acquisition progress, then plays.
+        search("Fixture Song 1")
+        let firstRow = songRow(titled: "Fixture Song 1")
+        XCTAssertTrue(firstRow.waitForExistence(timeout: 15), "Fixture Song 1 row did not appear")
+        firstRow.tap()
+        openNowPlaying()
+        checkAcquisitionProgressAndPlayback()
+
+        // (c) Fixture Song 2: the acquisition fails with a reason and Try Again.
+        dismissPlayer()
+        search("Fixture Song 2")
+        let secondRow = songRow(titled: "Fixture Song 2")
+        XCTAssertTrue(secondRow.waitForExistence(timeout: 15), "Fixture Song 2 row did not appear")
+        secondRow.tap()
+        openNowPlaying()
+        let status = app.staticTexts["player.status"]
+        let failed = waitUntil(timeout: 30) {
+            status.exists && status.label.contains("Could not get this song")
+        }
+        XCTAssertTrue(failed, "Fixture Song 2 did not fail")
+        attach("08-acquisition-failed")
+        let retry = app.buttons["player.playPause"]
+        XCTAssertTrue(retry.exists)
+        XCTAssertEqual(retry.label, "Try Again")
+        dismissPlayer()
+
+        // (d) Relaunching keeps the signed-in account.
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(
+            app.buttons["account.button"].waitForExistence(timeout: 30),
+            "relaunch did not stay signed in"
+        )
+        attach("09-relaunch-signed-in")
+
+        // (e) Signing out returns to Connect.
+        signOut()
+        attach("10-signed-out")
+
+        // (f) Optional TLS proxy, with the root and a /music path prefix.
+        if let proxyURL, !proxyURL.isEmpty {
+            let rootURL = proxyURL.hasSuffix("/") ? String(proxyURL.dropLast()) : proxyURL
+            let musicURL = rootURL + "/music"
+            runProxyFlow(address: rootURL, name: "root", user: user, password: password)
+            runProxyFlow(address: musicURL, name: "music", user: user, password: password)
+        }
+    }
+
+    // MARK: - Steps
+
+    /// Runs connect, certificate trust when shown, sign-in and a tone playback
+    /// against one proxy URL, then signs out.
+    private func runProxyFlow(address: String, name: String, user: String, password: String) {
+        connect(to: address)
+        let outcome = waitForSignInOrCertificate(timeout: 30)
+        if outcome == .certificate {
+            attach("11-certificate-\(name)")
+            let trust = app.buttons["certificate.trust"]
+            XCTAssertTrue(trust.exists, "certificate Trust button missing")
+            trust.tap()
+            waitForSignIn(timeout: 30)
+        }
+        signIn(username: user, password: password)
+        search("Tone flac")
+        let row = songRow(titled: "Tone flac")
+        XCTAssertTrue(row.waitForExistence(timeout: 15), "tone row did not appear through \(name)")
+        row.tap()
+        openNowPlaying()
+        XCTAssertTrue(waitForElapsedToAdvance(timeout: 20), "proxy \(name) playback did not start")
+        attach("12-proxy-\(name)-playing")
+        dismissPlayer()
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(
+            app.buttons["account.button"].waitForExistence(timeout: 30),
+            "proxy relaunch did not stay signed in"
+        )
+        signOut()
+    }
+
+    /// Waits for acquisition status text while finding out when playback starts.
+    private func checkAcquisitionProgressAndPlayback() {
+        var sawStatus = false
+        var captured = false
+        var firstElapsed: String?
+        var advanced = false
+        let deadline = Date().addingTimeInterval(45)
+        while Date() < deadline {
+            let status = app.staticTexts["player.status"]
+            if status.exists {
+                let label = status.label
+                if label.contains("Searching sources") || label.contains("Downloading") || label.contains("Verifying") {
+                    sawStatus = true
+                    if !captured {
+                        attach("06-acquiring")
+                        captured = true
+                    }
+                }
+            }
+            let elapsed = app.staticTexts["player.elapsed"]
+            if elapsed.exists {
+                if let firstElapsed {
+                    if elapsed.label != firstElapsed {
+                        advanced = true
+                        break
+                    }
+                } else {
+                    firstElapsed = elapsed.label
+                }
+            }
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        XCTAssertTrue(sawStatus, "never saw acquisition progress status")
+        XCTAssertTrue(advanced, "Fixture Song 1 never started playing")
+        attach("07-fixture-playing")
+    }
+
+    // MARK: - Connection and sign-in helpers
+
+    /// Connects to the address typed into the Connect form.
+    private func connect(to address: String) {
+        let field = app.textFields["connect.address"]
+        replaceText(in: field, with: address, placeholder: "Server address")
+        dismissSystemPromptIfNeeded()
+        let button = app.buttons["connect.button"]
+        XCTAssertTrue(button.exists, "Connect button is missing")
+        button.tap()
+    }
+
+    /// Replaces any existing text in a field by tapping at its right edge and deleting first.
+    private func replaceText(in field: XCUIElement, with text: String, placeholder: String) {
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        let current = (field.value as? String) ?? ""
+        if current.isEmpty || current == placeholder {
+            field.tap()
+            field.typeText(text)
+            return
+        }
+        field.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)).tap()
+        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count))
+        field.typeText(text)
+    }
+
+    /// The result of tapping Connect.
+    private enum ConnectOutcome {
+        case signIn
+        case certificate
+        case timeout
+    }
+
+    /// Waits for either the sign-in form or the certificate sheet.
+    private func waitForSignInOrCertificate(timeout: TimeInterval = 25) -> ConnectOutcome {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            dismissSystemPromptIfNeeded()
+            if app.buttons["certificate.trust"].exists {
+                return .certificate
+            }
+            if app.textFields["signin.username"].exists {
+                return .signIn
+            }
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        return .timeout
+    }
+
+    /// Waits until the sign-in form appears.
+    private func waitForSignIn(timeout: TimeInterval = 25) {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            dismissSystemPromptIfNeeded()
+            if app.textFields["signin.username"].exists {
+                return
+            }
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        XCTFail("Sign In form did not appear")
+    }
+
+    /// Signs in with a username and password on the sign-in form.
+    private func signIn(username: String, password: String) {
+        let usernameField = app.textFields["signin.username"]
+        replaceText(in: usernameField, with: username, placeholder: "Username")
+        let passwordField = app.secureTextFields["signin.password"]
+        XCTAssertTrue(passwordField.waitForExistence(timeout: 5), "password field missing")
+        passwordField.tap()
+        passwordField.typeText(password)
+        let submit = app.buttons["signin.button"]
+        XCTAssertTrue(submit.exists, "Sign In button missing")
+        submit.tap()
+        XCTAssertTrue(
+            app.buttons["account.button"].waitForExistence(timeout: 25),
+            "sign-in did not reach Search"
+        )
+    }
+
+    /// Ensures the app is signed out before the flow begins.
+    private func ensureSignedOut() {
+        let deadline = Date().addingTimeInterval(30)
+        while Date() < deadline {
+            dismissSystemPromptIfNeeded()
+            if app.textFields["connect.address"].exists {
+                return
+            }
+            let cancel = app.buttons["Cancel"].firstMatch
+            if cancel.exists {
+                cancel.tap()
+                Thread.sleep(forTimeInterval: 0.5)
+                continue
+            }
+            if app.buttons["account.button"].exists {
+                signOut()
+                return
+            }
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        XCTFail("app did not reach Connect or Search")
+    }
+
+    /// Signs out through the account sheet and returns to Connect.
+    private func signOut() {
+        let account = app.buttons["account.button"]
+        XCTAssertTrue(account.waitForExistence(timeout: 15), "account button missing")
+        account.tap()
+        let signOutButton = app.buttons["account.signOut"]
+        XCTAssertTrue(signOutButton.waitForExistence(timeout: 10), "Sign Out row missing")
+        signOutButton.tap()
+        let sheet = app.sheets["Sign Out?"]
+        XCTAssertTrue(sheet.waitForExistence(timeout: 10), "Sign Out confirmation missing")
+        let confirm = sheet.buttons["Sign Out"].firstMatch
+        XCTAssertTrue(confirm.exists, "Sign Out confirm button missing")
+        confirm.tap()
+        XCTAssertTrue(
+            app.textFields["connect.address"].waitForExistence(timeout: 25),
+            "sign-out did not return to Connect"
+        )
+    }
+
+    // MARK: - Search and player helpers
+
+    /// Types a query into the search field and clears any old text.
+    private func search(_ text: String) {
+        let field = app.searchFields.firstMatch
+        replaceText(in: field, with: text, placeholder: "Songs")
+        dismissKeyboard()
+    }
+
+    /// Finds the song row whose accessibility label contains the title.
+    private func songRow(titled title: String) -> XCUIElement {
+        let predicate = NSPredicate(
+            format: "identifier BEGINSWITH 'search.row.' AND label CONTAINS %@",
+            title
+        )
+        return app.descendants(matching: .any).matching(predicate).firstMatch
+    }
+
+    /// Opens the Now Playing sheet from the mini player.
+    private func openNowPlaying() {
+        dismissKeyboard()
+        let open = app.buttons["mini.open"]
+        XCTAssertTrue(open.waitForExistence(timeout: 20), "mini player did not appear")
+        open.tap()
+        XCTAssertTrue(
+            app.staticTexts["player.elapsed"].waitForExistence(timeout: 10),
+            "Now Playing sheet did not open"
+        )
+    }
+
+    /// Presses the keyboard's submit key to dismiss it when it is visible.
+    private func dismissKeyboard() {
+        let keyboard = app.keyboards.firstMatch
+        guard keyboard.exists else { return }
+        let buttons = keyboard.buttons
+        for label in ["search", "Search", "return", "Return", "done", "Done", "go", "Go"] {
+            let button = buttons[label]
+            if button.exists {
+                button.tap()
+                waitUntil(timeout: 2) { !self.app.keyboards.firstMatch.exists }
+                return
+            }
+        }
+    }
+
+    /// Dismisses the Now Playing sheet.
+    private func dismissPlayer() {
+        let done = app.buttons["Done"]
+        if done.exists {
+            done.tap()
+        }
+        waitUntil(timeout: 5) { !self.app.staticTexts["player.elapsed"].exists }
+    }
+
+    /// Returns the elapsed time label while the player is open.
+    private func elapsedLabel() -> String {
+        let element = app.staticTexts["player.elapsed"]
+        return element.exists ? element.label : ""
+    }
+
+    /// Waits until the elapsed time label changes from its first value.
+    private func waitForElapsedToAdvance(timeout: TimeInterval) -> Bool {
+        let elapsed = app.staticTexts["player.elapsed"]
+        guard elapsed.waitForExistence(timeout: 10) else { return false }
+        let initial = elapsed.label
+        return waitUntil(timeout: timeout) { elapsed.exists && elapsed.label != initial }
+    }
+
+    // MARK: - Diagnostics helpers
+
+    /// Reads a test-runner environment value, with or without the runner prefix.
+    private func environment(_ name: String) -> String? {
+        let process = ProcessInfo.processInfo.environment
+        return process[name] ?? process["TEST_RUNNER_\(name)"]
+    }
+
+    /// Taps the local-network permission alert's Allow button when it appears.
+    private func dismissSystemPromptIfNeeded() {
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let allow = springboard.buttons["Allow"]
+        if allow.exists {
+            allow.tap()
+            return
+        }
+        let appAllow = app.alerts.buttons["Allow"]
+        if appAllow.exists {
+            appAllow.tap()
+        }
+    }
+
+    /// Polls a condition with a real-time deadline.
+    @discardableResult
+    private func waitUntil(timeout: TimeInterval, _ condition: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() {
+                return true
+            }
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        return condition()
+    }
+
+    /// Attaches a full-screen screenshot to the test result.
+    private func attach(_ name: String) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+}

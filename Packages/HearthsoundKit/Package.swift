@@ -5,6 +5,7 @@ import PackageDescription
 
 let package = Package(
     name: "HearthsoundKit",
+    defaultLocalization: "en",
     platforms: [.iOS(.v27), .macOS(.v27), .tvOS(.v27), .watchOS(.v27)],
     products: [
         .library(
@@ -26,24 +27,81 @@ let package = Package(
         .target(
             name: "HSNativeAPI",
             dependencies: [
-                "HSTransport",
+                "HSModel", "HSTransport",
                 .product(name: "OpenAPIRuntime", package: "swift-openapi-runtime"),
                 .product(name: "HTTPTypes", package: "swift-http-types"),
             ],
             plugins: [.plugin(name: "OpenAPIGenerator", package: "swift-openapi-generator")]
         ),
-        .target(name: "HSRestAPI", dependencies: ["HSTransport"]),
-        .target(name: "HSEvents", dependencies: ["HSTransport"]),
-        .target(name: "HSStore", dependencies: ["HSModel"]),
-        .target(name: "HSPlayback", dependencies: ["HSEvents", "HSStore", "HSRestAPI", "HSNativeAPI"]),
+        .target(name: "HSRestAPI", dependencies: ["HSModel", "HSTransport"]),
+        .target(name: "HSEvents", dependencies: ["HSModel", "HSTransport"]),
+        .target(name: "HSStore", dependencies: ["HSModel", "HSTransport"]),
+        .target(
+            name: "HSPlayback",
+            dependencies: ["HSModel", "HSTransport", "HSEvents", "HSStore", "HSRestAPI", "HSNativeAPI"],
+            swiftSettings: [.define("ON_DEMAND")]
+        ),
         .target(name: "HSForms"),
-        .target(name: "HSScreens", dependencies: ["HSPlayback", "HSForms"]),
+        .target(
+            name: "HSScreens",
+            dependencies: [
+                "HSModel", "HSTransport", "HSStore", "HSEvents", "HSRestAPI", "HSNativeAPI", "HSPlayback", "HSForms",
+            ]
+        ),
         .target(name: "HSCarModel", dependencies: ["HSScreens"]),
-        .target(name: "HSAudioEngine", dependencies: ["HSPlayback"]),
-        .target(name: "HSSystem", dependencies: ["HSPlayback"]),
+        .target(name: "HSAudioEngine", dependencies: ["HSModel", "HSPlayback", "HSTransport"]),
+        .target(name: "HSSystem", dependencies: ["HSModel", "HSPlayback", "HSStore"]),
         .target(name: "HSDesign", resources: [.process("Resources")]),
-        .target(name: "HSUI", dependencies: ["HSScreens", "HSDesign"]),
+        .target(
+            name: "HSUI",
+            dependencies: ["HSModel", "HSPlayback", "HSScreens", "HSDesign"],
+            resources: [.process("Resources")]
+        ),
 
-        .testTarget(name: "HSNativeAPITests", dependencies: ["HSNativeAPI"]),
+        .target(
+            name: "HSTestSupport",
+            dependencies: ["HSModel", "HSPlayback", "HSTransport", "HSStore"],
+            path: "Tests/HSTestSupport"
+        ),
+        .testTarget(name: "HSModelTests", dependencies: ["HSModel"]),
+        .testTarget(name: "HSTransportTests", dependencies: ["HSTransport", "HSModel", "HSTestSupport"]),
+        .testTarget(
+            name: "HSNativeAPITests",
+            dependencies: ["HSModel", "HSNativeAPI", "HSTransport", "HSTestSupport"]
+        ),
+        .testTarget(
+            name: "HSRestAPITests",
+            dependencies: ["HSRestAPI", "HSTransport", "HSModel", "HSTestSupport"]
+        ),
+        .testTarget(
+            name: "HSEventsTests",
+            dependencies: ["HSEvents", "HSTransport", "HSModel", "HSTestSupport"]
+        ),
+        .testTarget(
+            name: "HSStoreTests",
+            dependencies: ["HSStore", "HSModel", "HSTransport", "HSTestSupport"]
+        ),
+        .testTarget(
+            name: "HSPlaybackTests",
+            dependencies: [
+                "HSPlayback", "HSModel", "HSRestAPI", "HSEvents", "HSTransport", "HSStore", "HSTestSupport",
+            ]
+        ),
+        .testTarget(
+            name: "HSScreensTests",
+            dependencies: [
+                "HSScreens", "HSPlayback", "HSModel", "HSNativeAPI", "HSRestAPI", "HSEvents", "HSTransport",
+                "HSStore", "HSTestSupport",
+            ]
+        ),
+        .testTarget(
+            name: "HSAudioEngineTests",
+            dependencies: ["HSAudioEngine", "HSPlayback", "HSModel", "HSTransport", "HSTestSupport"],
+            resources: [.copy("Fixtures")]
+        ),
+        .testTarget(
+            name: "HSContractTests",
+            dependencies: ["HSModel", "HSTransport", "HSNativeAPI", "HSRestAPI", "HSEvents", "HSPlayback"]
+        ),
     ]
 )

@@ -1,0 +1,430 @@
+// SPDX-License-Identifier: MPL-2.0
+// ByteSources: ranged, linear and local-file sources for the audio decoder.
+import Foundation
+import HSModel
+import HSRestAPI
+import HSTransport
+
+/// A source for a stored file, fetched in 1 MiB range requests into a local file.
+package final class RangedSource: ByteSource, @unchecked Sendable {
+    /// Random access over a known total length.
+    package let isRandomAccess = true
+
+    private static let chunkSize: Int64 = 1 << 20
+
+    private let http: HTTPClient
+    private let request: URLRequest
+    private let file: SparseFile
+    private let lock = NSLock()
+    private var fetchTask: Task<Void, Never>?
+    private var currentStream: HTTPStream?
+    private var jumpTarget: Int64?
+    private var closed = false
+    private var etag: String?
+    private var hasReceivedResponse = false
+
+    /// Creates a ranged source and starts its fetcher.
+    ///
+    /// - Parameters:
+    ///   - request: The stream request; range headers are added per request.
+    ///   - http: The HTTP client used to fetch ranges.
+    ///   - file: The local file holding the received ranges.
+    package init(request: URLRequest, http: HTTPClient, file: SparseFile) {
+        self.request = request
+        self.http = http
+        self.file = file
+        file.onDemand = { [weak self] offset in
+            self?.requestJump(to: offset)
+        }
+        fetchTask = Task { [weak self] in
+            await self?.run()
+        }
+    }
+
+    /// The number of received bytes.
+    package var receivedBytes: Int64 { file.receivedBytes }
+
+    /// Whether every byte of the file was received.
+    package var isComplete: Bool { file.isComplete }
+
+    /// Blocks until the total length is known and returns it.
+    package func length() throws -> Int64 {
+        try file.waitForLength()
+    }
+
+    /// Reads bytes at a song offset, waiting for the fetcher when needed.
+    package func read(at offset: Int64, into buffer: UnsafeMutableRawBufferPointer) throws -> Int {
+        try file.read(at: offset, into: buffer)
+    }
+
+    /// Wakes blocked readers with `HSError.cancelled` and removes the file.
+    package func close() {
+        lock.lock()
+        if closed {
+            lock.unlock()
+            file.close()
+            return
+        }
+        closed = true
+        let task = fetchTask
+        fetchTask = nil
+        let stream = currentStream
+        currentStream = nil
+        lock.unlock()
+        task?.cancel()
+        stream?.cancel()
+        file.close()
+    }
+
+    /// Whether the source was closed.
+    private var isClosed: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return closed
+    }
+
+    /// Records that a reader wants a different offset fetched next.
+    private func requestJump(to offset: Int64) {
+        lock.lock()
+        if !closed {
+            jumpTarget = offset
+        }
+        lock.unlock()
+    }
+
+    /// Takes the next requested jump, when one is pending.
+    private func takeJumpTarget() -> Int64? {
+        lock.lock()
+        defer { lock.unlock() }
+        let target = jumpTarget
+        jumpTarget = nil
+        return target
+    }
+
+    /// Runs the fetch loop until the file is complete, a failure is recorded,
+    /// or the source is closed.
+    private func run() async {
+        while !isClosed {
+            if let target = takeJumpTarget() {
+                if let total = file.knownTotal(), target >= total { continue }
+                if file.isCovered(offset: target) { continue }
+                if !(await fetch(startingAt: target)) { return }
+                continue
+            }
+            let total = file.knownTotal()
+            if let start = file.nextMissingOffset(limit: total) {
+                if !(await fetch(startingAt: start)) { return }
+            } else {
+                file.markCompleteIfCovered()
+                return
+            }
+        }
+    }
+
+    /// Fetches one range starting at an offset; returns false to stop the loop.
+    private func fetch(startingAt start: Int64) async -> Bool {
+        if isClosed { return false }
+        var request = self.request
+        request.setValue(
+            "bytes=\(start)-\(start + Self.chunkSize - 1)",
+            forHTTPHeaderField: "Range"
+        )
+        let state = requestState()
+        if !state.first, let currentETag = state.etag {
+            request.setValue(currentETag, forHTTPHeaderField: "If-Range")
+        }
+
+        do {
+            let stream = try await http.stream(for: request)
+            guard attachStream(stream) else {
+                stream.cancel()
+                return false
+            }
+            defer { clearCurrentStream(stream) }
+
+            let response = stream.response
+            switch response.statusCode {
+            case 206:
+                guard let range = Self.contentRange(from: response) else {
+                    stream.cancel()
+                    file.markFailure(.decoding)
+                    return false
+                }
+                noteResponse(etag: HTTPHeaderLookup.value("ETag", in: response))
+                guard file.setTotal(range.total) else {
+                    stream.cancel()
+                    file.markFailure(.sourceReplaced)
+                    return false
+                }
+                var offset = range.start
+                for try await chunk in stream.chunks {
+                    if chunk.isEmpty { continue }
+                    try file.write(chunk, at: offset)
+                    offset += Int64(chunk.count)
+                }
+                return true
+            case 200:
+                if !state.first {
+                    stream.cancel()
+                    file.markFailure(.sourceReplaced)
+                    return false
+                }
+                guard let lengthText = HTTPHeaderLookup.value("Content-Length", in: response),
+                      let total = Int64(lengthText.trimmingCharacters(in: .whitespaces)),
+                      total >= 0
+                else {
+                    stream.cancel()
+                    file.markFailure(.decoding)
+                    return false
+                }
+                noteResponse(etag: nil)
+                guard file.setTotal(total) else {
+                    stream.cancel()
+                    file.markFailure(.sourceReplaced)
+                    return false
+                }
+                var offset: Int64 = 0
+                for try await chunk in stream.chunks {
+                    if chunk.isEmpty { continue }
+                    try file.write(chunk, at: offset)
+                    offset += Int64(chunk.count)
+                }
+                return true
+            default:
+                stream.cancel()
+                file.markFailure(RestClient.failure(for: response))
+                return false
+            }
+        } catch let error as HSError {
+            if error == .cancelled && isClosed { return false }
+            file.markFailure(error)
+            return false
+        } catch {
+            if isClosed { return false }
+            file.markFailure(.unreachable)
+            return false
+        }
+    }
+
+    /// Returns whether this is the first response and the stored ETag.
+    private func requestState() -> (first: Bool, etag: String?) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (!hasReceivedResponse, etag)
+    }
+
+    /// Records that a response arrived and keeps the first ETag.
+    private func noteResponse(etag newETag: String?) {
+        lock.lock()
+        if etag == nil, let newETag {
+            etag = newETag
+        }
+        hasReceivedResponse = true
+        lock.unlock()
+    }
+
+    /// Attaches the active stream unless the source closed meanwhile.
+    private func attachStream(_ stream: HTTPStream) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if closed { return false }
+        currentStream = stream
+        return true
+    }
+
+    /// Clears the tracked stream once a fetch finishes.
+    private func clearCurrentStream(_ stream: HTTPStream) {
+        lock.lock()
+        if currentStream === stream {
+            currentStream = nil
+        }
+        lock.unlock()
+    }
+
+    /// One parsed `Content-Range` header.
+    private struct ContentRange {
+        let start: Int64
+        let end: Int64
+        let total: Int64
+    }
+
+    /// Parses `Content-Range: bytes start-end/total`.
+    private static func contentRange(from response: HTTPURLResponse) -> ContentRange? {
+        guard let header = HTTPHeaderLookup.value("Content-Range", in: response) else {
+            return nil
+        }
+        let parts = header.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
+        guard parts.count == 2, parts[0].lowercased() == "bytes" else { return nil }
+        let rangeAndTotal = parts[1].split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
+        guard rangeAndTotal.count == 2, let total = Int64(rangeAndTotal[1]) else { return nil }
+        let bounds = rangeAndTotal[0].split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
+        guard bounds.count == 2, let start = Int64(bounds[0]), let end = Int64(bounds[1]) else {
+            return nil
+        }
+        return ContentRange(start: start, end: end, total: total)
+    }
+}
+
+/// A linear source for a transcode or a growing stream, appended to a local file.
+package final class LinearSource: ByteSource, @unchecked Sendable {
+    /// Linear sources do not support random access.
+    package let isRandomAccess = false
+
+    private let http: HTTPClient
+    private let request: URLRequest
+    private let file: SparseFile
+    private let lock = NSLock()
+    private var fetchTask: Task<Void, Never>?
+    private var currentStream: HTTPStream?
+    private var closed = false
+
+    /// Creates a linear source and starts its fetcher.
+    ///
+    /// The request timeout is raised to 200 seconds, longer than the server
+    /// holds a pending stream.
+    ///
+    /// - Parameters:
+    ///   - request: The stream request.
+    ///   - http: The HTTP client used to fetch the stream.
+    ///   - file: The local file holding the appended bytes.
+    package init(request: URLRequest, http: HTTPClient, file: SparseFile) {
+        var request = request
+        request.timeoutInterval = 200
+        self.request = request
+        self.http = http
+        self.file = file
+        fetchTask = Task { [weak self] in
+            await self?.run()
+        }
+    }
+
+    /// The number of appended bytes.
+    package var receivedBytes: Int64 { file.receivedBytes }
+
+    /// Whether the stream ended cleanly.
+    package var isComplete: Bool { file.isComplete }
+
+    /// Linear sources have no known length.
+    package func length() throws -> Int64 {
+        throw HSError.invalid(detail: "The source has no known length.")
+    }
+
+    /// Reads bytes up to the received end, waiting for more.
+    package func read(at offset: Int64, into buffer: UnsafeMutableRawBufferPointer) throws -> Int {
+        try file.read(at: offset, into: buffer)
+    }
+
+    /// Wakes blocked readers with `HSError.cancelled` and removes the file.
+    package func close() {
+        lock.lock()
+        if closed {
+            lock.unlock()
+            file.close()
+            return
+        }
+        closed = true
+        let task = fetchTask
+        fetchTask = nil
+        let stream = currentStream
+        currentStream = nil
+        lock.unlock()
+        task?.cancel()
+        stream?.cancel()
+        file.close()
+    }
+
+    /// Whether the source was closed.
+    private var isClosed: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return closed
+    }
+
+    /// Fetches the stream once and appends its chunks until it ends or fails.
+    private func run() async {
+        do {
+            let stream = try await http.stream(for: request)
+            guard attachStream(stream) else {
+                stream.cancel()
+                return
+            }
+            defer { clearCurrentStream(stream) }
+
+            guard (200..<300).contains(stream.response.statusCode) else {
+                stream.cancel()
+                file.markFailure(RestClient.failure(for: stream.response))
+                return
+            }
+            var offset: Int64 = 0
+            for try await chunk in stream.chunks {
+                if chunk.isEmpty { continue }
+                try file.write(chunk, at: offset)
+                offset += Int64(chunk.count)
+            }
+            file.markComplete(total: offset)
+        } catch let error as HSError {
+            if error == .cancelled && isClosed { return }
+            file.markFailure(error)
+        } catch {
+            if isClosed { return }
+            file.markFailure(.unreachable)
+        }
+    }
+
+    /// Attaches the active stream unless the source closed meanwhile.
+    private func attachStream(_ stream: HTTPStream) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if closed { return false }
+        currentStream = stream
+        return true
+    }
+
+    /// Clears the tracked stream once the fetch finishes.
+    private func clearCurrentStream(_ stream: HTTPStream) {
+        lock.lock()
+        if currentStream === stream {
+            currentStream = nil
+        }
+        lock.unlock()
+    }
+}
+
+/// A source backed by a complete local audio file.
+package final class FileSource: ByteSource, @unchecked Sendable {
+    /// Random access over a known length.
+    package let isRandomAccess = true
+
+    private let file: SparseFile
+
+    /// Opens an existing file as a complete source.
+    ///
+    /// - Parameter url: The local audio file.
+    /// - Throws: `HSError.invalid` when the file cannot be opened or sized.
+    package init(url: URL) throws {
+        let file = try SparseFile(url: url, readOnly: true)
+        try file.initializeCompleteFile()
+        self.file = file
+    }
+
+    /// The number of bytes in the file.
+    package var receivedBytes: Int64 { file.receivedBytes }
+
+    /// A local file is always complete.
+    package var isComplete: Bool { true }
+
+    /// The file's length in bytes.
+    package func length() throws -> Int64 {
+        try file.waitForLength()
+    }
+
+    /// Reads bytes at an offset.
+    package func read(at offset: Int64, into buffer: UnsafeMutableRawBufferPointer) throws -> Int {
+        try file.read(at: offset, into: buffer)
+    }
+
+    /// Wakes blocked readers with `HSError.cancelled` and removes the file.
+    package func close() {
+        file.close()
+    }
+}

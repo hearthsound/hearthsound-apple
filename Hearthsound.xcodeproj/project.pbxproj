@@ -12,17 +12,46 @@
 		E582FBB4531EF5B78DEAE228 /* Colors.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = C4B81ED2925B1D1336968B01 /* Colors.xcassets */; };
 /* End PBXBuildFile section */
 
+/* Begin PBXContainerItemProxy section */
+		3907AEF37021436B6669FACF /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 9C5D5220D41D016E3C066A7A /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 066C34454C0238FC290C3083;
+			remoteInfo = Hearthsound;
+		};
+/* End PBXContainerItemProxy section */
+
 /* Begin PBXFileReference section */
 		00EA73862FBC092DD7F8E43B /* Hearthsound.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Hearthsound.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		6D4C42B10D20241DB5C04CDB /* HearthsoundUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = HearthsoundUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		AD367C310E6799625568683D /* Base.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Base.xcconfig; sourceTree = "<group>"; };
 		C4B81ED2925B1D1336968B01 /* Colors.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; name = Colors.xcassets; path = Packages/HearthsoundKit/Sources/HSDesign/Resources/Colors.xcassets; sourceTree = SOURCE_ROOT; };
 		CFAEFB10DA7ACA196539FCC7 /* AppIcon.icon */ = {isa = PBXFileReference; lastKnownFileType = folder.iconcomposer.icon; path = AppIcon.icon; sourceTree = "<group>"; };
 		E0B9C457F6154DC464D33E7D /* HearthsoundKit */ = {isa = PBXFileReference; lastKnownFileType = wrapper; name = HearthsoundKit; path = Packages/HearthsoundKit; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		5032E7801F45D329200A4C5B /* Exceptions for "iOS" folder in "Hearthsound" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = 066C34454C0238FC290C3083 /* Hearthsound */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
+
 /* Begin PBXFileSystemSynchronizedRootGroup section */
+		4F1AF36B33E5837D5C3D0C1D /* iOSUITests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = iOSUITests;
+			sourceTree = "<group>";
+		};
 		F306E221A7CFA28004677482 /* iOS */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				5032E7801F45D329200A4C5B /* Exceptions for "iOS" folder in "Hearthsound" target */,
+			);
 			path = iOS;
 			sourceTree = "<group>";
 		};
@@ -54,6 +83,7 @@
 			isa = PBXGroup;
 			children = (
 				00EA73862FBC092DD7F8E43B /* Hearthsound.app */,
+				6D4C42B10D20241DB5C04CDB /* HearthsoundUITests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -70,6 +100,7 @@
 			isa = PBXGroup;
 			children = (
 				F306E221A7CFA28004677482 /* iOS */,
+				4F1AF36B33E5837D5C3D0C1D /* iOSUITests */,
 				A6F31A245B5202B27F4B9A3D /* Shared */,
 			);
 			path = Apps;
@@ -111,6 +142,27 @@
 			productReference = 00EA73862FBC092DD7F8E43B /* Hearthsound.app */;
 			productType = "com.apple.product-type.application";
 		};
+		298ABF15A36DFE988611E66D /* HearthsoundUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 4347BD2A7556243A376CC063 /* Build configuration list for PBXNativeTarget "HearthsoundUITests" */;
+			buildPhases = (
+				745CE466236C74A0C50F7FFF /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				682AF7B5E607A410C02A37E6 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				4F1AF36B33E5837D5C3D0C1D /* iOSUITests */,
+			);
+			name = HearthsoundUITests;
+			packageProductDependencies = (
+			);
+			productName = HearthsoundUITests;
+			productReference = 6D4C42B10D20241DB5C04CDB /* HearthsoundUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -123,6 +175,10 @@
 				TargetAttributes = {
 					066C34454C0238FC290C3083 = {
 						CreatedOnToolsVersion = 27.3;
+					};
+					298ABF15A36DFE988611E66D = {
+						CreatedOnToolsVersion = 27.3;
+						TestTargetID = 066C34454C0238FC290C3083;
 					};
 				};
 			};
@@ -144,6 +200,7 @@
 			projectRoot = "";
 			targets = (
 				066C34454C0238FC290C3083 /* Hearthsound */,
+				298ABF15A36DFE988611E66D /* HearthsoundUITests */,
 			);
 		};
 /* End PBXProject section */
@@ -179,6 +236,13 @@
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
+		745CE466236C74A0C50F7FFF /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		916F7526844E68E58F1FA166 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -187,6 +251,14 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		682AF7B5E607A410C02A37E6 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 066C34454C0238FC290C3083 /* Hearthsound */;
+			targetProxy = 3907AEF37021436B6669FACF /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		2700B4B63D93F752C60F3D86 /* Release */ = {
@@ -213,7 +285,9 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Apps/iOS/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Hearthsound;
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Hearthsound connects to your music server on your local network.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -235,7 +309,9 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Apps/iOS/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Hearthsound;
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Hearthsound connects to your music server on your local network.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -246,6 +322,17 @@
 				PRODUCT_BUNDLE_IDENTIFIER = app.hearthsound.Hearthsound;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		6D9E8EAD00A8C6F821E3AE5A /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = app.hearthsound.HearthsoundUITests;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = Hearthsound;
 			};
 			name = Debug;
 		};
@@ -267,6 +354,17 @@
 			};
 			name = Debug;
 		};
+		D22804B1FE6B473141F09DE7 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = app.hearthsound.HearthsoundUITests;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = Hearthsound;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -275,6 +373,15 @@
 			buildConfigurations = (
 				74384CEF369343EB0BDD0FAC /* Debug */,
 				2700B4B63D93F752C60F3D86 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		4347BD2A7556243A376CC063 /* Build configuration list for PBXNativeTarget "HearthsoundUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				6D9E8EAD00A8C6F821E3AE5A /* Debug */,
+				D22804B1FE6B473141F09DE7 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

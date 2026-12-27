@@ -1,0 +1,226 @@
+// SPDX-License-Identifier: MPL-2.0
+// ContractTests: integration checks against a running Hearthsound test server.
+import Foundation
+import HSEvents
+import HSModel
+import HSNativeAPI
+import HSPlayback
+import HSRestAPI
+import HSTransport
+import Testing
+
+/// The contract test environment, read once from the process environment.
+private enum ContractEnvironment {
+    /// The server URL, present only when contract tests are enabled.
+    static let urlString = ProcessInfo.processInfo.environment["HS_URL"]
+    /// The sign-in username.
+    static let user = ProcessInfo.processInfo.environment["HS_USER"] ?? ""
+    /// The sign-in password.
+    static let password = ProcessInfo.processInfo.environment["HS_PASSWORD"] ?? ""
+}
+
+/// A quiet log for contract runs.
+private func contractLog() -> HSLog {
+    HSLog { _, _ in }
+}
+
+@Suite("HSContract", .enabled(if: ContractEnvironment.urlString != nil))
+struct ContractTests {
+    /// Runs the full contract against the configured server.
+    @Test func fullContract() async throws {
+        guard let urlString = ContractEnvironment.urlString,
+              let address = URL(string: urlString)
+        else {
+            Issue.record("HS_URL is not a valid URL")
+            return
+        }
+        let http = HTTPClient(log: contractLog())
+        defer { http.invalidate() }
+        let user = ContractEnvironment.user
+        let password = ContractEnvironment.password
+
+        // Wrong password maps to unauthorized.
+        do {
+            _ = try await SignInService(http: http).signIn(
+                address: address,
+                username: user,
+                password: password + "-wrong",
+                keyName: "contract-wrong"
+            )
+            Issue.record("wrong password was accepted")
+        } catch let error as HSError {
+            #expect(error == .unauthorized)
+        }
+
+        // Sign in and call every API surface.
+        let keyName = "contract-\(UUID().uuidString.prefix(8))"
+        let signedIn: SignedInUser
+        let key: String
+        let keyID: String
+        do {
+            let result = try await SignInService(http: http).signIn(
+                address: address,
+                username: user,
+                password: password,
+                keyName: keyName
+            )
+            signedIn = result.0
+            key = result.1
+            keyID = result.2
+        } catch {
+            Issue.record("sign-in failed: \(error)")
+            return
+        }
+        #expect(signedIn.username == user)
+        #expect(!key.isEmpty)
+        #expect(!keyID.isEmpty)
+
+        let connection = ServerConnection(address: address, apiKey: key, clientName: "hearthsound-contract")
+        let native = NativeAPI(connection: connection, http: http)
+        let rest = RestClient(connection: connection, http: http)
+        #expect(try await native.setupRequired() == false)
+        let sessionUser = try await native.session()
+        #expect(sessionUser.id == signedIn.id)
+        #expect(sessionUser.canAcquire)
+        let info = try await native.systemInfo()
+        #expect(info.apiVersion == 1)
+        #expect(info.hasAcquisitionSource)
+        let capabilities = try await rest.serverInfo()
+        #expect(capabilities.acquisitionEnabled)
+        try await rest.ping()
+
+        // Search stored tones and catalog fixtures.
+        let toneResults = try await native.searchSongs("Tone")
+        let flacSong = try #require(toneResults.songs.first { $0.title == "Tone flac" })
+        #expect(flacSong.availability.isStored)
+        let wavpackSong = try #require(toneResults.songs.first { $0.title == "Tone wavpack" })
+        #expect(wavpackSong.availability.isStored)
+
+        let catalogResults = try await native.searchSongs("Fixture Song 1")
+        let fixtureOne = try #require(catalogResults.songs.first { $0.title == "Fixture Song 1" })
+        let secondResults = try await native.searchSongs("Fixture Song 2")
+        let fixtureTwo = try #require(secondResults.songs.first { $0.title == "Fixture Song 2" })
+
+        // Stored file lookup.
+        let stored = try #require(try await rest.song(id: flacSong.id))
+        #expect(stored.contentType.contains("flac"))
+        #expect(stored.duration > 1)
+
+        // A ranged read of the stored FLAC equals one whole GET.
+        let rawRequest = rest.streamRequest(id: flacSong.id, delivery: .raw)
+        let (wholeData, wholeResponse) = try await http.data(for: rawRequest)
+        #expect(wholeResponse.statusCode == 200)
+        #expect(wholeData.starts(with: Data("fLaC".utf8)))
+
+        let temporaryDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hs-contract-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: temporaryDirectory, withIntermediateDirectories: true)
+        let file = try SparseFile(url: temporaryDirectory.appendingPathComponent("tone.flac"))
+        let source = RangedSource(request: rawRequest, http: http, file: file)
+        defer { source.close() }
+        #expect(try source.length() == Int64(wholeData.count))
+        var rangedData = Data()
+        let buffer = UnsafeMutableRawBufferPointer.allocate(byteCount: 64 * 1024, alignment: 1)
+        defer { buffer.deallocate() }
+        while true {
+            let count = try source.read(at: Int64(rangedData.count), into: buffer)
+            if count <= 0 {
+                break
+            }
+            rangedData.append(buffer.baseAddress!.assumingMemoryBound(to: UInt8.self), count: count)
+        }
+        #expect(rangedData == wholeData)
+
+        // A wavpack tone plays through the transcoder as Ogg Opus.
+        let transcodeRequest = rest.streamRequest(id: wavpackSong.id, delivery: .transcode)
+        let (transcoded, transcodeResponse) = try await http.data(for: transcodeRequest)
+        #expect(transcodeResponse.statusCode == 200)
+        #expect(transcoded.starts(with: Data("OggS".utf8)))
+        #expect(transcoded.count > 1000)
+
+        // Acquire Fixture Song 1 while following events, then read its stored FLAC.
+        let eventStream = EventStream(connection: connection, http: http, clock: SystemTiming(), log: contractLog())
+        let signals = await eventStream.signals()
+        await eventStream.start()
+        let acquisition = await MainActor.run {
+            AcquisitionService(rest: rest, clock: SystemTiming(), log: contractLog())
+        }
+        let consumer = Task { @MainActor in
+            for await signal in signals {
+                switch signal {
+                case .event(let event):
+                    acquisition.apply(event)
+                case .resync:
+                    acquisition.resync()
+                default:
+                    break
+                }
+            }
+        }
+
+        if !fixtureOne.availability.isStored {
+            await MainActor.run {
+                acquisition.request(id: fixtureOne.id)
+            }
+            let ready = try await waitForAcquisition(songID: fixtureOne.id, on: acquisition) { status in
+                if case .ready(let songID, let mode) = status, songID == fixtureOne.id {
+                    return mode == .stored
+                }
+                return false
+            }
+            #expect(ready, "Fixture Song 1 did not become stored")
+        }
+        let fixtureStored = try await rest.song(id: fixtureOne.id)
+        #expect(fixtureStored != nil)
+        let (fixtureData, fixtureResponse) = try await http.data(
+            for: rest.streamRequest(id: fixtureOne.id, delivery: .raw)
+        )
+        #expect(fixtureResponse.statusCode == 200)
+        #expect(fixtureData.starts(with: Data("fLaC".utf8)))
+
+        // Fixture Song 2 fails to acquire.
+        if !fixtureTwo.availability.isStored {
+            await MainActor.run {
+                acquisition.request(id: fixtureTwo.id)
+            }
+            let failed = try await waitForAcquisition(songID: fixtureTwo.id, on: acquisition) { status in
+                if case .failed(let songID, _, _) = status, songID == fixtureTwo.id {
+                    return true
+                }
+                return false
+            }
+            #expect(failed, "Fixture Song 2 did not fail")
+        }
+        consumer.cancel()
+        await eventStream.finishSignals()
+        await eventStream.stop()
+
+        // Revoking the key invalidates it.
+        try await native.revokeKey(id: keyID)
+        do {
+            _ = try await native.session()
+            Issue.record("revoked key was still accepted")
+        } catch let error as HSError {
+            #expect(error == .unauthorized)
+        }
+    }
+
+    /// Polls an acquisition until the predicate matches or the timeout passes.
+    @MainActor
+    private func waitForAcquisition(
+        songID: String,
+        on service: AcquisitionService,
+        timeout: TimeInterval = 30,
+        predicate: (AcquisitionService.Status) -> Bool
+    ) async throws -> Bool {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(timeout))
+        while clock.now < deadline {
+            if predicate(service.status) {
+                return true
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        return predicate(service.status)
+    }
+}

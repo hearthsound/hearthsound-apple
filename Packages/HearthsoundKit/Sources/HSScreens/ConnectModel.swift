@@ -1,0 +1,233 @@
+// SPDX-License-Identifier: MPL-2.0
+// ConnectModel: probes a typed address and drives attest, setup, sign-in and certificates.
+import Foundation
+import HSModel
+import HSNativeAPI
+import HSStore
+import HSTransport
+import Observation
+
+/// The onboarding flow from a typed address to a signed-in account.
+@MainActor
+@Observable
+package final class ConnectModel {
+    /// What the connect screen is doing.
+    package enum Phase: Sendable, Equatable {
+        /// Waiting for input.
+        case idle
+        /// Probing the candidate addresses.
+        case probing
+        /// Showing the certificate of a server that is not trusted yet.
+        case certificate
+        /// Asking to confirm plain HTTP to a public address.
+        case plainHTTPWarning
+        /// The server needs its first administrator.
+        case needsSetup
+        /// Showing the sign-in form.
+        case signingIn
+        /// The connect attempt failed with a message.
+        case failed(StatusMessage)
+    }
+
+    /// The address text the user typed.
+    package var address: String
+    /// The current phase.
+    package private(set) var phase: Phase = .idle
+    /// The certificate of the server waiting for trust.
+    package private(set) var certificate: CertificateDetails?
+    /// The server address shown by the needs-setup state.
+    package private(set) var needsSetupAddress: URL?
+    /// The sign-in form, when the phase is `signingIn`.
+    package private(set) var signIn: SignInModel?
+    /// A notice shown above the address field, such as a key that still needs removal.
+    package var notice: StatusMessage?
+    /// Called when an account is signed in and stored, with its key.
+    package var onSignedIn: ((Account, String) -> Void)?
+
+    private let dependencies: AppDependencies
+    private let http: HTTPClient
+    private let trustPolicy: TrustPolicy
+    private let accountStore: AccountStore
+    private let clientName: String
+    private var pendingTrustAddress: URL?
+    private var pendingPlainResult: ProbeResult?
+    private var lastProbeText = ""
+    private var probeTask: Task<Void, Never>?
+
+    /// Creates a connect model.
+    ///
+    /// - Parameters:
+    ///   - dependencies: The app's dependencies.
+    ///   - http: The HTTP client, sharing the trust policy.
+    ///   - trustPolicy: The certificate pin and trust result policy.
+    ///   - accountStore: The account store receiving the new account.
+    ///   - clientName: The Subsonic client name for this install.
+    ///   - initialAddress: An address to prefill.
+    ///   - notice: A notice shown above the address field.
+    package init(
+        dependencies: AppDependencies,
+        http: HTTPClient,
+        trustPolicy: TrustPolicy,
+        accountStore: AccountStore,
+        clientName: String,
+        initialAddress: String? = nil,
+        notice: StatusMessage? = nil
+    ) {
+        self.dependencies = dependencies
+        self.http = http
+        self.trustPolicy = trustPolicy
+        self.accountStore = accountStore
+        self.clientName = clientName
+        self.address = initialAddress ?? ""
+        self.notice = notice
+    }
+
+    /// Probes the typed address.
+    package func connect() {
+        let text = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        notice = nil
+        lastProbeText = text
+        certificate = nil
+        pendingTrustAddress = nil
+        pendingPlainResult = nil
+        needsSetupAddress = nil
+        startProbe(text: text)
+    }
+
+    /// Trusts the shown certificate's public key and probes again.
+    package func trustCertificate() {
+        guard let address = pendingTrustAddress, let details = certificate else { return }
+        trustPolicy.setPin(details.publicKeySHA256, for: address)
+        certificate = nil
+        pendingTrustAddress = nil
+        startProbe(text: lastProbeText)
+    }
+
+    /// Dismisses the certificate without trusting it.
+    package func cancelCertificate() {
+        certificate = nil
+        pendingTrustAddress = nil
+        phase = .idle
+    }
+
+    /// Continues past the plain HTTP warning.
+    package func confirmPlainHTTP() {
+        guard let result = pendingPlainResult else { return }
+        finishProbe(result)
+    }
+
+    /// Cancels the plain HTTP warning.
+    package func cancelPlainHTTP() {
+        pendingPlainResult = nil
+        phase = .idle
+    }
+
+    /// Starts a probe task for an address text.
+    private func startProbe(text: String) {
+        probeTask?.cancel()
+        phase = .probing
+        let http = self.http
+        let isDenied = dependencies.isLocalNetworkDenied
+        probeTask = Task { [weak self] in
+            do {
+                let result = try await ServerProbe.probe(
+                    input: text,
+                    http: http,
+                    isLocalNetworkDenied: isDenied
+                )
+                guard !Task.isCancelled, let self else { return }
+                self.handleProbe(result)
+            } catch let failure as ServerProbeFailure {
+                guard !Task.isCancelled, let self else { return }
+                self.handleProbeFailure(failure)
+            } catch {
+                guard !Task.isCancelled, let self else { return }
+                self.phase = .failed(.server)
+            }
+        }
+    }
+
+    /// Handles a successful probe, warning first about plain HTTP to a public host.
+    private func handleProbe(_ result: ProbeResult) {
+        if result.isInsecurePublic {
+            pendingPlainResult = result
+            phase = .plainHTTPWarning
+        } else {
+            finishProbe(result)
+        }
+    }
+
+    /// Handles a failed probe.
+    private func handleProbeFailure(_ failure: ServerProbeFailure) {
+        switch failure {
+        case .untrustedCertificate(let address, let details, let changed):
+            if changed {
+                phase = .failed(.certificateChanged)
+            } else {
+                certificate = details
+                pendingTrustAddress = address
+                phase = .certificate
+            }
+        case .error(let error):
+            phase = .failed(StatusMessage(error: error))
+        }
+    }
+
+    /// Moves to setup or sign-in after a probe.
+    private func finishProbe(_ result: ProbeResult) {
+        pendingPlainResult = nil
+        if result.needsSetup {
+            needsSetupAddress = result.address
+            phase = .needsSetup
+            return
+        }
+        let model = SignInModel(
+            address: result.address,
+            serverVersion: result.version,
+            clientName: clientName,
+            http: http,
+            keyName: dependencies.keyName
+        )
+        model.onSuccess = { [weak self] user, key, keyID in
+            self?.completeSignIn(result: result, user: user, key: key, keyID: keyID)
+        }
+        signIn = model
+        phase = .signingIn
+    }
+
+    /// Stores the new account and key and reports the sign-in.
+    private func completeSignIn(
+        result: ProbeResult,
+        user: SignedInUser,
+        key: String,
+        keyID: String?
+    ) {
+        let host = result.address.host ?? ""
+        let pin = trustPolicy.pin(host: host, port: TrustPolicy.port(of: result.address))
+        let account = Account(
+            id: UUID().uuidString.lowercased(),
+            address: result.address,
+            userID: user.id,
+            username: user.username,
+            displayName: user.displayName,
+            keyID: keyID,
+            isAdmin: user.isAdmin,
+            canAcquire: user.canAcquire,
+            canDownload: user.canDownload,
+            canUpload: user.canUpload,
+            pinnedKeySHA256: pin,
+            serverVersion: result.version
+        )
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let saved = try await self.accountStore.save(account)
+                try self.dependencies.secrets.setSecret(key, for: saved.id)
+                self.onSignedIn?(saved, key)
+            } catch {
+                self.phase = .failed(.server)
+            }
+        }
+    }
+}

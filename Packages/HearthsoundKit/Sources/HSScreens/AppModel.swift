@@ -1,0 +1,172 @@
+// SPDX-License-Identifier: MPL-2.0
+// AppModel: the app's top state, owning the stored accounts and the active session.
+import Foundation
+import HSModel
+import HSStore
+import HSTransport
+import Observation
+
+/// The app's top-level state.
+///
+/// It loads the stored account and key, seeds certificate pins, and switches
+/// between onboarding, a signed-in session and the unreadable-account state.
+@MainActor
+@Observable
+public final class AppModel {
+    /// The top-level screen state.
+    package enum State {
+        /// Loading the stored account.
+        case launching
+        /// Signed out: connecting and signing in.
+        case signedOut(ConnectModel)
+        /// Signed in to a server.
+        case signedIn(SessionModel)
+        /// The stored key could not be read.
+        case failed
+    }
+
+    /// The current state.
+    package private(set) var state: State = .launching
+
+    private let dependencies: AppDependencies
+    private let accountStore: AccountStore
+    private let trustPolicy: TrustPolicy
+    private let http: HTTPClient
+    private var clientName = "hearthsound-ios-00000000"
+    private var started = false
+    private var networkTask: Task<Void, Never>?
+    private var loadTask: Task<Void, Never>?
+    private var lastAddress: String?
+
+    /// Creates the app model.
+    ///
+    /// - Parameter dependencies: The runtime services injected by the app.
+    public init(dependencies: AppDependencies) {
+        self.dependencies = dependencies
+        let trustPolicy = TrustPolicy()
+        self.trustPolicy = trustPolicy
+        self.http = HTTPClient(trustPolicy: trustPolicy, log: .live)
+        self.accountStore = AccountStore(directory: dependencies.supportDirectory, log: .live)
+    }
+
+    /// Starts loading the stored account and monitors the network path.
+    public func start() {
+        guard !started else { return }
+        started = true
+        startNetworkMonitor()
+        loadTask?.cancel()
+        loadTask = Task { [weak self] in
+            await self?.load()
+        }
+    }
+
+    /// Retries loading the stored account after the failed state.
+    package func retry() {
+        state = .launching
+        loadTask?.cancel()
+        loadTask = Task { [weak self] in
+            await self?.load()
+        }
+    }
+
+    /// The scene became active.
+    public func sceneBecameActive() {
+        if case .signedIn(let session) = state {
+            session.sceneBecameActive()
+        }
+    }
+
+    /// The scene entered the background.
+    public func sceneEnteredBackground() {
+        if case .signedIn(let session) = state {
+            session.sceneEnteredBackground()
+        }
+    }
+
+    /// Loads the stored accounts, the active key and the session.
+    private func load() async {
+        let accounts = await accountStore.load()
+        clientName = await accountStore.clientName
+        for account in accounts {
+            if let pin = account.pinnedKeySHA256 {
+                trustPolicy.setPin(pin, for: account.address)
+            }
+        }
+        guard let active = await accountStore.active else {
+            state = .signedOut(makeConnectModel(initialAddress: nil, notice: nil))
+            return
+        }
+        let key: String?
+        do {
+            key = try dependencies.secrets.secret(for: active.id)
+        } catch {
+            state = .failed
+            return
+        }
+        guard let key else {
+            state = .signedOut(
+                makeConnectModel(initialAddress: active.address.absoluteString, notice: nil)
+            )
+            return
+        }
+        let session = makeSession(account: active, key: key)
+        lastAddress = active.address.absoluteString
+        state = .signedIn(session)
+        session.start()
+    }
+
+    /// Builds a signed-in session and wires its sign-out transition.
+    private func makeSession(account: Account, key: String) -> SessionModel {
+        let session = SessionModel(
+            account: account,
+            key: key,
+            clientName: clientName,
+            dependencies: dependencies,
+            http: http,
+            trustPolicy: trustPolicy,
+            accountStore: accountStore
+        )
+        session.onSignedOut = { [weak self] notice in
+            guard let self else { return }
+            let address = self.lastAddress
+            self.lastAddress = nil
+            self.state = .signedOut(self.makeConnectModel(initialAddress: address, notice: notice))
+        }
+        return session
+    }
+
+    /// Builds the signed-out onboarding model and wires its sign-in transition.
+    private func makeConnectModel(initialAddress: String?, notice: StatusMessage?) -> ConnectModel {
+        let model = ConnectModel(
+            dependencies: dependencies,
+            http: http,
+            trustPolicy: trustPolicy,
+            accountStore: accountStore,
+            clientName: clientName,
+            initialAddress: initialAddress,
+            notice: notice
+        )
+        model.onSignedIn = { [weak self] account, key in
+            guard let self else { return }
+            let session = self.makeSession(account: account, key: key)
+            self.lastAddress = account.address.absoluteString
+            self.state = .signedIn(session)
+            session.start()
+        }
+        return model
+    }
+
+    /// Watches the injected network change stream and forwards changes to the session.
+    private func startNetworkMonitor() {
+        networkTask?.cancel()
+        let changes = dependencies.networkChanges
+        networkTask = Task { [weak self] in
+            for await _ in changes {
+                guard let self else { return }
+                if case .signedIn(let session) = self.state {
+                    session.networkChanged()
+                }
+            }
+        }
+    }
+}
