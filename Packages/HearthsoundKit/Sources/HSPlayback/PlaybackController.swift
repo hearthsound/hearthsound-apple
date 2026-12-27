@@ -111,6 +111,7 @@ public final class PlaybackController: MediaCommandHandling {
     private var token = 0
     private var currentSong: Song?
     private var currentDelivery: Delivery?
+    private var limitsToStereo = false
     private var currentContentType: String?
     private var currentAcquisitionRetry = false
     private var origin: Origin = .picked
@@ -402,6 +403,7 @@ public final class PlaybackController: MediaCommandHandling {
     private func loadStored(file: StoredFile, token expected: Int, at start: TimeInterval) async {
         guard isCurrent(expected), let song = currentSong else { return }
         quality = file.quality
+        limitsToStereo = FormatPolicy.limitsToStereo(channels: file.channels)
         let delivery = FormatPolicy.delivery(contentType: file.contentType, suffix: file.suffix)
         do {
             if delivery == .raw {
@@ -416,6 +418,7 @@ public final class PlaybackController: MediaCommandHandling {
                     delivery: .raw
                 )
             } else {
+                let start = transcodeStart(start)
                 let source = try makeLinearSource(songID: song.id, delivery: .transcode, offset: start)
                 guard isCurrent(expected) else { source.close(); return }
                 await loadEngine(
@@ -469,6 +472,11 @@ public final class PlaybackController: MediaCommandHandling {
         return source
     }
 
+    /// The position a transcode can start at: stereo-limited ones start on whole seconds.
+    private func transcodeStart(_ position: TimeInterval) -> TimeInterval {
+        limitsToStereo ? position.rounded(.down) : position
+    }
+
     /// Builds a linear source for a transcode or growing stream.
     private func makeLinearSource(
         songID: String,
@@ -477,7 +485,12 @@ public final class PlaybackController: MediaCommandHandling {
     ) throws -> LinearSource {
         let fileURL = try mediaDirectory.createFile()
         let sparse = try SparseFile(url: fileURL)
-        let request = rest.streamRequest(id: songID, delivery: delivery, offset: offset)
+        let request = rest.streamRequest(
+            id: songID,
+            delivery: delivery,
+            offset: offset,
+            limitsToStereo: limitsToStereo
+        )
         let source = LinearSource(request: request, http: http, file: sparse)
         sourceRevision = connectionRevision
         return source
@@ -728,6 +741,7 @@ public final class PlaybackController: MediaCommandHandling {
     /// Reloads the song as a transcode starting at a position.
     private func reloadAsTranscode(at target: TimeInterval, token expected: Int) async {
         guard isCurrent(expected), let song = currentSong else { return }
+        let target = transcodeStart(target)
         do {
             let source = try makeLinearSource(songID: song.id, delivery: .transcode, offset: target)
             guard isCurrent(expected) else { source.close(); return }

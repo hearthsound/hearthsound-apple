@@ -186,7 +186,8 @@ package struct RestClient: Sendable {
             suffix: song.suffix ?? "",
             size: song.size ?? 0,
             duration: TimeInterval(song.duration ?? 0),
-            quality: quality
+            quality: quality,
+            channels: song.channelCount
         )
     }
 
@@ -270,18 +271,31 @@ package struct RestClient: Sendable {
         )
     }
 
-    /// Builds a GET request for the stream endpoint in the requested delivery.
+    /// Builds a GET request for a media stream in the requested delivery.
+    ///
+    /// The `stream` endpoint keeps the file's channels. A transcode limited to
+    /// stereo uses `getTranscodeStream`, which accepts whole seconds only.
     ///
     /// - Parameters:
     ///   - id: The track's client id.
     ///   - delivery: The requested form of the stream.
     ///   - offset: The start offset in seconds; used by `transcode` only.
+    ///   - limitsToStereo: Whether the server mixes a transcode down to two channels.
     /// - Returns: The media request.
     package func streamRequest(
         id: String,
         delivery: Delivery,
-        offset: TimeInterval = 0
+        offset: TimeInterval = 0,
+        limitsToStereo: Bool = false
     ) -> URLRequest {
+        if delivery == .transcode, limitsToStereo {
+            return connection.media("getTranscodeStream", [
+                ("mediaId", id),
+                ("mediaType", "song"),
+                ("transcodeParams", "opus-256-2"),
+                ("offset", String(Int(max(0, offset)))),
+            ])
+        }
         var params: [(String, String)] = [("id", id)]
         switch delivery {
         case .raw:
@@ -457,6 +471,7 @@ private struct SubsonicSong: Decodable {
     let suffix: String?
     let size: Int64?
     let duration: Int?
+    let channelCount: Int?
     let hearthsound: SubsonicHearthSound?
 }
 

@@ -317,6 +317,8 @@ public struct StoredFile: Codable, Hashable, Sendable {
     public let duration: TimeInterval
     /// The quality of the file, when the server reports it.
     public let quality: Quality?
+    /// The number of audio channels; 0 when the server could not read it.
+    public let channels: Int?
 
     /// Creates a stored-file description.
     public init(
@@ -324,13 +326,15 @@ public struct StoredFile: Codable, Hashable, Sendable {
         suffix: String,
         size: Int64,
         duration: TimeInterval,
-        quality: Quality? = nil
+        quality: Quality? = nil,
+        channels: Int? = nil
     ) {
         self.contentType = contentType
         self.suffix = suffix
         self.size = size
         self.duration = duration
         self.quality = quality
+        self.channels = channels
     }
 }
 

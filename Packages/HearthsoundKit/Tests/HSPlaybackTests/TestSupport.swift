@@ -73,14 +73,17 @@ func envelope(_ body: String) -> StubResponse {
 }
 
 /// A `getSong` answer with a stored file, or without one when the content type is empty.
-func songResponse(id: String, contentType: String, suffix: String, duration: Int = 180) -> StubResponse {
+func songResponse(
+    id: String, contentType: String, suffix: String, duration: Int = 180, channels: Int? = nil
+) -> StubResponse {
     if contentType.isEmpty {
         return envelope(
             "\"song\":{\"id\":\"\(id)\",\"title\":\"Song\",\"contentType\":\"\",\"suffix\":\"\",\"size\":0,\"duration\":0,\"hearthsound\":{\"availability\":\"remote\",\"inLibrary\":false}}"
         )
     }
+    let channelCount = channels.map { "\"channelCount\":\($0)," } ?? ""
     return envelope(
-        "\"song\":{\"id\":\"\(id)\",\"title\":\"Song\",\"contentType\":\"\(contentType)\",\"suffix\":\"\(suffix)\",\"size\":12345,\"duration\":\(duration),\"hearthsound\":{\"availability\":\"local\",\"inLibrary\":true,\"quality\":{\"format\":\"\(suffix)\",\"bitrateKbps\":900,\"sampleRate\":44100,\"bitDepth\":16,\"lossless\":true}}}"
+        "\"song\":{\"id\":\"\(id)\",\"title\":\"Song\",\"contentType\":\"\(contentType)\",\"suffix\":\"\(suffix)\",\(channelCount)\"size\":12345,\"duration\":\(duration),\"hearthsound\":{\"availability\":\"local\",\"inLibrary\":true,\"quality\":{\"format\":\"\(suffix)\",\"bitrateKbps\":900,\"sampleRate\":44100,\"bitDepth\":16,\"lossless\":true}}}"
     )
 }
 

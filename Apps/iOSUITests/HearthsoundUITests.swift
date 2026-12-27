@@ -75,6 +75,15 @@ final class HearthsoundUITests: XCTestCase {
         )
         dismissPlayer()
 
+        // A 5.1 song plays, mixed down to stereo by the server.
+        search("Tone surround")
+        let surroundRow = songRow(titled: "Tone surround")
+        XCTAssertTrue(surroundRow.waitForExistence(timeout: 15), "Tone surround row did not appear")
+        surroundRow.tap()
+        openNowPlaying()
+        XCTAssertTrue(waitForElapsedToAdvance(timeout: 15), "5.1 song did not play")
+        dismissPlayer()
+
         // (b) Fixture Song 1: shows acquisition progress, then plays.
         search("Fixture Song 1")
         let firstRow = songRow(titled: "Fixture Song 1")

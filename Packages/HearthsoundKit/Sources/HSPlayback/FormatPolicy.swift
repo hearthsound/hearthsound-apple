@@ -35,4 +35,15 @@ package enum FormatPolicy {
         }
         return rawContentTypes.contains(base) ? .raw : .transcode
     }
+
+    /// Whether a transcode of a stored file must be mixed down to stereo.
+    ///
+    /// The engine cannot decode Opus streams with more than two channels.
+    ///
+    /// - Parameter channels: The channel count the server reports; 0 when it could not read it.
+    /// - Returns: True for more than two channels and for an unreadable count.
+    package static func limitsToStereo(channels: Int?) -> Bool {
+        guard let channels else { return false }
+        return channels == 0 || channels > 2
+    }
 }

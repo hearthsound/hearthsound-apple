@@ -429,6 +429,38 @@ struct PlaybackControllerTests {
         #expect(streamRequest.queryValue("timeOffset") == "30.000")
     }
 
+    /// Checks a surround file plays as a stereo transcode and seeks to a whole second.
+    @MainActor
+    @Test(arguments: [0, 6]) func surroundPlaysAsStereoTranscode(channels: Int) async throws {
+        let harness = try PlaybackHarness { request in
+            if request.path.hasSuffix("/rest/getSong") {
+                return songResponse(id: "tr_1", contentType: "audio/x-wavpack", suffix: "wv", channels: channels)
+            }
+            if request.path.hasSuffix("/rest/getTranscodeStream") {
+                return audioResponse()
+            }
+            return envelope("")
+        }
+        defer { harness.shutdown() }
+
+        let song = Song(id: "tr_1", title: "Surround", artists: [], duration: 180, availability: .local)
+        harness.controller.play([song], startingAt: 0)
+        await poll { harness.engine.loadRecords.count == 1 }
+        let token = try #require(harness.engine.loadRecords.first).item.token
+        harness.engine.emit(.playing, token: token)
+        await poll { harness.controller.phase == .playing }
+
+        harness.engine.seekResult = false
+        harness.controller.seek(to: 30.7)
+        await poll { harness.engine.loadRecords.count == 2 }
+        #expect(harness.engine.loadRecords.last?.item.timeBase == 30)
+        await poll { harness.server.requests.contains { $0.queryValue("offset") == "30" } }
+        let request = try #require(harness.server.requests.last { $0.queryValue("offset") == "30" })
+        #expect(request.path.hasSuffix("/rest/getTranscodeStream"))
+        #expect(request.queryValue("mediaId") == "tr_1")
+        #expect(request.queryValue("transcodeParams") == "opus-256-2")
+    }
+
     /// Checks an early end of a growing stream counts as a failure, reloads as
     /// growing from zero and exhausts the retry budget.
     @MainActor
