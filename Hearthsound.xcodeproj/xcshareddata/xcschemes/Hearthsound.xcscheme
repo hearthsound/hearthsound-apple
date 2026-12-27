@@ -93,6 +93,16 @@
             skipped = "NO">
             <BuildableReference
                BuildableIdentifier = "primary"
+               BlueprintIdentifier = "HSCarModelTests"
+               BuildableName = "HSCarModelTests"
+               BlueprintName = "HSCarModelTests"
+               ReferencedContainer = "container:Packages/HearthsoundKit">
+            </BuildableReference>
+         </TestableReference>
+         <TestableReference
+            skipped = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
                BlueprintIdentifier = "HSPlaybackTests"
                BuildableName = "HSPlaybackTests"
                BlueprintName = "HSPlaybackTests"

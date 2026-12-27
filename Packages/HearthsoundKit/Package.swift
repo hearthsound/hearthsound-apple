@@ -55,13 +55,16 @@ let package = Package(
                 "HSModel", "HSTransport", "HSStore", "HSEvents", "HSRestAPI", "HSNativeAPI", "HSPlayback", "HSForms",
             ]
         ),
-        .target(name: "HSCarModel", dependencies: ["HSScreens"]),
+        .target(
+            name: "HSCarModel",
+            dependencies: ["HSModel", "HSPlayback", "HSScreens", "HSStore"]
+        ),
         .target(name: "HSAudioEngine", dependencies: ["HSModel", "HSPlayback", "HSTransport"]),
         .target(name: "HSSystem", dependencies: ["HSModel", "HSPlayback", "HSStore"]),
         .target(name: "HSDesign", resources: [.process("Resources")]),
         .target(
             name: "HSUI",
-            dependencies: ["HSModel", "HSPlayback", "HSScreens", "HSDesign"],
+            dependencies: ["HSModel", "HSPlayback", "HSScreens", "HSCarModel", "HSDesign"],
             resources: [.process("Resources")]
         ),
 
@@ -99,6 +102,12 @@ let package = Package(
             dependencies: [
                 "HSScreens", "HSPlayback", "HSModel", "HSNativeAPI", "HSRestAPI", "HSEvents", "HSTransport",
                 "HSStore", "HSTestSupport",
+            ]
+        ),
+        .testTarget(
+            name: "HSCarModelTests",
+            dependencies: [
+                "HSCarModel", "HSModel", "HSPlayback", "HSScreens", "HSStore", "HSTestSupport",
             ]
         ),
         .testTarget(
