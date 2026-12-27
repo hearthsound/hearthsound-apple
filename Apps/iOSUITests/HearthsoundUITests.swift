@@ -383,10 +383,9 @@ final class HearthsoundUITests: XCTestCase {
 
     // MARK: - Diagnostics helpers
 
-    /// Reads a test-runner environment value, with or without the runner prefix.
+    /// Reads a test-runner environment value from the process environment.
     private func environment(_ name: String) -> String? {
-        let process = ProcessInfo.processInfo.environment
-        return process[name] ?? process["TEST_RUNNER_\(name)"]
+        ProcessInfo.processInfo.environment[name]
     }
 
     /// Taps the local-network permission alert's Allow button when it appears.

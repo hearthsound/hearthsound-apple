@@ -1,3 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // Local.xcconfig.example: copy to Local.xcconfig and set the signing team.
 DEVELOPMENT_TEAM = XXXXXXXXXX
+
+// Test server addresses for the HearthsoundUI and HearthsoundContract schemes. $() keeps // from starting a comment.
+HS_TEST_URL = http:/$()/192.0.2.10:4399
+HS_TEST_PROXY_URL = https:/$()/192.0.2.10:4443
