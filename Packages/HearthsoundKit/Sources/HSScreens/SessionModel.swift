@@ -108,7 +108,7 @@ package final class SessionModel {
             session: dependencies.session,
             media: dependencies.media,
             rest: rest,
-            account: account,
+            canAcquire: account.canAcquire,
             mediaDirectory: mediaDirectory,
             http: http,
             clock: clock,
@@ -288,6 +288,7 @@ package final class SessionModel {
         let updated = account.applying(user: user)
         account = updated
         search.canAcquire = user.canAcquire
+        playback.canAcquire = user.canAcquire
         if let saved = try? await accountStore.save(updated) {
             account = saved
         }
@@ -337,6 +338,7 @@ package final class SessionModel {
         let updated = account.applying(user: user).replacingKeyID(keyID)
         account = updated
         search.canAcquire = user.canAcquire
+        playback.canAcquire = user.canAcquire
         if let saved = try? await accountStore.save(updated) {
             account = saved
         }

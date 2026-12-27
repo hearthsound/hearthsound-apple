@@ -55,10 +55,47 @@ public struct EngineEvent: Sendable {
     }
 }
 
+/// A lock-protected relay that gives each consumer a fresh event stream.
+public final class EventRelay<Element: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: AsyncStream<Element>.Continuation?
+
+    /// Creates an empty relay with no consumer.
+    public init() {}
+
+    /// Finishes the previous stream and returns a fresh one for the caller.
+    public func stream() -> AsyncStream<Element> {
+        let (stream, newContinuation) = AsyncStream<Element>.makeStream()
+        lock.lock()
+        let previous = continuation
+        continuation = newContinuation
+        lock.unlock()
+        previous?.finish()
+        return stream
+    }
+
+    /// Sends one event to the current consumer, dropping it when there is none.
+    public func yield(_ element: Element) {
+        lock.lock()
+        let current = continuation
+        lock.unlock()
+        current?.yield(element)
+    }
+
+    /// Finishes the current stream and drops future events.
+    public func finish() {
+        lock.lock()
+        let current = continuation
+        continuation = nil
+        lock.unlock()
+        current?.finish()
+    }
+}
+
 /// An audio engine that decodes and renders one loaded item at a time.
 public protocol AudioEngine: AnyObject, Sendable {
-    /// The engine's events; one consumer may read the stream.
-    var events: AsyncStream<EngineEvent> { get }
+    /// Returns a fresh event stream for the caller.
+    func events() -> AsyncStream<EngineEvent>
     /// Loads an item and starts it at a song position, playing or paused.
     func load(_ item: EngineItem, at position: TimeInterval, playing: Bool) async
     /// Resumes playback.
@@ -113,13 +150,15 @@ public enum AudioSessionEvent: Sendable, Equatable {
     case resumeRecommended(Bool)
     /// The output route was lost, such as removed headphones.
     case outputLost
+    /// The system's media services restarted.
+    case servicesReset
 }
 
 /// Controls the audio session.
 @MainActor
 public protocol AudioSessionControlling: AnyObject {
-    /// The session's events; one consumer may read the stream.
-    var events: AsyncStream<AudioSessionEvent> { get }
+    /// Returns a fresh event stream for the caller.
+    func events() -> AsyncStream<AudioSessionEvent>
     /// Activates the audio session.
     func activate() async throws
     /// Deactivates the audio session.

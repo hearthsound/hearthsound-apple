@@ -9,19 +9,14 @@ import HSPlayback
 /// recommendations and output route loss as session events.
 @MainActor
 public final class SystemAudioSession: AudioSessionControlling {
-    /// The session's event stream.
-    public let events: AsyncStream<AudioSessionEvent>
-
-    private let continuation: AsyncStream<AudioSessionEvent>.Continuation
+    private let relay = EventRelay<AudioSessionEvent>()
     private let session: AVAudioSession
     private var observers: [NotificationCenter.ObservationToken] = []
     private var routeObserver: NSObjectProtocol?
+    private var mediaServicesObserver: NSObjectProtocol?
 
     /// Creates the controller and starts observing `AVAudioSession` notifications.
     public init() {
-        let (stream, continuation) = AsyncStream<AudioSessionEvent>.makeStream()
-        events = stream
-        self.continuation = continuation
         self.session = AVAudioSession.sharedInstance()
         let center = NotificationCenter.default
         observers.append(center.addObserver(of: AVAudioSession.self, for: .didBecomeInactive) { [weak self] message in
@@ -41,6 +36,20 @@ public final class SystemAudioSession: AudioSessionControlling {
                 self?.handleRouteChange(reason)
             }
         }
+        mediaServicesObserver = center.addObserver(
+            forName: AVAudioSession.mediaServicesWereResetNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.relay.yield(.servicesReset)
+            }
+        }
+    }
+
+    /// Returns a fresh event stream for the caller.
+    public func events() -> AsyncStream<AudioSessionEvent> {
+        relay.stream()
     }
 
     /// Configures the long-form playback category and activates the session.
@@ -60,7 +69,7 @@ public final class SystemAudioSession: AudioSessionControlling {
     private func handleDeactivation(_ result: AVAudioSession.DeactivationResult) {
         switch result {
         case .systemInterruption:
-            continuation.yield(.interrupted)
+            relay.yield(.interrupted)
         case .appDeactivated:
             break
         @unknown default:
@@ -72,9 +81,9 @@ public final class SystemAudioSession: AudioSessionControlling {
     private func handleResumption(_ recommendation: AVAudioSession.ResumptionRecommendation) {
         switch recommendation {
         case .shouldResume:
-            continuation.yield(.resumeRecommended(true))
+            relay.yield(.resumeRecommended(true))
         case .shouldNotResume:
-            continuation.yield(.resumeRecommended(false))
+            relay.yield(.resumeRecommended(false))
         @unknown default:
             break
         }
@@ -83,7 +92,7 @@ public final class SystemAudioSession: AudioSessionControlling {
     /// Reports the loss of the current output route.
     private func handleRouteChange(_ reason: AVAudioSession.RouteChangeReason) {
         if reason == .oldDeviceUnavailable {
-            continuation.yield(.outputLost)
+            relay.yield(.outputLost)
         }
     }
 }

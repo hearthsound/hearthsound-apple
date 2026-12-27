@@ -28,6 +28,8 @@ package final class AcquisitionService {
         case waiting(Acquisition)
         /// The song is playable.
         case ready(songID: String, mode: Mode)
+        /// The server rejected the API key while acquiring.
+        case unauthorized(songID: String)
         /// The acquisition failed for good.
         case failed(songID: String, reason: FailureReason?, detail: String?)
     }
@@ -45,6 +47,8 @@ package final class AcquisitionService {
     package var onChange: ((Status) -> Void)?
     /// Called when the server rejects the API key during an acquisition call.
     package var onUnauthorized: (() -> Void)?
+    /// Called with an abandoned acquisition id and its song id.
+    package var onAbandoned: ((String, String) -> Void)?
 
     /// The current flow status.
     package private(set) var status: Status = .idle {
@@ -61,6 +65,7 @@ package final class AcquisitionService {
     private var generation = 0
     private var attempts = 0
     private var requestedID: String?
+    private var tracked: (acquisitionID: String, songID: String)?
     private var requestTask: Task<Void, Never>?
     private var retryTask: Task<Void, Never>?
     private var resyncTask: Task<Void, Never>?
@@ -106,7 +111,24 @@ package final class AcquisitionService {
         generation += 1
         attempts = 0
         requestedID = nil
+        tracked = nil
         cancelTasks()
+        status = .idle
+    }
+
+    /// Leaves the flow, reporting any active acquisition so the caller can abandon it.
+    package func leave() {
+        if let tracked {
+            onAbandoned?(tracked.acquisitionID, tracked.songID)
+        }
+        generation += 1
+        attempts = 0
+        requestedID = nil
+        tracked = nil
+        retryTask?.cancel()
+        retryTask = nil
+        resyncTask?.cancel()
+        resyncTask = nil
         status = .idle
     }
 
@@ -116,6 +138,9 @@ package final class AcquisitionService {
     package func apply(_ event: ServerEvent) {
         switch event {
         case .acquisitionUpdated(let updated):
+            if let active = tracked, updated.id == active.acquisitionID, updated.state.isTerminal {
+                tracked = nil
+            }
             guard case .waiting(let current) = status else { return }
             let matches: Bool
             if current.id.isEmpty {
@@ -126,6 +151,7 @@ package final class AcquisitionService {
             guard matches else { return }
             if updated.state == .completed {
                 if let id = requestedID {
+                    tracked = nil
                     status = .ready(songID: id, mode: .stored)
                 }
                 return
@@ -140,6 +166,9 @@ package final class AcquisitionService {
                 )
                 return
             }
+            if !updated.id.isEmpty {
+                tracked = (updated.id, requestedID ?? updated.targetID)
+            }
             if updated.progressive || updated.fastStart {
                 if let id = requestedID {
                     status = .ready(songID: id, mode: .growing)
@@ -148,8 +177,13 @@ package final class AcquisitionService {
             }
             status = .waiting(updated)
         case .trackAvailability(let songID, let availability):
-            if availability.isStored, case .waiting = status, songID == requestedID {
-                status = .ready(songID: songID, mode: .stored)
+            if availability.isStored {
+                if tracked?.songID == songID {
+                    tracked = nil
+                }
+                if case .waiting = status, songID == requestedID {
+                    status = .ready(songID: songID, mode: .stored)
+                }
             }
         default:
             break
@@ -158,7 +192,7 @@ package final class AcquisitionService {
 
     /// Replaces the waiting state with what the server reports now.
     package func resync() {
-        guard case .waiting = status, let id = requestedID else { return }
+        guard retryTask == nil, case .waiting = status, let id = requestedID else { return }
         resyncTask?.cancel()
         let currentGeneration = generation
         resyncTask = Task { [weak self] in
@@ -179,8 +213,14 @@ package final class AcquisitionService {
             }
             if let entry = entries.first(where: { $0.id == id }) ?? entries.first {
                 if entry.state.isStored {
+                    if self.tracked?.songID == id {
+                        self.tracked = nil
+                    }
                     self.status = .ready(songID: id, mode: .stored)
                     return
+                }
+                if let acquisitionID = entry.acquisitionID, !acquisitionID.isEmpty {
+                    self.tracked = (acquisitionID, id)
                 }
                 if entry.progressive || entry.fastStart {
                     self.status = .ready(songID: id, mode: .growing)
@@ -204,7 +244,7 @@ package final class AcquisitionService {
                     return
                 }
             }
-            self.ask(id: id, retry: false)
+            self.fail(id: id, reason: nil, detail: nil)
         }
     }
 
@@ -223,6 +263,9 @@ package final class AcquisitionService {
             do {
                 let row = try await self.rest.acquire(id: id, priority: .play, retry: retry)
                 guard self.generation == currentGeneration, case .waiting = self.status else {
+                    if self.requestedID != id, let row, !row.id.isEmpty, !row.state.isTerminal {
+                        self.onAbandoned?(row.id, id)
+                    }
                     return
                 }
                 guard let row else {
@@ -236,7 +279,7 @@ package final class AcquisitionService {
                 }
                 if error == .unauthorized {
                     self.onUnauthorized?()
-                    self.status = .failed(songID: id, reason: nil, detail: nil)
+                    self.status = .unauthorized(songID: id)
                     return
                 }
                 self.fail(id: id, reason: Self.reason(from: error), detail: nil)
@@ -260,8 +303,12 @@ package final class AcquisitionService {
             return
         }
         if row.state == .completed {
+            tracked = nil
             status = .ready(songID: id, mode: .stored)
             return
+        }
+        if !row.id.isEmpty {
+            tracked = (row.id, id)
         }
         if row.progressive || row.fastStart {
             status = .ready(songID: id, mode: .growing)
@@ -272,8 +319,12 @@ package final class AcquisitionService {
 
     /// Fails the flow, scheduling an automatic retry first when one is due.
     private func fail(id: String, reason: FailureReason?, detail: String?) {
+        guard retryTask == nil else { return }
         if scheduleRetry(id: id, reason: reason) {
             return
+        }
+        if tracked?.songID == id {
+            tracked = nil
         }
         status = .failed(songID: id, reason: reason, detail: detail)
     }
@@ -332,12 +383,16 @@ package final class AcquisitionService {
 
     /// Maps an acquire error to a failure reason.
     private static func reason(from error: HSError) -> FailureReason? {
-        if case .forbidden(let reason) = error {
+        switch error {
+        case .forbidden(let reason):
             if let reason, !reason.isEmpty {
                 return FailureReason(rawValue: reason)
             }
             return .permissionDenied
+        case .notFound, .invalid, .server, .decoding:
+            return nil
+        default:
+            return .backendUnavailable
         }
-        return .backendUnavailable
     }
 }

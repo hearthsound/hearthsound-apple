@@ -14,8 +14,9 @@ final class EngineTests: XCTestCase {
     /// Collects engine events for the lifetime of a test.
     private func startLog(for engine: SampleBufferEngine) -> (EventLog, Task<Void, Never>) {
         let log = EventLog()
+        let events = engine.events()
         let task = Task {
-            for await event in engine.events {
+            for await event in events {
                 await log.append(event)
             }
         }

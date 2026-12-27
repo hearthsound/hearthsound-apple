@@ -17,7 +17,7 @@ public final class FakeEngine: AudioEngine, @unchecked Sendable {
     }
 
     private let lock = NSLock()
-    private let continuation: AsyncStream<EngineEvent>.Continuation
+    private let relay = EventRelay<EngineEvent>()
     private var loads: [LoadRecord] = []
     private var seeks: [TimeInterval] = []
     private var plays = 0
@@ -26,16 +26,12 @@ public final class FakeEngine: AudioEngine, @unchecked Sendable {
     private var resets = 0
     private var seekAnswer = true
 
-    /// The engine's event stream.
-    public let events: AsyncStream<EngineEvent>
-
     /// Creates an engine with no loaded item.
-    public init() {
-        var captured: AsyncStream<EngineEvent>.Continuation?
-        self.events = AsyncStream<EngineEvent> { continuation in
-            captured = continuation
-        }
-        self.continuation = captured!
+    public init() {}
+
+    /// Returns a fresh event stream for the caller.
+    public func events() -> AsyncStream<EngineEvent> {
+        relay.stream()
     }
 
     /// Every recorded load call.
@@ -111,21 +107,19 @@ public final class FakeEngine: AudioEngine, @unchecked Sendable {
 
     /// Emits one engine event.
     public func emit(_ kind: EngineEvent.Kind, token: Int) {
-        continuation.yield(EngineEvent(token: token, kind: kind))
+        relay.yield(EngineEvent(token: token, kind: kind))
     }
 
     /// Finishes the event stream.
     public func finish() {
-        continuation.finish()
+        relay.finish()
     }
 }
 
 /// A recording audio session controller whose events the test emits.
 @MainActor
 public final class FakeSession: AudioSessionControlling {
-    private let continuation: AsyncStream<AudioSessionEvent>.Continuation
-    /// The session's event stream.
-    public let events: AsyncStream<AudioSessionEvent>
+    private let relay = EventRelay<AudioSessionEvent>()
     /// The number of activate calls that succeeded.
     public private(set) var activateCount = 0
     /// The number of deactivate calls.
@@ -134,12 +128,11 @@ public final class FakeSession: AudioSessionControlling {
     public var activationError: (any Error)?
 
     /// Creates a session with no activation yet.
-    public init() {
-        var captured: AsyncStream<AudioSessionEvent>.Continuation?
-        self.events = AsyncStream<AudioSessionEvent> { continuation in
-            captured = continuation
-        }
-        self.continuation = captured!
+    public init() {}
+
+    /// Returns a fresh event stream for the caller.
+    public func events() -> AsyncStream<AudioSessionEvent> {
+        relay.stream()
     }
 
     /// Activates, or throws the configured error.
@@ -157,12 +150,12 @@ public final class FakeSession: AudioSessionControlling {
 
     /// Emits one session event.
     public func emit(_ event: AudioSessionEvent) {
-        continuation.yield(event)
+        relay.yield(event)
     }
 
     /// Finishes the event stream.
     public func finish() {
-        continuation.finish()
+        relay.finish()
     }
 }
 

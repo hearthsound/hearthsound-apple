@@ -126,6 +126,63 @@ struct SessionTests {
         await session.signOut()
     }
 
+    /// Checks a newly granted acquire permission reaches playback without relaunching.
+    @MainActor
+    @Test func refreshedAcquirePermissionIsUsedByPlayback() async throws {
+        let acquireCalls = Locked(0)
+        let harness = try ScreensHarness { request in
+            switch request.path {
+            case "/api/v1/events":
+                return StubResponse(
+                    status: 200,
+                    headers: ["Content-Type": "text/event-stream"],
+                    body: .chunks([.init(Data(": keepalive\n\n".utf8), delay: .seconds(10))])
+                )
+            case "/api/v1/auth/session":
+                return json(sessionResponseJSON)
+            case "/api/v1/system/info":
+                return json(systemInfoJSON())
+            case "/rest/hsGetServerInfo":
+                return serverInfoResponse()
+            case "/rest/getSong":
+                return restEnvelope(
+                    "\"song\":{\"id\":\"tr_r\",\"title\":\"Remote\",\"contentType\":\"\",\"suffix\":\"\",\"size\":0,\"duration\":0,\"hearthsound\":{\"availability\":\"remote\",\"inLibrary\":false}}"
+                )
+            case "/rest/hsAcquire":
+                acquireCalls.update { $0 += 1 }
+                return restEnvelope(
+                    "\"acquisitions\":{\"acquisition\":[{\"id\":\"ac_r\",\"targetId\":\"tr_r\",\"state\":\"queued\"}]}"
+                )
+            default:
+                return json("{}", status: 404)
+            }
+        }
+        defer { harness.shutdown() }
+        let account = sampleAccount(address: harness.server.baseURL, canAcquire: false)
+        _ = try await harness.accountStore.save(account)
+        try harness.secrets.setSecret("hs_key", for: account.id)
+        let session = SessionModel(
+            account: account,
+            key: "hs_key",
+            clientName: "hearthsound-ios-test",
+            dependencies: harness.dependencies,
+            http: harness.client,
+            trustPolicy: harness.trustPolicy,
+            accountStore: harness.accountStore,
+            clock: harness.clock
+        )
+        session.start()
+        await poll { session.playback.canAcquire }
+        #expect(session.playback.canAcquire)
+        #expect(session.search.canAcquire)
+
+        let song = Song(id: "tr_r", title: "Remote", artists: [], duration: 120, availability: .remote)
+        session.playback.play([song], startingAt: 0)
+        await poll { acquireCalls.get() == 1 }
+        #expect(acquireCalls.get() == 1)
+        await session.signOut()
+    }
+
     /// Checks sign-out with the server down removes local state and reports the key.
     @MainActor
     @Test func signOutWithServerDown() async throws {

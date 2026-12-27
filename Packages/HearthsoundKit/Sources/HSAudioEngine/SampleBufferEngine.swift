@@ -195,7 +195,7 @@ final class ChunkQueue: @unchecked Sendable {
 actor EngineCore {
     private let output: any PCMOutput
     private let clock: any HSTiming
-    private let continuation: AsyncStream<EngineEvent>.Continuation
+    private let relay: EventRelay<EngineEvent>
     private let builder = SampleBufferBuilder()
 
     private var item: EngineItem?
@@ -231,11 +231,11 @@ actor EngineCore {
     init(
         output: any PCMOutput,
         clock: any HSTiming,
-        continuation: AsyncStream<EngineEvent>.Continuation
+        relay: EventRelay<EngineEvent>
     ) {
         self.output = output
         self.clock = clock
-        self.continuation = continuation
+        self.relay = relay
     }
 
     /// Starts consuming output events once.
@@ -772,15 +772,14 @@ actor EngineCore {
 
     /// Emits an engine event for the current item token.
     private func emit(_ kind: EngineEvent.Kind) {
-        continuation.yield(EngineEvent(token: currentToken, kind: kind))
+        relay.yield(EngineEvent(token: currentToken, kind: kind))
     }
 }
 
 /// The app's audio engine: decodes sources on a dedicated thread and renders
 /// them through an `AVSampleBufferRenderSynchronizer`.
 public final class SampleBufferEngine: AudioEngine, Sendable {
-    /// The engine's events.
-    public let events: AsyncStream<EngineEvent>
+    private let relay: EventRelay<EngineEvent>
     private let core: EngineCore
 
     /// Creates the engine with the system sample-buffer output.
@@ -790,9 +789,14 @@ public final class SampleBufferEngine: AudioEngine, Sendable {
 
     /// Creates the engine around a custom output and clock.
     init(output: any PCMOutput, clock: any HSTiming) {
-        let (stream, continuation) = AsyncStream<EngineEvent>.makeStream()
-        events = stream
-        core = EngineCore(output: output, clock: clock, continuation: continuation)
+        let relay = EventRelay<EngineEvent>()
+        self.relay = relay
+        core = EngineCore(output: output, clock: clock, relay: relay)
+    }
+
+    /// Returns a fresh event stream for the caller.
+    public func events() -> AsyncStream<EngineEvent> {
+        relay.stream()
     }
 
     /// Loads an item and starts it at a song position, playing or paused.

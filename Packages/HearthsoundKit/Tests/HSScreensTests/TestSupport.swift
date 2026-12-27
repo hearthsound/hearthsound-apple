@@ -149,7 +149,8 @@ func serverInfoResponse() -> StubResponse {
 func sampleAccount(
     id: String = "account-1",
     address: URL,
-    keyID: String? = "ak_1"
+    keyID: String? = "ak_1",
+    canAcquire: Bool = true
 ) -> Account {
     Account(
         id: id,
@@ -159,7 +160,7 @@ func sampleAccount(
         displayName: "Admin",
         keyID: keyID,
         isAdmin: true,
-        canAcquire: true,
+        canAcquire: canAcquire,
         canDownload: true,
         canUpload: false,
         pinnedKeySHA256: nil,

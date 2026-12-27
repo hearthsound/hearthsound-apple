@@ -244,13 +244,14 @@ package actor EventStream {
                 outcome = .reconnect
             }
 
+            if !running || Task.isCancelled || id != runID {
+                break
+            }
+
             watchdogTask?.cancel()
             watchdogTask = nil
             currentStream = nil
 
-            if !running || Task.isCancelled || id != runID {
-                break
-            }
             if case .unauthorized = outcome {
                 running = false
                 yieldSignal(.unauthorized)

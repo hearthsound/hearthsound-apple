@@ -6,6 +6,7 @@ import HSEvents
 import HSModel
 import HSPlayback
 import HSRestAPI
+import HSStore
 import HSTestSupport
 import HSTransport
 import Testing
@@ -636,5 +637,644 @@ struct PlaybackControllerTests {
             let streamRequest = try #require(harness.server.requests.first { $0.path.hasSuffix("/rest/stream") })
             #expect(streamRequest.queryValue("format") == expectedFormat)
         }
+    }
+
+    /// Checks interrupt re-activates the session on the first resume.
+    @MainActor
+    @Test func interruptionReactivatesSession() async throws {
+        let harness = try PlaybackHarness { request in
+            if request.path.hasSuffix("/rest/getSong") {
+                return songResponse(id: "tr_1", contentType: "audio/flac", suffix: "flac")
+            }
+            if request.path.hasSuffix("/rest/stream") {
+                return audioResponse()
+            }
+            return envelope("")
+        }
+        defer { harness.shutdown() }
+
+        let song = Song(id: "tr_1", title: "Stored", artists: [], duration: 120, availability: .local)
+        harness.controller.play([song], startingAt: 0)
+        await poll { harness.engine.loadRecords.count == 1 }
+        let token = try #require(harness.engine.loadRecords.first).item.token
+        harness.engine.emit(.playing, token: token)
+        await poll { harness.controller.phase == .playing }
+        #expect(harness.session.activateCount == 1)
+
+        harness.session.emit(.interrupted)
+        await poll { harness.controller.phase == .paused }
+        harness.session.emit(.resumeRecommended(true))
+        await poll { harness.controller.phase == .playing }
+        #expect(harness.session.activateCount == 2)
+    }
+
+    /// Checks a session activation failure leaves the song paused, not skipped.
+    @MainActor
+    @Test func activationFailureStaysPaused() async throws {
+        let harness = try PlaybackHarness { request in
+            if request.path.hasSuffix("/rest/getSong") {
+                return songResponse(id: "tr_1", contentType: "audio/flac", suffix: "flac")
+            }
+            if request.path.hasSuffix("/rest/stream") {
+                return audioResponse()
+            }
+            return envelope("")
+        }
+        defer { harness.shutdown() }
+
+        harness.session.activationError = HSError.invalid(detail: "no session")
+        let song = Song(id: "tr_1", title: "Stored", artists: [], duration: 120, availability: .local)
+        harness.controller.play([song], startingAt: 0)
+        await poll { harness.engine.loadRecords.count == 1 }
+        let load = try #require(harness.engine.loadRecords.first)
+        #expect(!load.playing)
+        #expect(harness.controller.phase == .paused)
+        #expect(harness.controller.queue.currentIndex == 0)
+        #expect(!harness.controller.isPlayRequested)
+        #expect(harness.engine.stopCount == 1)
+    }
+
+    /// Checks a transient song lookup retries instead of skipping.
+    @MainActor
+    @Test func lookupFailureRetries() async throws {
+        let lookups = Locked(0)
+        let harness = try PlaybackHarness { request in
+            if request.path.hasSuffix("/rest/getSong") {
+                let count = lookups.update { value -> Int in
+                    value += 1
+                    return value
+                }
+                if count == 1 {
+                    return StubResponse(status: 503)
+                }
+                return songResponse(id: "tr_1", contentType: "audio/flac", suffix: "flac")
+            }
+            if request.path.hasSuffix("/rest/stream") {
+                return audioResponse()
+            }
+            return envelope("")
+        }
+        defer { harness.shutdown() }
+
+        let song = Song(id: "tr_1", title: "Stored", artists: [], duration: 120, availability: .local)
+        harness.controller.play([song], startingAt: 0)
+        await poll { harness.controller.phase == .recovering }
+        #expect(lookups.get() == 1)
+        #expect(harness.engine.loadRecords.isEmpty)
+        #expect(harness.controller.queue.currentIndex == 0)
+        await waitForDeadline(harness.clock, after: 0.5)
+        harness.clock.advance(by: .seconds(0.51))
+        await poll { harness.engine.loadRecords.count == 1 }
+        #expect(lookups.get() == 2)
+        #expect(harness.controller.queue.currentIndex == 0)
+    }
+
+    /// Checks an unauthorized song lookup fails without skipping the queue or repeating the callback.
+    @MainActor
+    @Test func unauthorizedLookupDoesNotSkip() async throws {
+        let unauthorized = Locked(0)
+        let harness = try PlaybackHarness { request in
+            if request.path.hasSuffix("/rest/getSong") {
+                let id = requestID(request) ?? ""
+                if id == "tr_a" {
+                    return songResponse(id: id, contentType: "audio/flac", suffix: "flac")
+                }
+                if id == "tr_b" {
+                    return StubResponse(status: 401)
+                }
+                return songResponse(id: id, contentType: "audio/flac", suffix: "flac")
+            }
+            return envelope("")
+        }
+        defer { harness.shutdown() }
+        harness.controller.onUnauthorized = { unauthorized.update { $0 += 1 } }
+        let songs = ["tr_a", "tr_b", "tr_c"].map { id in
+            Song(id: id, title: id, artists: [], duration: 120, availability: .local)
+        }
+        harness.controller.play(songs, startingAt: 0)
+        await poll { harness.engine.loadRecords.count == 1 }
+        let first = try #require(harness.engine.loadRecords.first)
+        harness.engine.emit(.playing, token: first.item.token)
+        await poll { harness.controller.phase == .playing }
+        harness.engine.emit(.ended, token: first.item.token)
+
+        let expected = PlaybackController.Phase.failed(.playback(.unauthorized))
+        await poll { harness.controller.phase == expected }
+        #expect(harness.controller.queue.currentIndex == 1)
+        #expect(unauthorized.get() == 1)
+        #expect(harness.engine.loadRecords.count == 1)
+    }
+
+    /// Checks a paused song that fails does not skip to the next song.
+    @MainActor
+    @Test func pausedFailureDoesNotSkip() async throws {
+        let harness = try PlaybackHarness { request in
+            if request.path.hasSuffix("/rest/getSong") {
+                let id = requestID(request) ?? ""
+                if id == "tr_a" || id == "tr_c" {
+                    return songResponse(id: id, contentType: "audio/flac", suffix: "flac")
+                }
+                return songResponse(id: id, contentType: "", suffix: "")
+            }
+            if request.path.hasSuffix("/rest/hsAcquire") {
+                return acquireResponse([#"{"id":"ac_b","targetId":"tr_b","state":"searching"}"#])
+            }
+            return envelope("")
+        }
+        defer { harness.shutdown() }
+
+        let songs = [
+            Song(id: "tr_a", title: "A", artists: [], duration: 120, availability: .local),
+            Song(id: "tr_b", title: "B", artists: [], duration: 120, availability: .remote),
+            Song(id: "tr_c", title: "C", artists: [], duration: 120, availability: .local),
+        ]
+        harness.controller.play(songs, startingAt: 0)
+        await poll { harness.engine.loadRecords.count == 1 }
+        let first = try #require(harness.engine.loadRecords.first)
+        harness.engine.emit(.playing, token: first.item.token)
+        await poll { harness.controller.phase == .playing }
+        harness.engine.emit(.ended, token: first.item.token)
+        await poll {
+            if case .waiting(let acquisition) = harness.controller.phase {
+                return acquisition.id == "ac_b"
+            }
+            return false
+        }
+        harness.controller.pause()
+        harness.controller.apply(.acquisitionUpdated(Acquisition(
+            id: "ac_b",
+            targetID: "tr_b",
+            state: .failed,
+            failureReason: .noCandidates,
+            failureDetail: "Nothing found"
+        )))
+        let expected = PlaybackController.Phase.failed(.acquisition(
+            reason: .noCandidates,
+            detail: "Nothing found"
+        ))
+        await poll { harness.controller.phase == expected }
+        #expect(harness.controller.queue.currentIndex == 1)
+        #expect(harness.engine.loadRecords.count == 1)
+    }
+
+    /// Checks a growing stream within the early-end tolerance advances the queue.
+    @MainActor
+    @Test func shortGrowingEndAdvancesQueue() async throws {
+        let harness = try PlaybackHarness { request in
+            if request.path.hasSuffix("/rest/getSong") {
+                let id = requestID(request) ?? ""
+                if id == "tr_g" {
+                    return songResponse(id: id, contentType: "", suffix: "")
+                }
+                return songResponse(id: id, contentType: "audio/flac", suffix: "flac")
+            }
+            if request.path.hasSuffix("/rest/hsAcquire") {
+                return acquireResponse([
+                    #"{"id":"ac_g","targetId":"tr_g","state":"downloading","progressive":true}"#,
+                ])
+            }
+            if request.path.hasSuffix("/rest/stream") {
+                return audioResponse()
+            }
+            return envelope("")
+        }
+        defer { harness.shutdown() }
+
+        let songs = [
+            Song(id: "tr_g", title: "Growing", artists: [], duration: 181, availability: .acquiring),
+            Song(id: "tr_next", title: "Next", artists: [], duration: 120, availability: .local),
+        ]
+        harness.controller.play(songs, startingAt: 0)
+        await poll { harness.engine.loadRecords.count == 1 }
+        let first = try #require(harness.engine.loadRecords.first)
+        harness.engine.emit(.playing, token: first.item.token)
+        await poll { harness.controller.phase == .playing }
+        harness.engine.emit(.position(177, received: 181), token: first.item.token)
+        await poll { harness.controller.position == 177 }
+        harness.engine.emit(.ended, token: first.item.token)
+        await poll { harness.controller.queue.currentIndex == 1 }
+        await poll { harness.engine.loadRecords.count == 2 }
+        #expect(harness.controller.queue.currentIndex == 1)
+    }
+
+    /// Checks a stream opened with an old key reloads after a reconnect instead of rejecting the account.
+    @MainActor
+    @Test func oldKeyStreamReloadsAfterConnectionUpdate() async throws {
+        let unauthorized = Locked(0)
+        let harness = try PlaybackHarness { request in
+            if request.path.hasSuffix("/rest/getSong") {
+                return songResponse(id: "tr_1", contentType: "audio/flac", suffix: "flac")
+            }
+            if request.path.hasSuffix("/rest/stream") {
+                return audioResponse()
+            }
+            return envelope("")
+        }
+        defer { harness.shutdown() }
+        harness.controller.onUnauthorized = { unauthorized.update { $0 += 1 } }
+        let song = Song(id: "tr_1", title: "Stored", artists: [], duration: 120, availability: .local)
+        harness.controller.play([song], startingAt: 0)
+        await poll { harness.engine.loadRecords.count == 1 }
+        let first = try #require(harness.engine.loadRecords.first)
+        let connection = ServerConnection(
+            address: harness.server.baseURL,
+            apiKey: "hs_new_key",
+            clientName: "c"
+        )
+        harness.controller.updateConnection(connection)
+        harness.engine.emit(.failed(.unauthorized), token: first.item.token)
+        await poll { harness.engine.loadRecords.count == 2 }
+        #expect(unauthorized.get() == 0)
+        #expect(harness.engine.loadRecords.last?.item.contentType == "audio/flac")
+    }
+
+    /// Checks media services reset recreates the engine and reloads the current position.
+    @MainActor
+    @Test func servicesResetReloadsPlayback() async throws {
+        let harness = try PlaybackHarness { request in
+            if request.path.hasSuffix("/rest/getSong") {
+                return songResponse(id: "tr_1", contentType: "audio/flac", suffix: "flac")
+            }
+            if request.path.hasSuffix("/rest/stream") {
+                return audioResponse()
+            }
+            return envelope("")
+        }
+        defer { harness.shutdown() }
+        let song = Song(id: "tr_1", title: "Stored", artists: [], duration: 120, availability: .local)
+        harness.controller.play([song], startingAt: 0)
+        await poll { harness.engine.loadRecords.count == 1 }
+        let first = try #require(harness.engine.loadRecords.first)
+        harness.engine.emit(.playing, token: first.item.token)
+        await poll { harness.controller.phase == .playing }
+        harness.engine.emit(.position(30, received: nil), token: first.item.token)
+        await poll { harness.controller.position == 30 }
+
+        harness.session.emit(.servicesReset)
+        await poll { harness.engine.resetCount == 1 && harness.engine.loadRecords.count == 2 }
+        let second = try #require(harness.engine.loadRecords.last)
+        #expect(harness.engine.resetCount == 1)
+        #expect(second.position == 30)
+    }
+
+    /// Checks late engine events cannot undo a pause.
+    @MainActor
+    @Test func lateEngineEventsDoNotResume() async throws {
+        let harness = try PlaybackHarness { request in
+            if request.path.hasSuffix("/rest/getSong") {
+                return songResponse(id: "tr_1", contentType: "audio/flac", suffix: "flac")
+            }
+            if request.path.hasSuffix("/rest/stream") {
+                return audioResponse()
+            }
+            return envelope("")
+        }
+        defer { harness.shutdown() }
+        let song = Song(id: "tr_1", title: "Stored", artists: [], duration: 120, availability: .local)
+        harness.controller.play([song], startingAt: 0)
+        await poll { harness.engine.loadRecords.count == 1 }
+        let token = try #require(harness.engine.loadRecords.first).item.token
+        harness.engine.emit(.playing, token: token)
+        await poll { harness.controller.phase == .playing }
+        harness.controller.pause()
+        await poll { harness.controller.phase == .paused }
+        harness.engine.emit(.playing, token: token)
+        harness.engine.emit(.paused, token: token)
+        try? await Task.sleep(for: .milliseconds(60))
+        #expect(harness.controller.phase == .paused)
+        #expect(!harness.controller.isPlayRequested)
+    }
+
+    /// Checks pausing right after Play prevents the deferred engine play.
+    @MainActor
+    @Test func pauseRightAfterPlayIsKept() async throws {
+        let harness = try PlaybackHarness { request in
+            if request.path.hasSuffix("/rest/getSong") {
+                return songResponse(id: "tr_1", contentType: "audio/flac", suffix: "flac")
+            }
+            if request.path.hasSuffix("/rest/stream") {
+                return audioResponse()
+            }
+            return envelope("")
+        }
+        defer { harness.shutdown() }
+        let song = Song(id: "tr_1", title: "Stored", artists: [], duration: 120, availability: .local)
+        harness.controller.play([song], startingAt: 0)
+        await poll { harness.engine.loadRecords.count == 1 }
+        let token = try #require(harness.engine.loadRecords.first).item.token
+        harness.engine.emit(.playing, token: token)
+        await poll { harness.controller.phase == .playing }
+        harness.controller.pause()
+        await poll { harness.controller.phase == .paused }
+        let playsBefore = harness.engine.playCount
+        harness.controller.play()
+        harness.controller.pause()
+        try? await Task.sleep(for: .milliseconds(60))
+        #expect(harness.engine.playCount == playsBefore)
+        #expect(harness.controller.phase == .paused)
+        #expect(!harness.controller.isPlayRequested)
+    }
+
+    /// Checks Now Playing shows the new song even when both are resolving.
+    @MainActor
+    @Test func nowPlayingUpdatesWhileResolving() async throws {
+        let gate = DispatchSemaphore(value: 0)
+        let firstSeen = Locked(false)
+        let harness = try PlaybackHarness { request in
+            if request.path.hasSuffix("/rest/getSong") {
+                let id = requestID(request) ?? ""
+                if id == "tr_a" {
+                    firstSeen.set(true)
+                    gate.wait()
+                }
+                return songResponse(id: id, contentType: "audio/flac", suffix: "flac")
+            }
+            return envelope("")
+        }
+        defer {
+            gate.signal()
+            harness.shutdown()
+        }
+        let songs = [
+            Song(id: "tr_a", title: "A", artists: [], duration: 120, availability: .local),
+            Song(id: "tr_b", title: "B", artists: [], duration: 120, availability: .local),
+        ]
+        harness.controller.play(songs, startingAt: 0)
+        await poll { firstSeen.get() }
+        #expect(harness.media.lastState?.song.id == "tr_a")
+        harness.controller.next()
+        #expect(harness.media.lastState?.song.id == "tr_b")
+        await poll { harness.engine.loadRecords.count == 1 }
+    }
+
+    /// Checks growing retry count resets after returning to position 11.
+    @MainActor
+    @Test func growingRetryCountResetsAfterPositionAdvance() async throws {
+        let harness = try PlaybackHarness { request in
+            if request.path.hasSuffix("/rest/getSong") {
+                return songResponse(id: "tr_g", contentType: "", suffix: "")
+            }
+            if request.path.hasSuffix("/rest/hsAcquire") {
+                return acquireResponse([
+                    #"{"id":"ac_g","targetId":"tr_g","state":"downloading","progressive":true}"#,
+                ])
+            }
+            if request.path.hasSuffix("/rest/stream") {
+                return audioResponse()
+            }
+            return envelope("")
+        }
+        defer { harness.shutdown() }
+        let song = Song(id: "tr_g", title: "Growing", artists: [], duration: 180, availability: .acquiring)
+        harness.controller.play([song], startingAt: 0)
+        await poll { harness.engine.loadRecords.count == 1 }
+        let first = try #require(harness.engine.loadRecords.first)
+        harness.engine.emit(.playing, token: first.item.token)
+        await poll { harness.controller.phase == .playing }
+        harness.engine.emit(.position(11, received: nil), token: first.item.token)
+        await poll { harness.controller.position == 11 }
+        harness.engine.emit(.failed(.unreachable), token: first.item.token)
+        await poll { harness.controller.phase == .recovering }
+        await waitForDeadline(harness.clock, after: 0.5)
+        harness.clock.advance(by: .seconds(0.51))
+        await poll { harness.engine.loadRecords.count == 2 }
+        let second = try #require(harness.engine.loadRecords.last)
+        harness.engine.emit(.playing, token: second.item.token)
+        await poll { harness.controller.phase == .playing }
+        await poll { harness.controller.position == 0 }
+        harness.engine.emit(.position(11, received: nil), token: second.item.token)
+        await poll { harness.controller.position == 11 }
+        harness.engine.emit(.failed(.unreachable), token: second.item.token)
+        await poll { harness.controller.phase == .recovering }
+        await waitForDeadline(harness.clock, after: 0.5)
+        harness.clock.advance(by: .seconds(0.51))
+        await poll { harness.engine.loadRecords.count == 3 }
+        #expect(harness.engine.loadRecords.count == 3)
+    }
+
+    /// Checks a cut growing stream keeps the catalog duration across the reload.
+    @MainActor
+    @Test func cutGrowingStreamRestoresDuration() async throws {
+        let harness = try PlaybackHarness { request in
+            if request.path.hasSuffix("/rest/getSong") {
+                return songResponse(id: "tr_g", contentType: "", suffix: "")
+            }
+            if request.path.hasSuffix("/rest/hsAcquire") {
+                return acquireResponse([
+                    #"{"id":"ac_g","targetId":"tr_g","state":"downloading","progressive":true}"#,
+                ])
+            }
+            if request.path.hasSuffix("/rest/stream") {
+                return audioResponse()
+            }
+            return envelope("")
+        }
+        defer { harness.shutdown() }
+        let song = Song(id: "tr_g", title: "Growing", artists: [], duration: 180, availability: .acquiring)
+        harness.controller.play([song], startingAt: 0)
+        await poll { harness.engine.loadRecords.count == 1 }
+        let first = try #require(harness.engine.loadRecords.first)
+        harness.engine.emit(.playing, token: first.item.token)
+        await poll { harness.controller.phase == .playing }
+        harness.engine.emit(.duration(30), token: first.item.token)
+        await poll { harness.controller.duration == 30 }
+        harness.engine.emit(.ended, token: first.item.token)
+        await poll { harness.controller.phase == .recovering }
+        #expect(harness.controller.duration == 180)
+        await waitForDeadline(harness.clock, after: 0.5)
+        harness.clock.advance(by: .seconds(0.51))
+        await poll { harness.engine.loadRecords.count == 2 }
+        #expect(harness.controller.duration == 180)
+    }
+
+    /// Checks a final failure still releases the audio session after 60 seconds.
+    @MainActor
+    @Test func finalFailureDeactivatesSession() async throws {
+        let harness = try PlaybackHarness { request in
+            if request.path.hasSuffix("/rest/getSong") {
+                return songResponse(id: "tr_1", contentType: "audio/flac", suffix: "flac")
+            }
+            if request.path.hasSuffix("/rest/stream") {
+                return audioResponse()
+            }
+            return envelope("")
+        }
+        defer { harness.shutdown() }
+        let song = Song(id: "tr_1", title: "Stored", artists: [], duration: 120, availability: .local)
+        harness.controller.play([song], startingAt: 0)
+        await poll { harness.engine.loadRecords.count == 1 }
+        let token = try #require(harness.engine.loadRecords.first).item.token
+        harness.engine.emit(.playing, token: token)
+        await poll { harness.controller.phase == .playing }
+        harness.engine.emit(.failed(.unauthorized), token: token)
+        let expected = PlaybackController.Phase.failed(.playback(.unauthorized))
+        await poll { harness.controller.phase == expected }
+        #expect(harness.session.activateCount == 1)
+        await waitForDeadline(harness.clock, after: 60)
+        harness.clock.advance(by: .seconds(60.1))
+        await poll { harness.session.deactivateCount == 1 }
+        #expect(harness.session.deactivateCount == 1)
+    }
+
+    /// Checks Next on the only song pauses it and keeps its position.
+    @MainActor
+    @Test func nextOnLastSongPauses() async throws {
+        let harness = try PlaybackHarness { request in
+            if request.path.hasSuffix("/rest/getSong") {
+                return songResponse(id: "tr_1", contentType: "audio/flac", suffix: "flac")
+            }
+            if request.path.hasSuffix("/rest/stream") {
+                return audioResponse()
+            }
+            return envelope("")
+        }
+        defer { harness.shutdown() }
+        let song = Song(id: "tr_1", title: "Only", artists: [], duration: 120, availability: .local)
+        harness.controller.play([song], startingAt: 0)
+        await poll { harness.engine.loadRecords.count == 1 }
+        let token = try #require(harness.engine.loadRecords.first).item.token
+        harness.engine.emit(.playing, token: token)
+        await poll { harness.controller.phase == .playing }
+        harness.engine.emit(.position(42, received: nil), token: token)
+        await poll { harness.controller.position == 42 }
+        harness.controller.next()
+        await poll { harness.controller.phase == .paused }
+        await poll { harness.engine.pauseCount == 1 }
+        #expect(harness.controller.queue.currentIndex == 0)
+        #expect(harness.controller.position == 42)
+        #expect(harness.engine.pauseCount == 1)
+    }
+
+    /// Checks skipped songs have their acquisitions abandoned when no longer needed.
+    @MainActor
+    @Test func skippedAcquisitionIsAbandoned() async throws {
+        let abandonIDs = Locked<[String]>([])
+        let harness = try PlaybackHarness { request in
+            if request.path.hasSuffix("/rest/getSong") {
+                let id = requestID(request) ?? ""
+                if id == "tr_a" || id == "tr_b" {
+                    return songResponse(id: id, contentType: "", suffix: "")
+                }
+                return songResponse(id: id, contentType: "audio/flac", suffix: "flac")
+            }
+            if request.path.hasSuffix("/rest/hsAcquire") {
+                let id = requestID(request) ?? ""
+                return acquireResponse(
+                    ["{\"id\":\"ac_\(id)\",\"targetId\":\"\(id)\",\"state\":\"searching\"}"]
+                )
+            }
+            if request.path.hasSuffix("/rest/hsAbandonAcquisition") {
+                if let id = request.formValues.first(where: { $0.name == "id" })?.value {
+                    abandonIDs.update { $0.append(id) }
+                }
+                return envelope("")
+            }
+            return envelope("")
+        }
+        defer { harness.shutdown() }
+
+        let songs = [
+            Song(id: "tr_a", title: "A", artists: [], duration: 120, availability: .remote),
+            Song(id: "tr_b", title: "B", artists: [], duration: 120, availability: .remote),
+            Song(id: "tr_c", title: "C", artists: [], duration: 120, availability: .local),
+        ]
+        harness.controller.play(songs, startingAt: 0)
+        await poll {
+            if case .waiting(let acquisition) = harness.controller.phase {
+                return acquisition.id == "ac_tr_a"
+            }
+            return false
+        }
+        harness.controller.play(songs, startingAt: 2)
+        await poll { harness.server.requests.contains { $0.path.hasSuffix("/rest/hsAbandonAcquisition") } }
+        let paths = harness.server.requests.map(\.path)
+        #expect(abandonIDs.get() == ["ac_tr_a"], "paths: \(paths)")
+        await poll { harness.engine.loadRecords.count == 1 }
+    }
+
+    /// Checks an acquisition for the next queue song is not abandoned.
+    @MainActor
+    @Test func nextQueuedAcquisitionIsNotAbandoned() async throws {
+        let abandonRequests = Locked(0)
+        let harness = try PlaybackHarness { request in
+            if request.path.hasSuffix("/rest/getSong") {
+                let id = requestID(request) ?? ""
+                if id == "tr_b" {
+                    return songResponse(id: id, contentType: "audio/flac", suffix: "flac")
+                }
+                return songResponse(id: id, contentType: "", suffix: "")
+            }
+            if request.path.hasSuffix("/rest/hsAcquire") {
+                let id = requestID(request) ?? ""
+                return acquireResponse(
+                    ["{\"id\":\"ac_\(id)\",\"targetId\":\"\(id)\",\"state\":\"searching\"}"]
+                )
+            }
+            if request.path.hasSuffix("/rest/hsAbandonAcquisition") {
+                abandonRequests.update { $0 += 1 }
+            }
+            if request.path.hasSuffix("/rest/stream") {
+                return audioResponse()
+            }
+            return envelope("")
+        }
+        defer { harness.shutdown() }
+
+        let songs = [
+            Song(id: "tr_a", title: "A", artists: [], duration: 120, availability: .local),
+            Song(id: "tr_b", title: "B", artists: [], duration: 120, availability: .local),
+            Song(id: "tr_c", title: "C", artists: [], duration: 120, availability: .remote),
+        ]
+        harness.controller.play(songs, startingAt: 2)
+        await poll {
+            if case .waiting(let acquisition) = harness.controller.phase {
+                return acquisition.id == "ac_tr_c"
+            }
+            return false
+        }
+        harness.controller.play(songs, startingAt: 1)
+        await poll { harness.engine.loadRecords.count == 1 }
+        try? await Task.sleep(for: .milliseconds(80))
+        #expect(abandonRequests.get() == 0)
+    }
+
+    /// Checks a second controller gets its own session and engine event streams.
+    @MainActor
+    @Test func freshEventStreamBelongsToNewController() async throws {
+        let harness = try PlaybackHarness { request in
+            if request.path.hasSuffix("/rest/getSong") {
+                return songResponse(id: "tr_1", contentType: "audio/flac", suffix: "flac")
+            }
+            if request.path.hasSuffix("/rest/stream") {
+                return audioResponse()
+            }
+            return envelope("")
+        }
+        defer { harness.shutdown() }
+        let connection = ServerConnection(address: harness.server.baseURL, apiKey: "k", clientName: "c")
+        let rest = RestClient(connection: connection, http: harness.client)
+        let mediaDirectory = MediaDirectory(accountID: "second", cachesDirectory: harness.directory)
+        try mediaDirectory.prepare()
+        let media = FakeMediaPublisher()
+        let second = PlaybackController(
+            engine: harness.engine,
+            session: harness.session,
+            media: media,
+            rest: rest,
+            canAcquire: true,
+            mediaDirectory: mediaDirectory,
+            http: harness.client,
+            clock: harness.clock,
+            log: HSLog { _, _ in }
+        )
+        let song = Song(id: "tr_1", title: "Stored", artists: [], duration: 120, availability: .local)
+        second.play([song], startingAt: 0)
+        await poll { harness.engine.loadRecords.count == 1 }
+        let token = try #require(harness.engine.loadRecords.first).item.token
+        harness.engine.emit(.playing, token: token)
+        await poll { second.phase == .playing }
+        harness.session.emit(.outputLost)
+        await poll { second.phase == .paused }
+        #expect(second.phase == .paused)
     }
 }

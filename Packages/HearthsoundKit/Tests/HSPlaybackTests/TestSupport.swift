@@ -167,7 +167,7 @@ final class PlaybackHarness {
             session: session,
             media: media,
             rest: rest,
-            account: resolvedAccount,
+            canAcquire: resolvedAccount.canAcquire,
             mediaDirectory: mediaDirectory,
             http: client,
             clock: clock,

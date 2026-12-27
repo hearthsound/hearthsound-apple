@@ -258,6 +258,14 @@ package struct RestClient: Sendable {
         return chosen.acquisition
     }
 
+    /// Tells the server to stop acquiring a song that is no longer wanted.
+    ///
+    /// - Parameter id: The acquisition's client id (`ac_...`).
+    /// - Throws: `HSError` when the request fails.
+    package func abandonAcquisition(id: String) async throws {
+        _ = try await send(connection.rest("hsAbandonAcquisition", [("id", id)]))
+    }
+
     /// Reads what the server can do.
     package func serverInfo() async throws -> ServerCapabilities {
         let body = try await send(connection.rest("hsGetServerInfo", []))

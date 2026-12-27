@@ -64,6 +64,13 @@ public final class PlaybackController: MediaCommandHandling {
         case advanced
     }
 
+    /// What the retry timer should do when it fires.
+    private enum RecoveryTarget {
+        case current
+        case growingFromStart
+        case lookup
+    }
+
     /// The queue of songs.
     public private(set) var queue = Queue()
     /// The playback phase.
@@ -78,6 +85,8 @@ public final class PlaybackController: MediaCommandHandling {
     public private(set) var quality: Quality?
     /// Whether playback is requested (as opposed to paused).
     public private(set) var isPlayRequested = false
+    /// Whether the signed-in account may acquire remote songs.
+    package var canAcquire: Bool
 
     /// Called when the server rejects the API key during playback work.
     package var onUnauthorized: (() -> Void)?
@@ -86,17 +95,20 @@ public final class PlaybackController: MediaCommandHandling {
         didSet { publishNowPlaying() }
     }
 
+    private static let earlyEndTolerance: TimeInterval = 15
+
     private let engine: any AudioEngine
     private let session: any AudioSessionControlling
     private let media: any SystemMediaPublishing
     private var rest: RestClient
-    private let account: Account
     private let mediaDirectory: MediaDirectory
     private let http: HTTPClient
     private let clock: any HSTiming
     private let log: HSLog
     private let acquisition: AcquisitionService
 
+    private var connectionRevision = 0
+    private var sourceRevision = 0
     private var token = 0
     private var currentSong: Song?
     private var currentDelivery: Delivery?
@@ -125,7 +137,7 @@ public final class PlaybackController: MediaCommandHandling {
     ///   - session: The audio session controller.
     ///   - media: The Now Playing publisher.
     ///   - rest: The REST client for song lookup and stream requests.
-    ///   - account: The signed-in account, for its acquisition permission.
+    ///   - canAcquire: Whether the signed-in account may acquire remote songs.
     ///   - mediaDirectory: The cache directory for fetched audio files.
     ///   - http: The HTTP client for streaming sources.
     ///   - clock: The clock for retries and deactivation.
@@ -135,7 +147,7 @@ public final class PlaybackController: MediaCommandHandling {
         session: any AudioSessionControlling,
         media: any SystemMediaPublishing,
         rest: RestClient,
-        account: Account,
+        canAcquire: Bool,
         mediaDirectory: MediaDirectory,
         http: HTTPClient,
         clock: any HSTiming = SystemTiming(),
@@ -145,7 +157,7 @@ public final class PlaybackController: MediaCommandHandling {
         self.session = session
         self.media = media
         self.rest = rest
-        self.account = account
+        self.canAcquire = canAcquire
         self.mediaDirectory = mediaDirectory
         self.http = http
         self.clock = clock
@@ -157,6 +169,9 @@ public final class PlaybackController: MediaCommandHandling {
         }
         self.acquisition.onUnauthorized = { [weak self] in
             self?.onUnauthorized?()
+        }
+        self.acquisition.onAbandoned = { [weak self] acquisitionID, songID in
+            self?.abandonAcquisition(acquisitionID, songID: songID)
         }
         media.commands = self
         startEventLoops()
@@ -228,7 +243,7 @@ public final class PlaybackController: MediaCommandHandling {
         }
     }
 
-    /// Moves to the next song, or stops at the end of the queue.
+    /// Moves to the next song, or pauses at the end of the queue.
     public func next() {
         guard !queue.items.isEmpty else { return }
         origin = .advanced
@@ -239,7 +254,14 @@ public final class PlaybackController: MediaCommandHandling {
             isPlayRequested = true
             startCurrentSong(acquisitionRetry: false)
         } else {
-            endPlayback()
+            switch phase {
+            case .playing, .buffering, .paused:
+                pause()
+            case .failed:
+                break
+            default:
+                endPlayback()
+            }
         }
     }
 
@@ -294,7 +316,15 @@ public final class PlaybackController: MediaCommandHandling {
     package func updateConnection(_ connection: ServerConnection) {
         let updated = RestClient(connection: connection, http: http)
         rest = updated
+        connectionRevision += 1
         acquisition.updateRest(updated)
+    }
+
+    /// Stops playback for good when the account signs out.
+    package func shutdown() {
+        stop()
+        queue = Queue()
+        media.commands = nil
     }
 
     /// Applies one server event to the acquisition flow.
@@ -320,7 +350,7 @@ public final class PlaybackController: MediaCommandHandling {
         let song = queue.items[index]
         token += 1
         cancelTasks()
-        acquisition.clear()
+        acquisition.leave()
         currentSong = song
         currentDelivery = nil
         currentContentType = nil
@@ -336,7 +366,8 @@ public final class PlaybackController: MediaCommandHandling {
         enqueueEngine { [engine = self.engine] in
             await engine.stop()
         }
-        setPhase(.resolving)
+        phase = .resolving
+        publishNowPlaying()
         let expected = token
         resolveTask = Task { [weak self] in
             await self?.resolve(song: song, token: expected)
@@ -350,15 +381,21 @@ public final class PlaybackController: MediaCommandHandling {
             guard isCurrent(expected) else { return }
             if let file {
                 await loadStored(file: file, token: expected, at: 0)
-            } else if !account.canAcquire {
+            } else if !canAcquire {
                 finalFailure(token: expected, .acquisition(reason: .permissionDenied, detail: nil))
             } else {
                 acquisition.request(id: song.id, retry: currentAcquisitionRetry)
             }
         } catch let error as HSError {
             guard isCurrent(expected) else { return }
-            if error == .unauthorized { onUnauthorized?() }
-            finalFailure(token: expected, .playback(error))
+            if error == .unauthorized {
+                onUnauthorized?()
+                finalFailure(token: expected, .playback(error))
+            } else if Self.isTransientLookupError(error) {
+                scheduleRecovery(error: error, token: expected, target: .lookup)
+            } else {
+                finalFailure(token: expected, .playback(error))
+            }
         } catch {
             guard isCurrent(expected) else { return }
             finalFailure(token: expected, .playback(.unreachable))
@@ -431,7 +468,9 @@ public final class PlaybackController: MediaCommandHandling {
         let fileURL = try mediaDirectory.createFile()
         let sparse = try SparseFile(url: fileURL)
         let request = rest.streamRequest(id: songID, delivery: .raw)
-        return RangedSource(request: request, http: http, file: sparse)
+        let source = RangedSource(request: request, http: http, file: sparse)
+        sourceRevision = connectionRevision
+        return source
     }
 
     /// Builds a linear source for a transcode or growing stream.
@@ -443,7 +482,9 @@ public final class PlaybackController: MediaCommandHandling {
         let fileURL = try mediaDirectory.createFile()
         let sparse = try SparseFile(url: fileURL)
         let request = rest.streamRequest(id: songID, delivery: delivery, offset: offset)
-        return LinearSource(request: request, http: http, file: sparse)
+        let source = LinearSource(request: request, http: http, file: sparse)
+        sourceRevision = connectionRevision
+        return source
     }
 
     /// Activates the audio session and loads the item into the engine.
@@ -459,27 +500,30 @@ public final class PlaybackController: MediaCommandHandling {
             source.close()
             return
         }
-        let playing = isPlayRequested
+        var playing = isPlayRequested
         if playing {
             do {
                 try await activateSessionIfNeeded()
             } catch {
-                source.close()
-                guard isCurrent(expected) else { return }
-                let mapped: HSError = (error as? HSError) ?? .invalid(detail: "Could not start audio.")
-                finalFailure(token: expected, .playback(mapped))
-                return
+                guard isCurrent(expected) else {
+                    source.close()
+                    return
+                }
+                isPlayRequested = false
+                playing = false
             }
         }
         guard isCurrent(expected) else {
             source.close()
             return
         }
+        playing = isPlayRequested
         currentDelivery = delivery
         currentContentType = contentType
         position = timeBase + songPosition
         cancelDeactivation()
-        setPhase(playing ? .buffering : .paused)
+        phase = playing ? .buffering : .paused
+        publishNowPlaying()
         let item = EngineItem(
             token: expected,
             source: source,
@@ -523,6 +567,11 @@ public final class PlaybackController: MediaCommandHandling {
                 return
             }
             finalFailure(token: token, .acquisition(reason: reason, detail: detail))
+        case .unauthorized(let songID):
+            guard let song = currentSong, songID == song.id, isAwaitingAcquisition else {
+                return
+            }
+            finalFailure(token: token, .playback(.unauthorized))
         }
     }
 
@@ -542,8 +591,14 @@ public final class PlaybackController: MediaCommandHandling {
                 }
             } catch let error as HSError {
                 guard self.isCurrent(expected) else { return }
-                if error == .unauthorized { self.onUnauthorized?() }
-                self.finalFailure(token: expected, .playback(error))
+                if error == .unauthorized {
+                    self.onUnauthorized?()
+                    self.finalFailure(token: expected, .playback(error))
+                } else if Self.isTransientLookupError(error) {
+                    self.scheduleRecovery(error: error, token: expected, target: .lookup)
+                } else {
+                    self.finalFailure(token: expected, .playback(error))
+                }
             } catch {
                 guard self.isCurrent(expected) else { return }
                 self.finalFailure(token: expected, .playback(.unreachable))
@@ -565,14 +620,14 @@ public final class PlaybackController: MediaCommandHandling {
 
     /// Consumes engine and session events for the controller's lifetime.
     private func startEventLoops() {
-        let engineEvents = engine.events
+        let engineEvents = engine.events()
         eventTask = Task { [weak self] in
             for await event in engineEvents {
                 guard let self else { return }
                 self.handleEngineEvent(event)
             }
         }
-        let sessionEvents = session.events
+        let sessionEvents = session.events()
         sessionTask = Task { [weak self] in
             for await event in sessionEvents {
                 guard let self else { return }
@@ -586,13 +641,15 @@ public final class PlaybackController: MediaCommandHandling {
         guard event.token == token else { return }
         switch event.kind {
         case .buffering:
-            if case .paused = phase { break }
-            setPhase(.buffering)
+            if isPlayRequested {
+                setPhase(.buffering)
+            }
         case .playing:
-            isPlayRequested = true
+            guard isPlayRequested else { break }
             cancelDeactivation()
             setPhase(.playing)
         case .paused:
+            guard !isPlayRequested else { break }
             if phase != .paused {
                 setPhase(.paused)
             }
@@ -621,7 +678,8 @@ public final class PlaybackController: MediaCommandHandling {
         guard isCurrent(expected), let song = currentSong else { return }
         if currentDelivery == .growing {
             let total = song.duration ?? duration
-            if let total, position < total - 2 {
+            if let total, position < total - Self.earlyEndTolerance {
+                duration = total
                 handleEngineFailure(.unreachable, token: expected)
                 return
             }
@@ -640,6 +698,17 @@ public final class PlaybackController: MediaCommandHandling {
     private func handleEngineFailure(_ error: HSError, token expected: Int) {
         guard isCurrent(expected) else { return }
         if error == .unauthorized {
+            if sourceRevision < connectionRevision {
+                if currentDelivery == .growing {
+                    checkStoredAfterGrowingFailure(error: error, token: expected)
+                } else {
+                    recoveryTask?.cancel()
+                    recoveryTask = Task { [weak self] in
+                        await self?.reloadAtCurrentPosition(token: expected)
+                    }
+                }
+                return
+            }
             onUnauthorized?()
             finalFailure(token: expected, .playback(error))
             return
@@ -657,7 +726,7 @@ public final class PlaybackController: MediaCommandHandling {
             checkStoredAfterGrowingFailure(error: error, token: expected)
             return
         }
-        scheduleRecovery(error: error, token: expected, growingAtZero: false)
+        scheduleRecovery(error: error, token: expected, target: .current)
     }
 
     /// Reloads the song as a transcode starting at a position.
@@ -695,7 +764,7 @@ public final class PlaybackController: MediaCommandHandling {
                 if let file {
                     await self.loadStored(file: file, token: expected, at: self.position)
                 } else {
-                    self.scheduleRecovery(error: streamingError, token: expected, growingAtZero: true)
+                    self.scheduleRecovery(error: streamingError, token: expected, target: .growingFromStart)
                 }
             } catch let lookupError as HSError {
                 guard self.isCurrent(expected) else { return }
@@ -704,24 +773,34 @@ public final class PlaybackController: MediaCommandHandling {
                     self.finalFailure(token: expected, .playback(lookupError))
                     return
                 }
-                self.scheduleRecovery(error: streamingError, token: expected, growingAtZero: true)
+                self.scheduleRecovery(error: streamingError, token: expected, target: .growingFromStart)
             } catch {
                 guard self.isCurrent(expected) else { return }
-                self.scheduleRecovery(error: streamingError, token: expected, growingAtZero: true)
+                self.scheduleRecovery(error: streamingError, token: expected, target: .growingFromStart)
             }
         }
     }
 
-    /// Enters `recovering` and schedules the next reload.
-    private func scheduleRecovery(error: HSError, token expected: Int, growingAtZero: Bool) {
-        guard isCurrent(expected), currentSong != nil else { return }
+    /// Whether a song lookup error should be retried instead of failing.
+    private static func isTransientLookupError(_ error: HSError) -> Bool {
+        switch error {
+        case .offline, .unreachable, .unavailable, .server:
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Enters `recovering` and schedules the next load or lookup.
+    private func scheduleRecovery(error: HSError, token expected: Int, target: RecoveryTarget) {
+        guard isCurrent(expected), let song = currentSong else { return }
         if streamRetryAttempts >= 2 {
             finalFailure(token: expected, .playback(error))
             return
         }
         let delay: TimeInterval = streamRetryAttempts == 0 ? 0.5 : 2.0
         streamRetryAttempts += 1
-        streamRetryPosition = position
+        streamRetryPosition = target == .current ? position : 0
         setPhase(.recovering)
         recoveryTask?.cancel()
         recoveryTask = Task { [weak self] in
@@ -732,10 +811,14 @@ public final class PlaybackController: MediaCommandHandling {
                 return
             }
             guard self.isCurrent(expected), case .recovering = self.phase else { return }
-            if growingAtZero {
-                await self.loadGrowing(token: expected)
-            } else {
+            switch target {
+            case .current:
                 await self.reloadAtCurrentPosition(token: expected)
+            case .growingFromStart:
+                await self.loadGrowing(token: expected)
+            case .lookup:
+                self.setPhase(.resolving)
+                await self.resolve(song: song, token: expected)
             }
         }
     }
@@ -822,6 +905,7 @@ public final class PlaybackController: MediaCommandHandling {
     private func handleSessionEvent(_ event: AudioSessionEvent) {
         switch event {
         case .interrupted:
+            sessionActive = false
             wasPlayingBeforeInterruption = isPlayRequested
             isPlayRequested = false
             if phase == .playing || phase == .buffering {
@@ -848,6 +932,22 @@ public final class PlaybackController: MediaCommandHandling {
                 }
                 scheduleDeactivation()
             }
+        case .servicesReset:
+            sessionActive = false
+            guard currentSong != nil else { break }
+            enqueueEngine { [engine = self.engine] in
+                await engine.reset()
+            }
+            switch phase {
+            case .playing, .buffering, .paused:
+                let expected = token
+                recoveryTask?.cancel()
+                recoveryTask = Task { [weak self] in
+                    await self?.reloadAtCurrentPosition(token: expected)
+                }
+            default:
+                break
+            }
         }
     }
 
@@ -869,7 +969,13 @@ public final class PlaybackController: MediaCommandHandling {
                 return
             }
             guard !Task.isCancelled else { return }
-            guard case .paused = self.phase, !self.isPlayRequested else { return }
+            guard !self.isPlayRequested else { return }
+            switch self.phase {
+            case .paused, .failed:
+                break
+            default:
+                return
+            }
             if self.sessionActive {
                 self.sessionActive = false
                 self.session.deactivate()
@@ -889,7 +995,8 @@ public final class PlaybackController: MediaCommandHandling {
     /// Skips an automatically reached song when it may be, then fails for good.
     private func finalFailure(token expected: Int, _ failure: PlaybackFailure) {
         guard isCurrent(expected) else { return }
-        if origin == .advanced, skippedCount < 3, hasNext {
+        if origin == .advanced, skippedCount < 3, hasNext, isPlayRequested,
+           failure != .playback(.unauthorized) {
             skippedCount += 1
             next()
             return
@@ -903,6 +1010,7 @@ public final class PlaybackController: MediaCommandHandling {
         isPlayRequested = false
         received = nil
         setPhase(.failed(failure))
+        scheduleDeactivation()
     }
 
     /// Ends playback at the end of the queue or on stop.
@@ -945,15 +1053,33 @@ public final class PlaybackController: MediaCommandHandling {
                 try await self.activateSessionIfNeeded()
             } catch {
                 guard self.token == expected else { return }
-                let mapped: HSError = (error as? HSError) ?? .invalid(detail: "Could not start audio.")
-                self.finalFailure(token: expected, .playback(mapped))
+                self.isPlayRequested = false
+                self.setPhase(.paused)
                 return
             }
-            guard self.token == expected else { return }
+            guard self.token == expected, self.isPlayRequested else { return }
             self.setPhase(.playing)
             self.enqueueEngine { [engine = self.engine] in
                 await engine.play()
             }
+        }
+    }
+
+    /// Abandons a tracked acquisition unless its song is still current or next.
+    private func abandonAcquisition(_ acquisitionID: String, songID: String) {
+        guard !acquisitionID.isEmpty else { return }
+        let currentIndex = queue.currentIndex
+        let currentID = currentIndex.flatMap { index -> String? in
+            queue.items.indices.contains(index) ? queue.items[index].id : nil
+        }
+        let nextID = currentIndex.flatMap { index -> String? in
+            let next = index + 1
+            return queue.items.indices.contains(next) ? queue.items[next].id : nil
+        }
+        guard songID != currentID, songID != nextID else { return }
+        let client = rest
+        Task {
+            _ = try? await client.abandonAcquisition(id: acquisitionID)
         }
     }
 

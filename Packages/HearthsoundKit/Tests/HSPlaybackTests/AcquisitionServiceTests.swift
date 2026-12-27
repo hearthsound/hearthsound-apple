@@ -137,11 +137,11 @@ struct AcquisitionServiceTests {
         #expect(availabilityRequest.formValues.contains { $0.name == "id" && $0.value == "tr_1" })
     }
 
-    /// Checks an empty resync answer asks again without a retry flag.
+    /// Checks an empty resync answer asks again after 0.5 s with the retry flag.
     @MainActor
     @Test func emptyAnswerAsksAgain() async throws {
         let acquireCalls = Locked(0)
-        let (service, server, client, _) = makeAcquisition { request in
+        let (service, server, client, clock) = makeAcquisition { request in
             if request.path.hasSuffix("/hsGetAvailability") {
                 return availabilityResponse([])
             }
@@ -159,6 +159,9 @@ struct AcquisitionServiceTests {
             client.invalidate()
         }
         service.request(id: "tr_1")
+        await poll { acquireCalls.get() == 1 }
+        await waitForDeadline(clock, after: 0.5)
+        clock.advance(by: .seconds(0.51))
 
         await poll {
             if case .waiting(let acquisition) = service.status {
@@ -174,9 +177,138 @@ struct AcquisitionServiceTests {
         }
         let acquireRequests = server.requests.filter { $0.path.hasSuffix("/hsAcquire") }
         #expect(acquireRequests.count == 2)
-        for request in acquireRequests {
-            #expect(!request.formValues.contains { $0.name == "retry" })
+        let flags = acquireRequests.map { request in
+            request.formValues.contains { $0.name == "retry" && $0.value == "1" }
         }
+        #expect(flags == [false, true])
+    }
+
+    /// Checks always empty answers fail after three requests.
+    @MainActor
+    @Test func alwaysEmptyAnswersFailAfterThreeRequests() async throws {
+        let acquireCalls = Locked(0)
+        let (service, server, client, clock) = makeAcquisition { request in
+            if request.path.hasSuffix("/hsGetAvailability") {
+                return availabilityResponse([])
+            }
+            acquireCalls.update { $0 += 1 }
+            return acquireResponse([])
+        }
+        defer {
+            server.stop()
+            client.invalidate()
+        }
+        service.request(id: "tr_1")
+        await poll { acquireCalls.get() == 1 }
+        await waitForDeadline(clock, after: 0.5)
+        clock.advance(by: .seconds(0.51))
+        await poll { acquireCalls.get() == 2 }
+        await waitForDeadline(clock, after: 2.0)
+        clock.advance(by: .seconds(2.01))
+
+        let expected = AcquisitionService.Status.failed(songID: "tr_1", reason: nil, detail: nil)
+        await poll { service.status == expected }
+        #expect(service.status == expected)
+        let acquireRequests = server.requests.filter { $0.path.hasSuffix("/hsAcquire") }
+        #expect(acquireRequests.count == 3)
+        let flags = acquireRequests.map { request in
+            request.formValues.contains { $0.name == "retry" && $0.value == "1" }
+        }
+        #expect(flags == [false, true, true])
+    }
+
+    /// Checks a failure event cannot schedule a second retry while the first answer is held.
+    @MainActor
+    @Test func failureEventDoesNotDoubleScheduleRetry() async throws {
+        let gate = DispatchSemaphore(value: 0)
+        let firstSeen = Locked(false)
+        let acquireCalls = Locked(0)
+        let (service, server, client, clock) = makeAcquisition { request in
+            if request.path.hasSuffix("/hsAcquire") {
+                let call = acquireCalls.update { value -> Int in
+                    value += 1
+                    return value
+                }
+                if call == 1 {
+                    firstSeen.set(true)
+                    gate.wait()
+                }
+                return acquireResponse([
+                    #"{"id":"ac_1","targetId":"tr_1","state":"failed","failureReason":"timeout","failureDetail":"Timed out"}"#,
+                ])
+            }
+            return envelope("")
+        }
+        defer {
+            gate.signal()
+            server.stop()
+            client.invalidate()
+        }
+        service.request(id: "tr_1")
+        await poll { firstSeen.get() }
+        service.apply(.acquisitionUpdated(Acquisition(
+            id: "ac_1",
+            targetID: "tr_1",
+            state: .failed,
+            failureReason: .timeout,
+            failureDetail: "Timed out"
+        )))
+        gate.signal()
+        try? await Task.sleep(for: .milliseconds(80))
+        if case .waiting = service.status {
+            // The held answer must not consume a second retry.
+        } else {
+            Issue.record("expected waiting for retry, got \(service.status)")
+        }
+        await waitForDeadline(clock, after: 0.5)
+        clock.advance(by: .seconds(0.51))
+        await poll { acquireCalls.get() == 2 }
+        #expect(acquireCalls.get() == 2)
+    }
+
+    /// Checks an unrecognized acquisition error maps to no failure reason.
+    @MainActor
+    @Test func notFoundCarriesNoReason() async throws {
+        let (service, server, client, clock) = makeAcquisition { _ in
+            StubResponse.data(
+                Data(#"{"subsonic-response":{"status":"failed","error":{"code":70,"message":"Not found"}}}"#.utf8),
+                status: 200,
+                headers: ["Content-Type": "application/json"]
+            )
+        }
+        defer {
+            server.stop()
+            client.invalidate()
+        }
+        service.request(id: "tr_1")
+        await waitForDeadline(clock, after: 0.5)
+        clock.advance(by: .seconds(0.51))
+        await waitForDeadline(clock, after: 2.0)
+        clock.advance(by: .seconds(2.01))
+        let expected = AcquisitionService.Status.failed(songID: "tr_1", reason: nil, detail: nil)
+        await poll { service.status == expected }
+        #expect(service.status == expected)
+        #expect(clock.pendingSleepers == 0)
+    }
+
+
+    /// Checks a 401 acquire answer reports the unauthorized status.
+    @MainActor
+    @Test func unauthorizedAcquireReportsUnauthorized() async throws {
+        let unauthorized = Locked(0)
+        let (service, server, client, _) = makeAcquisition { _ in
+            StubResponse(status: 401)
+        }
+        defer {
+            server.stop()
+            client.invalidate()
+        }
+        service.onUnauthorized = { unauthorized.update { $0 += 1 } }
+        service.request(id: "tr_1")
+        let expected = AcquisitionService.Status.unauthorized(songID: "tr_1")
+        await poll { service.status == expected }
+        #expect(service.status == expected)
+        #expect(unauthorized.get() == 1)
     }
 
     /// Checks an acquisition id from availability keeps the flow waiting.
