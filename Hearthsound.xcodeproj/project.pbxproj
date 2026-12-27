@@ -60,11 +60,9 @@
 /* Begin PBXFrameworksBuildPhase section */
 		CAC595EA81B640F8468B6A5D /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
-			buildActionMask = 2147483647;
 			files = (
 				6F83E95C0731651D146CDA0A /* HearthsoundKit in Frameworks */,
 			);
-			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXFrameworksBuildPhase section */
 
@@ -129,8 +127,6 @@
 			);
 			buildRules = (
 			);
-			dependencies = (
-			);
 			fileSystemSynchronizedGroups = (
 				F306E221A7CFA28004677482 /* iOS */,
 			);
@@ -157,8 +153,6 @@
 				4F1AF36B33E5837D5C3D0C1D /* iOSUITests */,
 			);
 			name = HearthsoundUITests;
-			packageProductDependencies = (
-			);
 			productName = HearthsoundUITests;
 			productReference = 6D4C42B10D20241DB5C04CDB /* HearthsoundUITests.xctest */;
 			productType = "com.apple.product-type.bundle.ui-testing";
@@ -208,12 +202,10 @@
 /* Begin PBXResourcesBuildPhase section */
 		21ED8DA26278CD5F9C83840F /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
-			buildActionMask = 2147483647;
 			files = (
 				63C7D399A3606B0FE21A3221 /* AppIcon.icon in Resources */,
 				E582FBB4531EF5B78DEAE228 /* Colors.xcassets in Resources */,
 			);
-			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
 
@@ -221,34 +213,44 @@
 		B1D5E0C4A7F24E3C9A6D8F10 /* Check Design Rules */ = {
 			isa = PBXShellScriptBuildPhase;
 			alwaysOutOfDate = 1;
-			buildActionMask = 2147483647;
-			files = (
-			);
-			inputPaths = (
-			);
 			name = "Check Design Rules";
-			outputPaths = (
-			);
-			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "cd \"$SRCROOT\" || exit 1\n\n# Reports every matching source line as an error in Xcode.\ncheck() {\n    matches=$(grep -rnE --include=\"*.swift\" --exclude-dir=.build \"$2\" Apps Packages | grep -v \"${3:-^$}\" \\\n        | sed -E \"s#^([^:]+:[0-9]+):.*#$SRCROOT/\\1: error: $1#\")\n    [ -z \"$matches\" ] || { echo \"$matches\"; failed=1; }\n}\n\ncheck \"Custom glass belongs in HSDesign/Glass.swift\" \"glassEffect\\(|GlassEffectContainer\" \"HSDesign/Glass.swift\"\ncheck \"Use system fonts\" \"Font\\.custom|\\.custom\\(\\\".*size:|UIFont\\(name|NSFont\\(name\"\ncheck \"Use colors from the asset catalog\" \"Color\\((red|hue|white|\\.sRGB|\\.displayP3)|(UI|NS)Color\\((red|hue|white|srgb|displayP3)|#colorLiteral\"\ncheck \"Leave bars and sheets to the system\" \"toolbarBackground|presentationBackground\"\ncheck \"The system picks light or dark\" \"preferredColorScheme|overrideUserInterfaceStyle\"\n\nfiles=$(find Apps Packages -name .build -prune -o \\( -name \"*.ttf\" -o -name \"*.otf\" -o -name \"*.woff*\" \\) -print \\\n    -o -name \"*.imageset\" ! -name \"HearthsoundMark.imageset\" -print)\n[ -z \"$files\" ] || { echo \"$files\" | sed \"s#.*#error: Use system fonts and SF Symbols instead of &#\"; failed=1; }\n\nexit ${failed:-0}\n";
+			shellScript = (
+				"cd \"$SRCROOT\" || exit 1",
+				"",
+				"# Reports every matching source line as an error in Xcode.",
+				"check() {",
+				"    matches=$(grep -rnE --include=\"*.swift\" --exclude-dir=.build \"$2\" Apps Packages | grep -v \"${3:-^$}\" \\",
+				"        | sed -E \"s#^([^:]+:[0-9]+):.*#$SRCROOT/\\1: error: $1#\")",
+				"    [ -z \"$matches\" ] || { echo \"$matches\"; failed=1; }",
+				"}",
+				"",
+				"check \"Custom glass belongs in HSDesign/Glass.swift\" \"glassEffect\\(|GlassEffectContainer\" \"HSDesign/Glass.swift\"",
+				"check \"Use system fonts\" \"Font\\.custom|\\.custom\\(\\\".*size:|UIFont\\(name|NSFont\\(name\"",
+				"check \"Use colors from the asset catalog\" \"Color\\((red|hue|white|\\.sRGB|\\.displayP3)|(UI|NS)Color\\((red|hue|white|srgb|displayP3)|#colorLiteral\"",
+				"check \"Leave bars and sheets to the system\" \"toolbarBackground|presentationBackground\"",
+				"check \"The system picks light or dark\" \"preferredColorScheme|overrideUserInterfaceStyle\"",
+				"",
+				"files=$(find Apps Packages -name .build -prune -o \\( -name \"*.ttf\" -o -name \"*.otf\" -o -name \"*.woff*\" \\) -print \\",
+				"    -o -name \"*.imageset\" ! -name \"HearthsoundMark.imageset\" -print)",
+				"[ -z \"$files\" ] || { echo \"$files\" | sed \"s#.*#error: Use system fonts and SF Symbols instead of &#\"; failed=1; }",
+				"",
+				"exit ${failed:-0}",
+				"",
+			);
 		};
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		745CE466236C74A0C50F7FFF /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
-			buildActionMask = 2147483647;
 			files = (
 			);
-			runOnlyForDeploymentPostprocessing = 0;
 		};
 		916F7526844E68E58F1FA166 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
-			buildActionMask = 2147483647;
 			files = (
 			);
-			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
 
@@ -261,7 +263,7 @@
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
-		2700B4B63D93F752C60F3D86 /* Release */ = {
+		2700B4B63D93F752C60F3D86 /* Release configuration for PBXProject "Hearthsound" */ = {
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = AD367C310E6799625568683D /* Base.xcconfig */;
 			buildSettings = {
@@ -277,18 +279,18 @@
 			};
 			name = Release;
 		};
-		374F62EC2DB664659F45F842 /* Release */ = {
+		374F62EC2DB664659F45F842 /* Release configuration for PBXNativeTarget "Hearthsound" */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = Apps/iOS/Hearthsound.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Apps/iOS/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Hearthsound;
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Hearthsound connects to your music server on your local network.";
-				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -301,18 +303,18 @@
 			};
 			name = Release;
 		};
-		4C2396991AEBAB64223A21B9 /* Debug */ = {
+		4C2396991AEBAB64223A21B9 /* Debug configuration for PBXNativeTarget "Hearthsound" */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = Apps/iOS/Hearthsound.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Apps/iOS/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Hearthsound;
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Hearthsound connects to your music server on your local network.";
-				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -325,7 +327,7 @@
 			};
 			name = Debug;
 		};
-		6D9E8EAD00A8C6F821E3AE5A /* Debug */ = {
+		6D9E8EAD00A8C6F821E3AE5A /* Debug configuration for PBXNativeTarget "HearthsoundUITests" */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
@@ -336,7 +338,7 @@
 			};
 			name = Debug;
 		};
-		74384CEF369343EB0BDD0FAC /* Debug */ = {
+		74384CEF369343EB0BDD0FAC /* Debug configuration for PBXProject "Hearthsound" */ = {
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = AD367C310E6799625568683D /* Base.xcconfig */;
 			buildSettings = {
@@ -354,7 +356,7 @@
 			};
 			name = Debug;
 		};
-		D22804B1FE6B473141F09DE7 /* Release */ = {
+		D22804B1FE6B473141F09DE7 /* Release configuration for PBXNativeTarget "HearthsoundUITests" */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
@@ -371,28 +373,25 @@
 		13AF66412D624F763A9E493E /* Build configuration list for PBXProject "Hearthsound" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
-				74384CEF369343EB0BDD0FAC /* Debug */,
-				2700B4B63D93F752C60F3D86 /* Release */,
+				74384CEF369343EB0BDD0FAC /* Debug configuration for PBXProject "Hearthsound" */,
+				2700B4B63D93F752C60F3D86 /* Release configuration for PBXProject "Hearthsound" */,
 			);
-			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
 		4347BD2A7556243A376CC063 /* Build configuration list for PBXNativeTarget "HearthsoundUITests" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
-				6D9E8EAD00A8C6F821E3AE5A /* Debug */,
-				D22804B1FE6B473141F09DE7 /* Release */,
+				6D9E8EAD00A8C6F821E3AE5A /* Debug configuration for PBXNativeTarget "HearthsoundUITests" */,
+				D22804B1FE6B473141F09DE7 /* Release configuration for PBXNativeTarget "HearthsoundUITests" */,
 			);
-			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
 		A167562E15C614BAC3A9C3E4 /* Build configuration list for PBXNativeTarget "Hearthsound" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
-				4C2396991AEBAB64223A21B9 /* Debug */,
-				374F62EC2DB664659F45F842 /* Release */,
+				4C2396991AEBAB64223A21B9 /* Debug configuration for PBXNativeTarget "Hearthsound" */,
+				374F62EC2DB664659F45F842 /* Release configuration for PBXNativeTarget "Hearthsound" */,
 			);
-			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */

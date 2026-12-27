@@ -37,6 +37,8 @@ public final class AppModel {
     private var networkTask: Task<Void, Never>?
     private var loadTask: Task<Void, Never>?
     private var lastAddress: String?
+    private var isCarConnected = false
+    private var isPhoneActive = false
 
     /// Creates the app model.
     ///
@@ -69,15 +71,45 @@ public final class AppModel {
         }
     }
 
-    /// The scene became active.
+    /// The phone scene became active.
     public func sceneBecameActive() {
+        isPhoneActive = true
+        forwardActive()
+    }
+
+    /// The phone scene entered the background.
+    public func sceneEnteredBackground() {
+        isPhoneActive = false
+        guard !isCarConnected else { return }
+        forwardBackground()
+    }
+
+    /// A car connected and its screen became available.
+    ///
+    /// The car activates the session even when the phone stays locked.
+    public func carConnected() {
+        isCarConnected = true
+        forwardActive()
+    }
+
+    /// A car disconnected.
+    ///
+    /// The session only enters the background when the phone is not active.
+    public func carDisconnected() {
+        isCarConnected = false
+        guard !isPhoneActive else { return }
+        forwardBackground()
+    }
+
+    /// Tells a signed-in session that a screen became active.
+    private func forwardActive() {
         if case .signedIn(let session) = state {
             session.sceneBecameActive()
         }
     }
 
-    /// The scene entered the background.
-    public func sceneEnteredBackground() {
+    /// Tells a signed-in session that every screen left the foreground.
+    private func forwardBackground() {
         if case .signedIn(let session) = state {
             session.sceneEnteredBackground()
         }
