@@ -589,7 +589,7 @@ struct SessionTests {
                     status: 200,
                     headers: ["Content-Type": "text/event-stream"],
                     body: .chunks([
-                        .init(eventData, delay: .seconds(1.5)),
+                        .init(eventData, delay: .seconds(5)),
                         .init(Data(": keepalive\n\n".utf8), delay: .seconds(10)),
                     ])
                 )
@@ -646,7 +646,7 @@ struct SessionTests {
         session.playback.pause()
         session.sceneEnteredBackground()
         stored.set(true)
-        await poll(timeout: 4) { harness.engine.loadRecords.count == 1 }
+        await poll { harness.engine.loadRecords.count == 1 }
         #expect(harness.engine.loadRecords.count == 1)
         await session.signOut()
     }

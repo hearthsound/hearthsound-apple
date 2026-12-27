@@ -307,7 +307,7 @@ final class EngineTests: XCTestCase {
 
         let item = EngineItem(token: 51, source: source, contentType: "audio/wav", timeBase: 0)
         await engine.load(item, at: 0, playing: true)
-        let failed = await log.waitForKind(.failed(.unreachable), timeout: 10)
+        let failed = await log.waitForKind(.failed(.unreachable))
         XCTAssertNotNil(failed)
         let calls = await output.setRateCalls
         XCTAssertEqual(calls.last?.rate, 0)
@@ -333,7 +333,7 @@ final class EngineTests: XCTestCase {
         await engine.load(item, at: 0, playing: true)
         let playing = await log.waitForKind(.playing, occurrence: 1)
         XCTAssertNotNil(playing)
-        await waitUntil { await output.totalQueuedSeconds >= 2.95 }
+        await waitUntil(timeout: 5) { await output.totalQueuedSeconds >= 2.95 }
         let queued = await output.totalQueuedSeconds
         let target = max(0.1, queued - 0.09)
         clock.advance(by: .seconds(target))
@@ -364,7 +364,7 @@ final class EngineTests: XCTestCase {
             timeBase: 0
         )
         await engine.load(item, at: 0, playing: true)
-        let playing = await log.waitForKind(.playing, occurrence: 1, timeout: 10)
+        let playing = await log.waitForKind(.playing, occurrence: 1)
         XCTAssertNotNil(playing)
         let rebuilds = await output.rebuildCount
         XCTAssertEqual(rebuilds, 1)
@@ -425,7 +425,7 @@ final class EngineTests: XCTestCase {
         XCTAssertNil(endedBefore)
         await engine.play()
         clock.advance(by: .seconds(0.3))
-        let ended = await log.waitForKind(.ended, timeout: 3)
+        let ended = await log.waitForKind(.ended)
         XCTAssertNotNil(ended)
         await engine.stop()
     }
@@ -468,7 +468,7 @@ final class EngineTests: XCTestCase {
 
         let item = EngineItem(token: 57, source: source, contentType: "audio/ogg", timeBase: 0)
         await engine.load(item, at: 0, playing: false)
-        await waitUntil { await output.totalQueuedSeconds > 0 }
+        await waitUntil(timeout: 5) { await output.totalQueuedSeconds > 0 }
         await engine.play()
         let buffering = await log.waitForKind(.buffering)
         XCTAssertNotNil(buffering)

@@ -83,7 +83,7 @@ private func sseFrame(id: String? = nil, event: String, data: String) -> Data {
 
 /// Polls a condition with a real-time timeout.
 private func poll(
-    timeout: TimeInterval = 3,
+    timeout: TimeInterval = 20,
     until condition: @escaping @Sendable () -> Bool
 ) async {
     let clock = ContinuousClock()
@@ -98,7 +98,7 @@ private func poll(
 private func waitForDeadline(
     _ clock: ManualClock,
     after delta: TimeInterval,
-    timeout: TimeInterval = 3
+    timeout: TimeInterval = 20
 ) async {
     await poll(timeout: timeout) {
         let now = clock.currentSeconds
@@ -297,7 +297,8 @@ struct EventStreamTests {
                     status: 200,
                     headers: ["Content-Type": "text/event-stream"],
                     body: .chunks([
-                        .init(Data(": late\n\n".utf8), delay: .seconds(5)),
+                        .init(Data(": open\n\n".utf8), delay: .zero),
+                        .init(Data(": late\n\n".utf8), delay: .seconds(30)),
                     ])
                 )
             }

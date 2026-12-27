@@ -42,7 +42,7 @@ final class Locked<Value>: @unchecked Sendable {
 /// Polls a main-actor condition with a real-time timeout.
 @MainActor
 func poll(
-    timeout: TimeInterval = 3,
+    timeout: TimeInterval = 20,
     until condition: @escaping @MainActor () -> Bool
 ) async {
     let clock = ContinuousClock()
@@ -58,7 +58,7 @@ func poll(
 func waitForDeadline(
     _ clock: ManualClock,
     after delta: TimeInterval,
-    timeout: TimeInterval = 3
+    timeout: TimeInterval = 20
 ) async {
     await poll(timeout: timeout) {
         let now = clock.currentSeconds

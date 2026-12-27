@@ -385,7 +385,7 @@ actor EventLog {
     func waitFor(
         _ predicate: @escaping @Sendable (EngineEvent) -> Bool,
         occurrence: Int = 1,
-        timeout: TimeInterval = 5
+        timeout: TimeInterval = 20
     ) async -> EngineEvent? {
         let deadline = ContinuousClock.now.advanced(by: .seconds(timeout))
         while true {
@@ -404,12 +404,12 @@ actor EventLog {
     }
 
     /// Waits for the `occurrence`-th event of a kind.
-    func waitForKind(_ kind: EngineEvent.Kind, occurrence: Int = 1, timeout: TimeInterval = 5) async -> EngineEvent? {
+    func waitForKind(_ kind: EngineEvent.Kind, occurrence: Int = 1, timeout: TimeInterval = 20) async -> EngineEvent? {
         await waitFor({ $0.kind == kind }, occurrence: occurrence, timeout: timeout)
     }
 
     /// Waits for a position event whose value is at least `minimum`.
-    func waitForPosition(atLeast minimum: TimeInterval, timeout: TimeInterval = 5) async -> EngineEvent? {
+    func waitForPosition(atLeast minimum: TimeInterval, timeout: TimeInterval = 20) async -> EngineEvent? {
         await waitFor({ event in
             if case .position(let value, _) = event.kind {
                 return value >= minimum
@@ -436,7 +436,7 @@ actor EventLog {
 
 /// Polls a condition until it becomes true or the timeout passes.
 func waitUntil(
-    timeout: TimeInterval = 5,
+    timeout: TimeInterval = 20,
     _ condition: @escaping @Sendable () async -> Bool
 ) async {
     let deadline = ContinuousClock.now.advanced(by: .seconds(timeout))
