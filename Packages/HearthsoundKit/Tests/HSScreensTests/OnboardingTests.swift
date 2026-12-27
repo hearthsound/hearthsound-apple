@@ -39,8 +39,6 @@ struct OnboardingTests {
                 return json(sessionResponseJSON)
             case "/api/v1/system/info":
                 return json(systemInfoJSON())
-            case "/rest/hsGetServerInfo":
-                return serverInfoResponse()
             case "/api/v1/events":
                 return StubResponse(
                     status: 200,

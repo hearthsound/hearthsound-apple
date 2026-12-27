@@ -170,8 +170,7 @@ final class PlaybackHarness {
             canAcquire: resolvedAccount.canAcquire,
             mediaDirectory: mediaDirectory,
             http: client,
-            clock: clock,
-            log: HSLog { _, _ in }
+            clock: clock
         )
     }
 

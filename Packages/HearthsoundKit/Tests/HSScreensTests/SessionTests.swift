@@ -151,8 +151,6 @@ struct SessionTests {
                 return json(sessionResponseJSON)
             case "/api/v1/system/info":
                 return json(systemInfoJSON())
-            case "/rest/hsGetServerInfo":
-                return serverInfoResponse()
             case "/rest/getSong":
                 return restEnvelope(
                     "\"song\":{\"id\":\"tr_r\",\"title\":\"Remote\",\"contentType\":\"\",\"suffix\":\"\",\"size\":0,\"duration\":0,\"hearthsound\":{\"availability\":\"remote\",\"inLibrary\":false}}"
@@ -550,8 +548,6 @@ struct SessionTests {
                 return json(sessionResponseJSON)
             case "/api/v1/system/info":
                 return json(systemInfoJSON())
-            case "/rest/hsGetServerInfo":
-                return serverInfoResponse()
             default:
                 return json("{}", status: 404)
             }
@@ -576,7 +572,8 @@ struct SessionTests {
         session.start()
         await poll { sessionCalls.get() == 2 }
         #expect(sessionCalls.get() == 2, "paths: \(harness.server.requests.map(\.path))")
-        await poll { harness.server.requests.contains { $0.path == "/rest/hsGetServerInfo" } }
+        await poll { harness.server.requests.contains { $0.path == "/api/v1/system/info" } }
+        try? await Task.sleep(for: .milliseconds(80))
         await session.signOut()
     }
 
@@ -600,8 +597,6 @@ struct SessionTests {
                 return json(sessionResponseJSON)
             case "/api/v1/system/info":
                 return json(systemInfoJSON())
-            case "/rest/hsGetServerInfo":
-                return serverInfoResponse()
             case "/rest/getSong":
                 if stored.get() {
                     return restEnvelope(

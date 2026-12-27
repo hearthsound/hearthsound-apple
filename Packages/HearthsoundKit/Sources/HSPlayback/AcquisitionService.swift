@@ -61,7 +61,6 @@ package final class AcquisitionService {
 
     private var rest: RestClient
     private let clock: any HSTiming
-    private let log: HSLog
     private var generation = 0
     private var attempts = 0
     private var requestedID: String?
@@ -75,11 +74,9 @@ package final class AcquisitionService {
     /// - Parameters:
     ///   - rest: The REST client that calls `hsAcquire` and `hsGetAvailability`.
     ///   - clock: The clock for retry delays.
-    ///   - log: The log for internal notes.
-    package init(rest: RestClient, clock: any HSTiming, log: HSLog = .live) {
+    package init(rest: RestClient, clock: any HSTiming) {
         self.rest = rest
         self.clock = clock
-        self.log = log
     }
 
     /// Replaces the REST client after the account's API key changes.

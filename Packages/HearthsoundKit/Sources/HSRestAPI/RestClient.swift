@@ -128,23 +128,6 @@ package struct RestClient: Sendable {
         _ = try await send(connection.rest("ping", []))
     }
 
-    /// Identifies a server without credentials.
-    ///
-    /// Calls `getOpenSubsonicExtensions` with GET and no API key, and returns
-    /// the envelope's server type and version.
-    ///
-    /// - Parameters:
-    ///   - address: The server base address.
-    ///   - http: The HTTP client to use.
-    /// - Returns: The server type and version, when the envelope carries them.
-    package static func identify(
-        address: URL,
-        http: HTTPClient
-    ) async throws -> (type: String?, version: String?) {
-        let outcome = try await identifyDetailed(address: address, http: http)
-        return (outcome.type, outcome.version)
-    }
-
     /// Identifies a server and reports a redirect without following it.
     ///
     /// Calls `getOpenSubsonicExtensions` with GET and no API key and a 10

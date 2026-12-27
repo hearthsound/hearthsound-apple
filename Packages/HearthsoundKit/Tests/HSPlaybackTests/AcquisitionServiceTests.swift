@@ -18,7 +18,7 @@ private func makeAcquisition(
     let clock = ManualClock()
     let connection = ServerConnection(address: server.baseURL, apiKey: "k", clientName: "c")
     let rest = RestClient(connection: connection, http: client)
-    let service = AcquisitionService(rest: rest, clock: clock, log: HSLog { _, _ in })
+    let service = AcquisitionService(rest: rest, clock: clock)
     return (service, server, client, clock)
 }
 

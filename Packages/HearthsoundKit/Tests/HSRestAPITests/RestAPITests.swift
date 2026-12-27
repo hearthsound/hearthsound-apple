@@ -390,7 +390,7 @@ struct RestAPITests {
         defer { server.stop() }
         let client = HTTPClient(log: quietLog())
         defer { client.invalidate() }
-        let identified = try await RestClient.identify(address: server.baseURL, http: client)
+        let identified = try await RestClient.identifyDetailed(address: server.baseURL, http: client)
         #expect(identified.type == "hearthsound")
         #expect(identified.version == "0.7.2")
         let request = try #require(server.requests.first)

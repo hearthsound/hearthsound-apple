@@ -105,7 +105,6 @@ struct StatusMessageTests {
             (.server(status: 500), .server),
             (.notHearthsound, .notHearthsound),
             (.serverTooOld("0.7.1"), .serverTooOld("0.7.1")),
-            (.appTooOld, .appTooOld),
             (.decoding, .server),
             (.sourceReplaced, .server),
             (.cancelled, .server),

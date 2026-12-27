@@ -137,13 +137,6 @@ func systemInfoJSON(apiVersion: Int = 1, version: String = "0.7.2") -> String {
     """
 }
 
-/// A server info REST response.
-func serverInfoResponse() -> StubResponse {
-    restEnvelope(
-        "\"serverInfo\":{\"pendingMode\":\"wait\",\"catalogEnabled\":true,\"acquisitionEnabled\":true,\"layers\":{\"layer\":[]},\"features\":{\"feature\":[\"vendor-v1\"]}}"
-    )
-}
-
 /// A sample account pointed at a server.
 @MainActor
 func sampleAccount(

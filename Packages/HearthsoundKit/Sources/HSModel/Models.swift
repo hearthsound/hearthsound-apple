@@ -550,8 +550,6 @@ public enum HSError: Error, Equatable, Sendable, CustomStringConvertible {
     case notHearthsound
     /// The server version is below the oldest supported version.
     case serverTooOld(String)
-    /// The server's native API version does not match this app's.
-    case appTooOld
     /// The response could not be decoded.
     case decoding
     /// The server replaced the audio file during a ranged download.
@@ -576,7 +574,6 @@ public enum HSError: Error, Equatable, Sendable, CustomStringConvertible {
         case .server(let status): return "server(\(status))"
         case .notHearthsound: return "notHearthsound"
         case .serverTooOld: return "serverTooOld"
-        case .appTooOld: return "appTooOld"
         case .decoding: return "decoding"
         case .sourceReplaced: return "sourceReplaced"
         case .cancelled: return "cancelled"

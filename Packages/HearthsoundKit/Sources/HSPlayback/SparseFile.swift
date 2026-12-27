@@ -25,14 +25,11 @@ package final class SparseFile: @unchecked Sendable {
 
     /// Opens or creates the file.
     ///
-    /// - Parameters:
-    ///   - url: The file URL.
-    ///   - readOnly: Whether to open the existing file read-only.
+    /// - Parameter url: The file URL.
     /// - Throws: `HSError.invalid` when the file cannot be opened.
-    package init(url: URL, readOnly: Bool = false) throws {
+    package init(url: URL) throws {
         self.url = url
-        let flags: Int32 = readOnly ? O_RDONLY : (O_RDWR | O_CREAT)
-        let descriptor = open(url.path, flags, mode_t(0o600))
+        let descriptor = open(url.path, O_RDWR | O_CREAT, mode_t(0o600))
         guard descriptor >= 0 else {
             throw HSError.invalid(detail: "Could not open the audio file.")
         }
@@ -43,22 +40,6 @@ package final class SparseFile: @unchecked Sendable {
         if fd >= 0 {
             _ = Darwin.close(fd)
         }
-    }
-
-    /// Marks an existing file as completely received from offset zero.
-    func initializeCompleteFile() throws {
-        let size = lseek(fd, 0, SEEK_END)
-        guard size >= 0 else {
-            throw HSError.invalid(detail: "Could not read the audio file.")
-        }
-        condition.lock()
-        total = Int64(size)
-        if size > 0 {
-            addRangeLocked(0..<Int64(size))
-        }
-        complete = true
-        condition.broadcast()
-        condition.unlock()
     }
 
     /// Writes bytes at an offset and marks that span received.

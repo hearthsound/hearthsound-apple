@@ -6,8 +6,6 @@ import os
 package enum HSLogLevel: Sendable {
     /// Verbose diagnostics, such as one line per HTTP request.
     case debug
-    /// Important events.
-    case info
     /// Failures.
     case error
 }
@@ -33,8 +31,6 @@ package struct HSLog: Sendable {
         switch level {
         case .debug:
             osLogger.debug("\(message, privacy: .public)")
-        case .info:
-            osLogger.info("\(message, privacy: .public)")
         case .error:
             osLogger.error("\(message, privacy: .public)")
         }
@@ -43,11 +39,6 @@ package struct HSLog: Sendable {
     /// Logs a debug message.
     package func debug(_ message: String) {
         sink(.debug, message)
-    }
-
-    /// Logs an informational message.
-    package func info(_ message: String) {
-        sink(.info, message)
     }
 
     /// Logs an error message.

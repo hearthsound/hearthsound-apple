@@ -143,7 +143,7 @@ struct ContractTests {
         let signals = await eventStream.signals()
         await eventStream.start()
         let acquisition = await MainActor.run {
-            AcquisitionService(rest: rest, clock: SystemTiming(), log: contractLog())
+            AcquisitionService(rest: rest, clock: SystemTiming())
         }
         let consumer = Task { @MainActor in
             for await signal in signals {

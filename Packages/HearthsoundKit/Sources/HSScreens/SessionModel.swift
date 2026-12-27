@@ -32,8 +32,6 @@ package final class SessionModel {
     package private(set) var reauthentication: SignInModel?
     /// Whether the app must stop with an update message for the native API version.
     package private(set) var requiresUpdate = false
-    /// The server capabilities, when read.
-    package private(set) var capabilities: ServerCapabilities?
     /// Whether sign-out is in progress.
     package private(set) var isSigningOut = false
     /// The playback controller.
@@ -53,7 +51,6 @@ package final class SessionModel {
     private let keyName: String
     private let clock: any HSTiming
     private let log: HSLog
-    private var connection: ServerConnection
     private var native: NativeAPI
     private var rest: RestClient
     private var events: EventStream
@@ -98,7 +95,6 @@ package final class SessionModel {
         self.log = log
 
         let connection = ServerConnection(address: account.address, apiKey: key, clientName: clientName)
-        self.connection = connection
         let native = NativeAPI(connection: connection, http: http)
         self.native = native
         let rest = RestClient(connection: connection, http: http)
@@ -116,8 +112,7 @@ package final class SessionModel {
             canAcquire: account.canAcquire,
             mediaDirectory: mediaDirectory,
             http: http,
-            clock: clock,
-            log: log
+            clock: clock
         )
         self.playback = playback
         let artwork = ArtworkLoader(fetch: { id, size in
@@ -330,8 +325,6 @@ package final class SessionModel {
                 return
             }
             connectionStatus = .online
-            guard !isSigningOut else { return }
-            capabilities = try? await rest.serverInfo()
         } catch let error as HSError {
             guard !isSigningOut else { return }
             handleStartError(error)
@@ -424,7 +417,6 @@ package final class SessionModel {
         refreshed = false
 
         let newConnection = ServerConnection(address: account.address, apiKey: key, clientName: clientName)
-        connection = newConnection
         let newNative = NativeAPI(connection: newConnection, http: http)
         native = newNative
         rest = RestClient(connection: newConnection, http: http)

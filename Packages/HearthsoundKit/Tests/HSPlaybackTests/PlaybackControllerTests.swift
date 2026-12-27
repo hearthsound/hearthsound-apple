@@ -1264,8 +1264,7 @@ struct PlaybackControllerTests {
             canAcquire: true,
             mediaDirectory: mediaDirectory,
             http: harness.client,
-            clock: harness.clock,
-            log: HSLog { _, _ in }
+            clock: harness.clock
         )
         let song = Song(id: "tr_1", title: "Stored", artists: [], duration: 120, availability: .local)
         second.play([song], startingAt: 0)

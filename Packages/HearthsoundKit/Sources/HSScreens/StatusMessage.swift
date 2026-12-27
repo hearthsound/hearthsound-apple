@@ -124,8 +124,6 @@ package enum StatusMessage: Sendable, Equatable {
             self = .notHearthsound
         case .serverTooOld(let version):
             self = .serverTooOld(version)
-        case .appTooOld:
-            self = .appTooOld
         case .forbidden(let reason):
             self = .forbidden(reason: reason)
         case .notFound, .conflict, .invalid, .unavailable, .server, .decoding, .sourceReplaced, .cancelled:

@@ -55,8 +55,7 @@ struct SearchModelTests {
             canAcquire: account.canAcquire,
             mediaDirectory: MediaDirectory(accountID: "search", cachesDirectory: harness.cachesDirectory),
             http: harness.client,
-            clock: harness.clock,
-            log: HSLog { _, _ in }
+            clock: harness.clock
         )
         let search = SearchModel(
             native: native,
@@ -138,8 +137,7 @@ struct SearchModelTests {
             canAcquire: account.canAcquire,
             mediaDirectory: MediaDirectory(accountID: "search", cachesDirectory: harness.cachesDirectory),
             http: harness.client,
-            clock: harness.clock,
-            log: HSLog { _, _ in }
+            clock: harness.clock
         )
         let search = SearchModel(
             native: native,
@@ -189,8 +187,7 @@ struct SearchModelTests {
             canAcquire: account.canAcquire,
             mediaDirectory: MediaDirectory(accountID: "search", cachesDirectory: harness.cachesDirectory),
             http: harness.client,
-            clock: harness.clock,
-            log: HSLog { _, _ in }
+            clock: harness.clock
         )
         let search = SearchModel(
             native: native,

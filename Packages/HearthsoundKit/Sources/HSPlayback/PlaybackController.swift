@@ -104,7 +104,6 @@ public final class PlaybackController: MediaCommandHandling {
     private let mediaDirectory: MediaDirectory
     private let http: HTTPClient
     private let clock: any HSTiming
-    private let log: HSLog
     private let acquisition: AcquisitionService
 
     private var connectionRevision = 0
@@ -141,7 +140,6 @@ public final class PlaybackController: MediaCommandHandling {
     ///   - mediaDirectory: The cache directory for fetched audio files.
     ///   - http: The HTTP client for streaming sources.
     ///   - clock: The clock for retries and deactivation.
-    ///   - log: The package log.
     package init(
         engine: any AudioEngine,
         session: any AudioSessionControlling,
@@ -150,8 +148,7 @@ public final class PlaybackController: MediaCommandHandling {
         canAcquire: Bool,
         mediaDirectory: MediaDirectory,
         http: HTTPClient,
-        clock: any HSTiming = SystemTiming(),
-        log: HSLog = .live
+        clock: any HSTiming = SystemTiming()
     ) {
         self.engine = engine
         self.session = session
@@ -161,8 +158,7 @@ public final class PlaybackController: MediaCommandHandling {
         self.mediaDirectory = mediaDirectory
         self.http = http
         self.clock = clock
-        self.log = log
-        self.acquisition = AcquisitionService(rest: rest, clock: clock, log: log)
+        self.acquisition = AcquisitionService(rest: rest, clock: clock)
 
         self.acquisition.onChange = { [weak self] status in
             self?.acquisitionChanged(status)
