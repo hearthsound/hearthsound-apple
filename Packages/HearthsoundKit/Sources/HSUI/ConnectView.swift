@@ -189,7 +189,7 @@ private struct CertificateSheet: View {
                     }
                 }
                 Section {
-                    Text(details.fingerprintSHA256)
+                    Text(formattedFingerprint)
                         .font(.footnote.monospaced())
                         .textSelection(.enabled)
                 } header: {
@@ -212,5 +212,13 @@ private struct CertificateSheet: View {
             .navigationTitle(Text("Certificate", bundle: #bundle))
             .navigationBarTitleDisplayMode(.inline)
         }
+    }
+
+    /// The fingerprint in uppercase two-character groups separated by spaces.
+    private var formattedFingerprint: String {
+        let characters = Array(details.fingerprintSHA256.uppercased())
+        return stride(from: 0, to: characters.count, by: 2).map { start in
+            String(characters[start..<min(start + 2, characters.count)])
+        }.joined(separator: " ")
     }
 }
