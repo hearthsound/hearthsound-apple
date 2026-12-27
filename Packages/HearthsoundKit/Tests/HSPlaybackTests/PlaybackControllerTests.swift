@@ -1007,6 +1007,58 @@ struct PlaybackControllerTests {
         #expect(!harness.controller.isPlayRequested)
     }
 
+    /// Checks the commands sent by the lock screen and headphones control playback.
+    @MainActor
+    @Test func systemCommandsControlPlayback() async throws {
+        let harness = try PlaybackHarness { request in
+            if request.path.hasSuffix("/rest/getSong") {
+                return songResponse(id: requestID(request) ?? "", contentType: "audio/flac", suffix: "flac")
+            }
+            return audioResponse()
+        }
+        defer { harness.shutdown() }
+        let engine = harness.engine
+        let controller = harness.controller
+        let songs = [
+            Song(id: "tr_a", title: "A", artists: [], duration: 180, availability: .local),
+            Song(id: "tr_b", title: "B", artists: [], duration: 180, availability: .local),
+        ]
+        controller.play(songs, startingAt: 0)
+        await poll { engine.loadRecords.count == 1 }
+        engine.emit(.playing, token: try #require(engine.loadRecords.last).item.token)
+        await poll { controller.phase == .playing }
+
+        let commands = try #require(harness.media.commands)
+        commands.pause()
+        #expect(controller.phase == .paused)
+        await poll { engine.pauseCount == 1 }
+        #expect(engine.pauseCount == 1)
+        let plays = engine.playCount
+        commands.play()
+        await poll { engine.playCount == plays + 1 }
+        #expect(engine.playCount == plays + 1)
+        commands.togglePlayPause()
+        #expect(!controller.isPlayRequested)
+        commands.togglePlayPause()
+        #expect(controller.isPlayRequested)
+
+        commands.next()
+        #expect(harness.media.lastState?.song.id == "tr_b")
+        await poll { engine.loadRecords.count == 2 }
+        engine.emit(.playing, token: try #require(engine.loadRecords.last).item.token)
+        await poll { controller.phase == .playing }
+        commands.seek(to: 30)
+        await poll { controller.position == 30 }
+        #expect(engine.seekPositions == [30])
+
+        // After three seconds the first press restarts the song, the second one goes back.
+        commands.previous()
+        #expect(harness.media.lastState?.song.id == "tr_b")
+        #expect(controller.position == 0)
+        commands.previous()
+        #expect(harness.media.lastState?.song.id == "tr_a")
+    }
+
     /// Checks Now Playing shows the new song even when both are resolving.
     @MainActor
     @Test func nowPlayingUpdatesWhileResolving() async throws {
