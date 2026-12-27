@@ -23,3 +23,13 @@ jobs:
           xcodebuild test -project Hearthsound.xcodeproj -scheme Hearthsound
           -destination 'platform=iOS Simulator,name=iPhone 18 Pro'
           -skipPackagePluginValidation CODE_SIGNING_ALLOWED=NO -quiet
+          -resultBundlePath TestResults.xcresult
+      - name: Show failures
+        if: failure()
+        run: |
+          xcrun xcresulttool get build-results --path TestResults.xcresult \
+            | jq -r '.errors[]? | "::error title=Build::\(.message | gsub("\n"; " "))"'
+          xcrun xcresulttool get test-results tests --path TestResults.xcresult \
+            | jq -r '.. | objects | select(.nodeType == "Test Case" and .result == "Failed") | .name as $test
+              | .. | objects | select(.nodeType == "Failure Message")
+              | "::error title=\($test)::\(.name | gsub("\n"; " "))"'
