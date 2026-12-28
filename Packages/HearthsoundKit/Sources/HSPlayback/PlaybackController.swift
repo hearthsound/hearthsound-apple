@@ -216,12 +216,8 @@ public final class PlaybackController: MediaCommandHandling {
         self.pendingAcquisition.onUnauthorized = { [weak self] in
             self?.onUnauthorized?()
         }
-        self.pendingAcquisition.onAbandoned = { [weak self] acquisitionID, _ in
-            guard !acquisitionID.isEmpty else { return }
-            let client = self?.rest
-            Task {
-                _ = try? await client?.abandonAcquisition(id: acquisitionID)
-            }
+        self.pendingAcquisition.onAbandoned = { [weak self] acquisitionID, songID in
+            self?.abandonAcquisition(acquisitionID, songID: songID)
         }
         media.commands = self
         startEventLoops()
@@ -243,9 +239,9 @@ public final class PlaybackController: MediaCommandHandling {
         source: PlaySource? = nil
     ) {
         guard !songs.isEmpty else { return }
-        dropPendingPick()
         pickGeneration += 1
         startQueue(songs, startingAt: startingAt, shuffled: shuffled, source: source, readyMode: nil)
+        dropPendingPick()
     }
 
     /// Starts a queue, applying shuffle, reporting the pick and starting its song.
@@ -329,18 +325,23 @@ public final class PlaybackController: MediaCommandHandling {
         }
         let index = min(max(startingAt, 0), songs.count - 1)
         let target = songs[index]
+        let plan = PendingPlan.newQueue(songs: songs, originalIndex: index, shuffled: shuffled, source: source)
+        if retargetWaitingPick(songID: target.id, plan: plan) {
+            return .fetching
+        }
         let retry = pendingPick?.songID == target.id && (pendingPick?.isFailed ?? false)
-        dropPendingPick()
         pickGeneration += 1
         let generation = pickGeneration
         if !isBusy {
             startQueue(songs, startingAt: index, shuffled: shuffled, source: source, readyMode: nil)
+            dropPendingPick()
             return .started
         }
+        dropPendingPick()
         do {
             let file = try await rest.song(id: target.id)
             guard generation == pickGeneration else { return .replaced }
-            if file != nil {
+            if file != nil || phase == .idle {
                 startQueue(songs, startingAt: index, shuffled: shuffled, source: source, readyMode: nil)
                 return .started
             }
@@ -351,11 +352,7 @@ public final class PlaybackController: MediaCommandHandling {
             guard generation == pickGeneration else { return .replaced }
             return failedLookup(.unreachable, songID: target.id)
         }
-        return beginPendingPick(
-            plan: .newQueue(songs: songs, originalIndex: index, shuffled: shuffled, source: source),
-            songID: target.id,
-            retry: retry
-        )
+        return beginPendingPick(plan: plan, songID: target.id, retry: retry)
     }
 
     /// Picks one song already in the queue and jumps to it.
@@ -371,18 +368,23 @@ public final class PlaybackController: MediaCommandHandling {
         }
         let originalIndex = order[queueIndex]
         let target = queue.items[queueIndex]
+        let plan = PendingPlan.queue(originalIndex: originalIndex)
+        if retargetWaitingPick(songID: target.id, plan: plan) {
+            return .fetching
+        }
         let retry = pendingPick?.songID == target.id && (pendingPick?.isFailed ?? false)
-        dropPendingPick()
         pickGeneration += 1
         let generation = pickGeneration
         if !isBusy {
             jumpToQueueIndex(queueIndex, readyMode: nil)
+            dropPendingPick()
             return .started
         }
+        dropPendingPick()
         do {
             let file = try await rest.song(id: target.id)
             guard generation == pickGeneration else { return .replaced }
-            if file != nil {
+            if file != nil || phase == .idle {
                 guard let index = order.firstIndex(of: originalIndex),
                       queue.items.indices.contains(index)
                 else { return .replaced }
@@ -396,11 +398,7 @@ public final class PlaybackController: MediaCommandHandling {
             guard generation == pickGeneration else { return .replaced }
             return failedLookup(.unreachable, songID: target.id)
         }
-        return beginPendingPick(
-            plan: .queue(originalIndex: originalIndex),
-            songID: target.id,
-            retry: retry
-        )
+        return beginPendingPick(plan: plan, songID: target.id, retry: retry)
     }
 
     /// Records a failed lookup as the pending pick's failure.
@@ -438,6 +436,20 @@ public final class PlaybackController: MediaCommandHandling {
         pendingAcquisition.leave()
     }
 
+    /// Points a waiting pick of the same song at a newer plan without restarting its fetch.
+    ///
+    /// - Parameters:
+    ///   - songID: The song the new pick asks for.
+    ///   - plan: Where the new pick would start the song once it is playable.
+    /// - Returns: Whether a waiting pick of that song was retargeted.
+    private func retargetWaitingPick(songID: String, plan: PendingPlan) -> Bool {
+        guard isBusy, let pick = pendingPick, pick.songID == songID, !pick.isFailed else {
+            return false
+        }
+        pendingPlan = plan
+        return true
+    }
+
     /// Whether a song is being prepared or plays right now.
     private var isBusy: Bool {
         switch phase {
@@ -472,7 +484,12 @@ public final class PlaybackController: MediaCommandHandling {
     }
 
     /// Starts the pending pick once its song is playable.
-    private func startPendingPick(mode: AcquisitionService.Mode) {
+    ///
+    /// A nil mode resolves the song again and requests it if it still has no
+    /// stored file; the server joins a request for a song it is already fetching.
+    ///
+    /// - Parameter mode: How the song became playable, or nil to ask again.
+    private func startPendingPick(mode: AcquisitionService.Mode?) {
         guard let plan = pendingPlan else { return }
         pendingPick = nil
         pendingPlan = nil
@@ -486,6 +503,15 @@ public final class PlaybackController: MediaCommandHandling {
         case .newQueue(let songs, let originalIndex, let shuffled, let source):
             startQueue(songs, startingAt: originalIndex, shuffled: shuffled, source: source, readyMode: mode)
         }
+    }
+
+    /// Starts the pick that is still being fetched, once nothing else is left to play.
+    ///
+    /// - Returns: Whether a waiting pick was started.
+    private func startWaitingPick() -> Bool {
+        guard let pick = pendingPick, !pick.isFailed else { return false }
+        startPendingPick(mode: nil)
+        return true
     }
 
     /// Jumps to a song in the current queue and starts it.
@@ -593,9 +619,7 @@ public final class PlaybackController: MediaCommandHandling {
             startCurrentSong(acquisitionRetry: false)
         } else if repeatMode == .all {
             wrapToStart()
-        } else if pendingPick != nil {
-            endPlayback()
-        } else {
+        } else if !startWaitingPick() {
             switch phase {
             case .playing, .buffering, .paused:
                 pause()
@@ -1092,7 +1116,7 @@ public final class PlaybackController: MediaCommandHandling {
             startCurrentSong(acquisitionRetry: false)
         } else if repeatMode == .all {
             wrapToStart()
-        } else {
+        } else if !startWaitingPick() {
             endPlayback()
         }
     }
@@ -1475,7 +1499,8 @@ public final class PlaybackController: MediaCommandHandling {
         }
     }
 
-    /// Abandons a tracked acquisition unless its song is still current or next.
+    /// Abandons a tracked acquisition unless its song is still the current
+    /// song, the next song or the waiting pick's song.
     private func abandonAcquisition(_ acquisitionID: String, songID: String) {
         guard !acquisitionID.isEmpty else { return }
         let currentIndex = queue.currentIndex
@@ -1486,7 +1511,8 @@ public final class PlaybackController: MediaCommandHandling {
             let next = index + 1
             return queue.items.indices.contains(next) ? queue.items[next].id : nil
         }
-        guard songID != currentID, songID != nextID else { return }
+        let waitingID = pendingPick.flatMap { $0.isFailed ? nil : $0.songID }
+        guard songID != currentID, songID != nextID, songID != waitingID else { return }
         let client = rest
         Task {
             _ = try? await client.abandonAcquisition(id: acquisitionID)

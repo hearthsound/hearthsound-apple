@@ -453,7 +453,8 @@ struct ShuffleAndPickTests {
         #expect(harness.controller.queue.items.map(\.id) == ["tr_1"])
     }
 
-    /// Checks the end of the queue starts a waiting pick when it becomes ready.
+    /// Checks the end of the queue starts a waiting pick at once and asks for
+    /// its song again without abandoning the fetch.
     @MainActor
     @Test func queueEndStartsPendingPick() async throws {
         let storedTarget = Locked(false)
@@ -491,10 +492,257 @@ struct ShuffleAndPickTests {
             return false
         }
 
-        // The queue ends while the pick is still fetching.
+        // The queue ends while the pick is still fetching: the pick starts now.
+        harness.engine.emit(.ended, token: token)
+        await poll {
+            if case .waiting(let acquisition) = harness.controller.phase {
+                return acquisition.id == "ac_3"
+            }
+            return false
+        }
+        #expect(harness.controller.queue.items.map(\.id) == ["tr_3"])
+        #expect(harness.controller.queue.currentIndex == 0)
+        #expect(harness.controller.pendingPick == nil)
+
+        storedTarget.set(true)
+        harness.controller.apply(.acquisitionUpdated(Acquisition(
+            id: "ac_3",
+            targetID: "tr_3",
+            state: .completed
+        )))
+        await poll { harness.engine.loadRecords.count == 2 }
+        let requests = harness.server.requests
+        #expect(!requests.contains { $0.path.hasSuffix("/rest/hsAbandonAcquisition") })
+    }
+
+    /// Checks Next on the last song starts a waiting pick the same way.
+    @MainActor
+    @Test func nextOnLastSongStartsWaitingPick() async throws {
+        let storedTarget = Locked(false)
+        let harness = try PlaybackHarness { request in
+            if request.path.hasSuffix("/rest/getSong") {
+                let id = requestID(request) ?? ""
+                if id == "tr_3", !storedTarget.get() {
+                    return songResponse(id: id, contentType: "", suffix: "")
+                }
+                return songResponse(id: id, contentType: "audio/flac", suffix: "flac")
+            }
+            if request.path.hasSuffix("/rest/hsAcquire") {
+                return acquireResponse([searchingRow("ac_3", targetID: "tr_3")])
+            }
+            if request.path.hasSuffix("/rest/stream") {
+                return audioResponse()
+            }
+            return envelope("")
+        }
+        defer { harness.shutdown() }
+
+        harness.controller.play([song("tr_1")], startingAt: 0)
+        await poll { harness.engine.loadRecords.count == 1 }
+        let token = try #require(harness.engine.loadRecords.first).item.token
+        harness.engine.emit(.playing, token: token)
+        await poll { harness.controller.phase == .playing }
+
+        let target = Song(id: "tr_3", title: "Remote", availability: .remote)
+        let outcome = await harness.controller.pick([target], startingAt: 0, shuffled: false, source: nil)
+        #expect(outcome == .fetching)
+        await poll {
+            if case .waiting(let acquisition) = harness.controller.pendingPick?.state {
+                return acquisition.id == "ac_3"
+            }
+            return false
+        }
+
+        harness.controller.next()
+        await poll {
+            if case .waiting(let acquisition) = harness.controller.phase {
+                return acquisition.id == "ac_3"
+            }
+            return false
+        }
+        #expect(harness.controller.queue.items.map(\.id) == ["tr_3"])
+        #expect(harness.controller.queue.currentIndex == 0)
+        #expect(harness.controller.pendingPick == nil)
+
+        storedTarget.set(true)
+        harness.controller.apply(.acquisitionUpdated(Acquisition(
+            id: "ac_3",
+            targetID: "tr_3",
+            state: .completed
+        )))
+        await poll { harness.engine.loadRecords.count == 2 }
+        let requests = harness.server.requests
+        #expect(!requests.contains { $0.path.hasSuffix("/rest/hsAbandonAcquisition") })
+    }
+
+    /// Checks a pick whose lookup finishes after the queue ended starts at once.
+    @MainActor
+    @Test func queueEndDuringLookupStartsPick() async throws {
+        let gate = DispatchSemaphore(value: 0)
+        let enteredSlow = Locked(false)
+        let harness = try PlaybackHarness { request in
+            if request.path.hasSuffix("/rest/getSong") {
+                let id = requestID(request) ?? ""
+                if id == "tr_3", !enteredSlow.get() {
+                    enteredSlow.set(true)
+                    gate.wait()
+                }
+                if id == "tr_3" {
+                    return songResponse(id: id, contentType: "", suffix: "")
+                }
+                return songResponse(id: id, contentType: "audio/flac", suffix: "flac")
+            }
+            if request.path.hasSuffix("/rest/hsAcquire") {
+                let id = requestID(request) ?? ""
+                return acquireResponse([searchingRow("ac_\(id)", targetID: id)])
+            }
+            if request.path.hasSuffix("/rest/stream") {
+                return audioResponse()
+            }
+            return envelope("")
+        }
+        defer {
+            gate.signal()
+            harness.shutdown()
+        }
+
+        harness.controller.play([song("tr_1")], startingAt: 0)
+        await poll { harness.engine.loadRecords.count == 1 }
+        let token = try #require(harness.engine.loadRecords.first).item.token
+        harness.engine.emit(.playing, token: token)
+        await poll { harness.controller.phase == .playing }
+
+        let target = Song(id: "tr_3", title: "Remote", availability: .remote)
+        let pending = Task { @MainActor in
+            await harness.controller.pick([target], startingAt: 0, shuffled: false, source: nil)
+        }
+        await poll { enteredSlow.get() }
         harness.engine.emit(.ended, token: token)
         await poll { harness.controller.phase == .idle }
+        gate.signal()
+        #expect(await pending.value == .started)
+        await poll {
+            if case .waiting(let acquisition) = harness.controller.phase {
+                return acquisition.id == "ac_tr_3"
+            }
+            return false
+        }
+        #expect(harness.controller.queue.items.map(\.id) == ["tr_3"])
+        #expect(harness.controller.pendingPick == nil)
+    }
+
+    /// Checks Next on the last song pauses when the last pick failed.
+    @MainActor
+    @Test func nextWithFailedPickPauses() async throws {
+        let harness = try PlaybackHarness { request in
+            if request.path.hasSuffix("/rest/getSong") {
+                let id = requestID(request) ?? ""
+                if id == "tr_1" {
+                    return songResponse(id: id, contentType: "audio/flac", suffix: "flac")
+                }
+                return songResponse(id: id, contentType: "", suffix: "")
+            }
+            if request.path.hasSuffix("/rest/hsAcquire") {
+                return acquireResponse([searchingRow("ac_3", targetID: "tr_3")])
+            }
+            if request.path.hasSuffix("/rest/stream") {
+                return audioResponse()
+            }
+            return envelope("")
+        }
+        defer { harness.shutdown() }
+
+        harness.controller.play([song("tr_1")], startingAt: 0)
+        await poll { harness.engine.loadRecords.count == 1 }
+        let token = try #require(harness.engine.loadRecords.first).item.token
+        harness.engine.emit(.playing, token: token)
+        await poll { harness.controller.phase == .playing }
+
+        let target = Song(id: "tr_3", title: "Remote", availability: .remote)
+        let outcome = await harness.controller.pick([target], startingAt: 0, shuffled: false, source: nil)
+        #expect(outcome == .fetching)
+        await poll {
+            if case .waiting(let acquisition) = harness.controller.pendingPick?.state {
+                return acquisition.id == "ac_3"
+            }
+            return false
+        }
+        harness.controller.apply(.acquisitionUpdated(Acquisition(
+            id: "ac_3",
+            targetID: "tr_3",
+            state: .failed,
+            failureReason: .noCandidates
+        )))
+        await poll {
+            if case .failed(.acquisition(reason: .noCandidates, _)) = harness.controller.pendingPick?.state {
+                return true
+            }
+            return false
+        }
+
+        harness.controller.next()
+        await poll { harness.controller.phase == .paused }
+        #expect(harness.controller.queue.items.map(\.id) == ["tr_1"])
         #expect(harness.controller.pendingPick?.songID == "tr_3")
+    }
+
+    /// Checks picking the waiting song again keeps its fetch and takes the newer plan.
+    @MainActor
+    @Test func repickingWaitingSongKeepsItsFetch() async throws {
+        let storedTarget = Locked(false)
+        let harness = try PlaybackHarness { request in
+            if request.path.hasSuffix("/rest/getSong") {
+                let id = requestID(request) ?? ""
+                if id == "tr_3", !storedTarget.get() {
+                    return songResponse(id: id, contentType: "", suffix: "")
+                }
+                return songResponse(id: id, contentType: "audio/flac", suffix: "flac")
+            }
+            if request.path.hasSuffix("/rest/hsAcquire") {
+                return acquireResponse([searchingRow("ac_3", targetID: "tr_3")])
+            }
+            if request.path.hasSuffix("/rest/stream") {
+                return audioResponse()
+            }
+            return envelope("")
+        }
+        defer { harness.shutdown() }
+        let picked = Locked<[PlaySource]>([])
+        harness.controller.onPicked = { source in
+            picked.update { $0.append(source) }
+        }
+
+        harness.controller.play([song("tr_1")], startingAt: 0)
+        await poll { harness.engine.loadRecords.count == 1 }
+        let token = try #require(harness.engine.loadRecords.first).item.token
+        harness.engine.emit(.playing, token: token)
+        await poll { harness.controller.phase == .playing }
+
+        let remote = Song(id: "tr_3", title: "Remote", availability: .remote)
+        let first = await harness.controller.pick(
+            [song("tr_1"), remote],
+            startingAt: 1,
+            shuffled: false,
+            source: .album("al_1")
+        )
+        #expect(first == .fetching)
+        await poll {
+            if case .waiting(let acquisition) = harness.controller.pendingPick?.state {
+                return acquisition.id == "ac_3"
+            }
+            return false
+        }
+
+        let second = await harness.controller.pick(
+            [remote],
+            startingAt: 0,
+            shuffled: false,
+            source: .playlist("pl_1")
+        )
+        #expect(second == .fetching)
+        let acquires = harness.server.requests.filter { $0.path.hasSuffix("/rest/hsAcquire") }
+        #expect(acquires.count == 1)
+        #expect(harness.controller.phase == .playing)
 
         storedTarget.set(true)
         harness.controller.apply(.acquisitionUpdated(Acquisition(
@@ -506,6 +754,117 @@ struct ShuffleAndPickTests {
         #expect(harness.controller.queue.items.map(\.id) == ["tr_3"])
         #expect(harness.controller.queue.currentIndex == 0)
         #expect(harness.controller.pendingPick == nil)
+        #expect(picked.get() == [.playlist("pl_1")])
+        let requests = harness.server.requests
+        #expect(!requests.contains { $0.path.hasSuffix("/rest/hsAbandonAcquisition") })
+    }
+
+    /// Checks dropping a waiting pick does not abandon the fetch of a song that is playing.
+    @MainActor
+    @Test func droppedPickKeepsCurrentFetch() async throws {
+        let harness = try PlaybackHarness { request in
+            if request.path.hasSuffix("/rest/getSong") {
+                let id = requestID(request) ?? ""
+                if id == "tr_1" {
+                    return songResponse(id: id, contentType: "audio/flac", suffix: "flac")
+                }
+                return songResponse(id: id, contentType: "", suffix: "")
+            }
+            if request.path.hasSuffix("/rest/hsAcquire") {
+                let id = requestID(request) ?? ""
+                return acquireResponse([searchingRow("ac_\(id)", targetID: id)])
+            }
+            if request.path.hasSuffix("/rest/stream") {
+                return audioResponse()
+            }
+            return envelope("")
+        }
+        defer { harness.shutdown() }
+
+        let remote = Song(id: "tr_3", title: "Remote", availability: .remote)
+        harness.controller.play([remote], startingAt: 0)
+        await poll {
+            if case .waiting(let acquisition) = harness.controller.phase {
+                return acquisition.id == "ac_tr_3"
+            }
+            return false
+        }
+
+        // Picking the song that is still being fetched waits for the same song.
+        let first = await harness.controller.pick([remote], startingAt: 0, shuffled: false, source: nil)
+        #expect(first == .fetching)
+        await poll {
+            if case .waiting(let acquisition) = harness.controller.pendingPick?.state {
+                return acquisition.id == "ac_tr_3"
+            }
+            return false
+        }
+
+        // Picking another song drops that pick; the playing song keeps its fetch.
+        let other = Song(id: "tr_4", title: "Other", availability: .remote)
+        let second = await harness.controller.pick([other], startingAt: 0, shuffled: false, source: nil)
+        #expect(second == .fetching)
+        await poll {
+            if case .waiting(let acquisition) = harness.controller.pendingPick?.state {
+                return acquisition.id == "ac_tr_4"
+            }
+            return false
+        }
+        try? await Task.sleep(for: .milliseconds(80))
+        let requests = harness.server.requests
+        #expect(!requests.contains { $0.path.hasSuffix("/rest/hsAbandonAcquisition") })
+        #expect(harness.controller.pendingPick?.songID == "tr_4")
+    }
+
+    /// Checks Next keeps the fetch of a waiting pick it does not drop.
+    @MainActor
+    @Test func nextKeepsWaitingPicksFetch() async throws {
+        let abandonRequests = Locked(0)
+        let harness = try PlaybackHarness { request in
+            if request.path.hasSuffix("/rest/getSong") {
+                let id = requestID(request) ?? ""
+                if id == "tr_1" {
+                    return songResponse(id: id, contentType: "audio/flac", suffix: "flac")
+                }
+                return songResponse(id: id, contentType: "", suffix: "")
+            }
+            if request.path.hasSuffix("/rest/hsAcquire") {
+                let id = requestID(request) ?? ""
+                return acquireResponse([searchingRow("ac_\(id)", targetID: id)])
+            }
+            if request.path.hasSuffix("/rest/hsAbandonAcquisition") {
+                abandonRequests.update { $0 += 1 }
+            }
+            if request.path.hasSuffix("/rest/stream") {
+                return audioResponse()
+            }
+            return envelope("")
+        }
+        defer { harness.shutdown() }
+
+        let remote = Song(id: "tr_3", title: "Remote", availability: .remote)
+        harness.controller.play([remote, song("tr_1")], startingAt: 0)
+        await poll {
+            if case .waiting(let acquisition) = harness.controller.phase {
+                return acquisition.id == "ac_tr_3"
+            }
+            return false
+        }
+        let picked = await harness.controller.pick([remote], startingAt: 0, shuffled: false, source: nil)
+        #expect(picked == .fetching)
+        await poll {
+            if case .waiting(let acquisition) = harness.controller.pendingPick?.state {
+                return acquisition.id == "ac_tr_3"
+            }
+            return false
+        }
+
+        harness.controller.next()
+        await poll { harness.engine.loadRecords.count == 1 }
+        try? await Task.sleep(for: .milliseconds(80))
+        #expect(abandonRequests.get() == 0)
+        #expect(harness.controller.pendingPick?.songID == "tr_3")
+        #expect(harness.controller.queue.currentIndex == 1)
     }
 
     /// Checks a queue pick jumps at once to a stored song and remembers a
