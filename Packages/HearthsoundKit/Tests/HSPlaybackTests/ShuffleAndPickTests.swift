@@ -934,4 +934,82 @@ struct ShuffleAndPickTests {
         #expect(harness.controller.queue.items[2].id == "tr_3")
         #expect(harness.controller.pendingPick == nil)
     }
+
+    /// Checks an availability event updates every copy of a song in the queue.
+    @MainActor
+    @Test func availabilityEventUpdatesShuffledQueue() async throws {
+        let harness = try PlaybackHarness(shuffle: { $0.reversed() }, handler: storedHandler())
+        defer { harness.shutdown() }
+
+        let remote = Song(id: "tr_3", title: "Remote", availability: .remote)
+        let duplicate = Song(id: "tr_3", title: "Remote Again", availability: .remote)
+        harness.controller.play([remote, song("tr_1"), duplicate], startingAt: 1, shuffled: true)
+        // Shuffled once: the current song tr_1 first, the rest reversed.
+        #expect(harness.controller.queue.items.map(\.title) == ["Song tr_1", "Remote Again", "Remote"])
+        await poll { harness.engine.loadRecords.count == 1 }
+        let token = try #require(harness.engine.loadRecords.first).item.token
+        harness.engine.emit(.playing, token: token)
+        await poll { harness.controller.phase == .playing }
+
+        harness.controller.apply(.trackAvailability(songID: "tr_3", availability: .local))
+        #expect(harness.controller.queue.items.map(\.availability) == [.local, .local, .local])
+        #expect(harness.controller.queue.items.map(\.title) == ["Song tr_1", "Remote Again", "Remote"])
+
+        // Turning shuffle off restores the original order with both copies updated.
+        harness.controller.setShuffle(false)
+        #expect(harness.controller.queue.items.map(\.title) == ["Remote", "Song tr_1", "Remote Again"])
+        #expect(harness.controller.queue.items.map(\.availability) == [.local, .local, .local])
+        #expect(harness.controller.queue.currentIndex == 1)
+    }
+
+    /// Checks an availability event reaches another song in a waiting pick's list.
+    @MainActor
+    @Test func availabilityEventReachesWaitingPickList() async throws {
+        let storedTarget = Locked(false)
+        let harness = try PlaybackHarness { request in
+            if request.path.hasSuffix("/rest/getSong") {
+                let id = requestID(request) ?? ""
+                if id == "tr_3", !storedTarget.get() {
+                    return songResponse(id: id, contentType: "", suffix: "")
+                }
+                return songResponse(id: id, contentType: "audio/flac", suffix: "flac")
+            }
+            if request.path.hasSuffix("/rest/hsAcquire") {
+                return acquireResponse([searchingRow("ac_3", targetID: "tr_3")])
+            }
+            if request.path.hasSuffix("/rest/stream") {
+                return audioResponse()
+            }
+            return envelope("")
+        }
+        defer { harness.shutdown() }
+
+        harness.controller.play([song("tr_1")], startingAt: 0)
+        await poll { harness.engine.loadRecords.count == 1 }
+        let token = try #require(harness.engine.loadRecords.first).item.token
+        harness.engine.emit(.playing, token: token)
+        await poll { harness.controller.phase == .playing }
+
+        let remote = Song(id: "tr_3", title: "Remote", availability: .remote)
+        let other = Song(id: "tr_4", title: "Other", availability: .remote)
+        let outcome = await harness.controller.pick([remote, other], startingAt: 0, shuffled: false, source: nil)
+        #expect(outcome == .fetching)
+        await poll {
+            if case .waiting(let acquisition) = harness.controller.pendingPick?.state {
+                return acquisition.id == "ac_3"
+            }
+            return false
+        }
+
+        harness.controller.apply(.trackAvailability(songID: "tr_4", availability: .cached))
+        storedTarget.set(true)
+        harness.controller.apply(.acquisitionUpdated(Acquisition(
+            id: "ac_3",
+            targetID: "tr_3",
+            state: .completed
+        )))
+        await poll { harness.engine.loadRecords.count == 2 }
+        #expect(harness.controller.queue.items.map(\.id) == ["tr_3", "tr_4"])
+        #expect(harness.controller.queue.items.map(\.availability) == [.remote, .cached])
+    }
 }

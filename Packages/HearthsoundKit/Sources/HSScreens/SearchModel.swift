@@ -114,7 +114,7 @@ package final class SearchModel {
                   let index = songs.firstIndex(where: { $0.id == songID })
             else { return }
             var updated = songs
-            updated[index] = Self.updating(songs[index], availability: availability)
+            updated[index] = songs[index].withAvailability(availability)
             state = .results(updated)
         case .acquisitionUpdated(let acquisition):
             let id = acquisition.targetID
@@ -134,7 +134,7 @@ package final class SearchModel {
                 availability = .acquiring
                 acquisitions[id] = acquisition
             }
-            updated[index] = Self.updating(songs[index], availability: availability)
+            updated[index] = songs[index].withAvailability(availability)
             state = .results(updated)
         default:
             break
@@ -207,21 +207,5 @@ package final class SearchModel {
             guard expected == generation else { return }
             state = .failed
         }
-    }
-
-    /// Returns a copy of a song with a new availability.
-    private static func updating(_ song: Song, availability: Availability) -> Song {
-        Song(
-            id: song.id,
-            title: song.title,
-            artists: song.artists,
-            albumID: song.albumID,
-            albumTitle: song.albumTitle,
-            duration: song.duration,
-            availability: availability,
-            inLibrary: song.inLibrary,
-            isExplicit: song.isExplicit,
-            hasImage: song.hasImage
-        )
     }
 }

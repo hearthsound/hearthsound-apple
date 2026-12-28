@@ -274,6 +274,25 @@ public struct Song: Codable, Hashable, Sendable, Identifiable {
         self.isExplicit = isExplicit
         self.hasImage = hasImage
     }
+
+    /// Returns a copy of the song with a new availability.
+    ///
+    /// - Parameter availability: The server's stored state.
+    /// - Returns: A song with every other field unchanged.
+    package func withAvailability(_ availability: Availability) -> Song {
+        Song(
+            id: id,
+            title: title,
+            artists: artists,
+            albumID: albumID,
+            albumTitle: albumTitle,
+            duration: duration,
+            availability: availability,
+            inLibrary: inLibrary,
+            isExplicit: isExplicit,
+            hasImage: hasImage
+        )
+    }
 }
 
 /// The quality of a stored audio file.

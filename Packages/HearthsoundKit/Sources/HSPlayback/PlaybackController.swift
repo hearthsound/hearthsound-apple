@@ -721,12 +721,43 @@ public final class PlaybackController: MediaCommandHandling {
         media.commands = nil
     }
 
-    /// Applies one server event to the acquisition flows.
+    /// Applies one server event to the playback queues and the acquisition flows.
     ///
     /// - Parameter event: The event to apply.
     package func apply(_ event: ServerEvent) {
+        if case .trackAvailability(let songID, let availability) = event {
+            updateAvailability(availability, songID: songID)
+        }
         acquisition.apply(event)
         pendingAcquisition.apply(event)
+    }
+
+    /// Updates every copy of a song in the queue and in a waiting pick's list.
+    ///
+    /// - Parameters:
+    ///   - availability: The song's new stored state.
+    ///   - songID: The song's client id.
+    private func updateAvailability(_ availability: Availability, songID: String) {
+        let matches: (Song) -> Bool = { $0.id == songID && $0.availability != availability }
+        if original.contains(where: matches) {
+            for index in original.indices where matches(original[index]) {
+                original[index] = original[index].withAvailability(availability)
+            }
+        }
+        if queue.items.contains(where: matches) {
+            var items = queue.items
+            for index in items.indices where matches(items[index]) {
+                items[index] = items[index].withAvailability(availability)
+            }
+            queue.items = items
+        }
+        if case .newQueue(var songs, let originalIndex, let shuffled, let source) = pendingPlan,
+           songs.contains(where: matches) {
+            for index in songs.indices where matches(songs[index]) {
+                songs[index] = songs[index].withAvailability(availability)
+            }
+            pendingPlan = .newQueue(songs: songs, originalIndex: originalIndex, shuffled: shuffled, source: source)
+        }
     }
 
     /// Asks the acquisition flows to resync with the server after lost events.
