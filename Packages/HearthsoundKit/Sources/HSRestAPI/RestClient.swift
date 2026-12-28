@@ -75,16 +75,33 @@ package struct AlbumPage: Sendable, Hashable {
     package let albums: [Album]
     /// How many rows the server sent, including unusable ones.
     package let rowCount: Int
+    /// Each album's creation date, by album id, when the server stated one.
+    ///
+    /// Recently Added keeps the albums created within the last week, which
+    /// the album row does not carry.
+    package let created: [String: Date]
 
     /// Creates an album page.
     ///
     /// - Parameters:
     ///   - albums: The usable albums on the page.
     ///   - rowCount: How many rows the server sent.
-    package init(albums: [Album], rowCount: Int) {
+    ///   - created: Each album's creation date, by album id.
+    package init(albums: [Album], rowCount: Int, created: [String: Date] = [:]) {
         self.albums = albums
         self.rowCount = rowCount
+        self.created = created
     }
+}
+
+/// The value a feedback write records.
+package enum FeedbackValue: String, Sendable {
+    /// The caller likes the entity.
+    case like
+    /// The caller dislikes the entity.
+    case dislike
+    /// The caller has no opinion.
+    case none
 }
 
 /// What the server's vendor `hsGetServerInfo` endpoint reports.
@@ -313,59 +330,284 @@ package struct RestClient: Sendable {
                 name: row.name ?? "",
                 songCount: row.songCount ?? 0,
                 duration: row.duration ?? 0,
-                changed: row.changed ?? ""
+                changed: row.changed ?? "",
+                covers: row.hearthsound?.covers ?? [],
+                generatedBy: row.hearthsound?.generatedBy,
+                expiresAt: row.hearthsound?.expiresAt.map {
+                    Date(timeIntervalSince1970: Double($0) / 1000)
+                }
             )
         }
     }
 
-    /// Reads one page of albums in alphabetical order.
+    /// Reads one page of albums in a chosen order.
     ///
     /// - Parameters:
+    ///   - order: The sort order or genre the list is in.
     ///   - offset: How many albums to skip.
     ///   - count: The page size, at most 500.
-    /// - Returns: The albums on the page and how many rows the server sent.
+    /// - Returns: The albums on the page, how many rows the server sent, and
+    ///   each album's creation date.
     /// - Throws: `HSError` when the request fails.
-    package func albums(offset: Int = 0, count: Int = 500) async throws -> AlbumPage {
-        let body = try await send(connection.rest("getAlbumList2", [
-            ("type", "alphabeticalByName"),
-            ("size", String(count)),
-            ("offset", String(offset)),
-            ("musicFolderId", "1"),
-        ]))
-        let rows = body.albumList2?.album ?? []
-        let albums = rows.compactMap { row -> Album? in
-            guard let id = row.id else { return nil }
-            let edition = row.version.flatMap { $0.isEmpty ? nil : $0 }
-            let year = row.year.flatMap { $0 > 0 ? $0 : nil }
-            let artists = row.artists?.compactMap(\.id) ?? []
-            return Album(
-                id: id,
-                title: row.name ?? "",
-                artistLine: row.displayArtist ?? row.artist ?? "",
-                edition: edition,
-                year: year,
-                sortName: row.sortName,
-                artistIDs: artists
-            )
+    package func albums(
+        _ order: AlbumOrder = .sorted(.name),
+        offset: Int = 0,
+        count: Int = 500
+    ) async throws -> AlbumPage {
+        var params: [(String, String)] = []
+        switch order {
+        case .genre(let name):
+            params.append(("type", "byGenre"))
+            params.append(("genre", name))
+        case .sorted(let sort):
+            params.append(("type", Self.albumListType(sort)))
+            if sort == .year {
+                params.append(("fromYear", "9999"))
+                params.append(("toYear", "1"))
+            }
         }
-        return AlbumPage(albums: albums, rowCount: rows.count)
+        params.append(("size", String(count)))
+        params.append(("offset", String(offset)))
+        params.append(("musicFolderId", "1"))
+        let body = try await send(connection.rest("getAlbumList2", params))
+        let rows = body.albumList2?.album ?? []
+        let albums = rows.compactMap(Self.album(from:))
+        var created: [String: Date] = [:]
+        for row in rows {
+            guard let id = row.id, let date = Self.date(from: row.created) else { continue }
+            created[id] = date
+        }
+        return AlbumPage(albums: albums, rowCount: rows.count, created: created)
     }
 
     /// Lists the artists the caller may see.
     ///
+    /// - Parameter sort: The order to list the artists in.
     /// - Returns: The artists in the server's order, each with its index group.
     /// - Throws: `HSError` when the request fails.
-    package func artists() async throws -> [Artist] {
-        let body = try await send(connection.rest("getArtists", [("musicFolderId", "1")]))
+    package func artists(sort: ArtistSort = .name) async throws -> [Artist] {
+        var params: [(String, String)] = [("musicFolderId", "1")]
+        if sort != .name {
+            params.append(("sort", sort.rawValue))
+        }
+        let body = try await send(connection.rest("getArtists", params))
         var result: [Artist] = []
         for index in body.artists?.index ?? [] {
             let title = index.name ?? "#"
             for row in index.artist ?? [] {
                 guard let id = row.id else { continue }
-                result.append(Artist(id: id, name: row.name ?? "", indexTitle: title))
+                result.append(Artist(
+                    id: id,
+                    name: row.name ?? "",
+                    indexTitle: title,
+                    inLibrary: row.hearthsound?.inLibrary ?? true
+                ))
             }
         }
         return result
+    }
+
+    /// Lists the genres of the library and their counts.
+    ///
+    /// - Returns: The genres in the server's order.
+    /// - Throws: `HSError` when the request fails.
+    package func genres() async throws -> [Genre] {
+        let body = try await send(connection.rest("getGenres", [("musicFolderId", "1")]))
+        return (body.genres?.genre ?? []).compactMap { row in
+            guard let name = row.value, !name.isEmpty else { return nil }
+            return Genre(
+                name: name,
+                songCount: row.songCount ?? 0,
+                albumCount: row.albumCount ?? 0
+            )
+        }
+    }
+
+    /// Lists the caller's liked albums and artists.
+    ///
+    /// - Returns: The liked albums and liked artists, in the server's order.
+    /// - Throws: `HSError` when the request fails.
+    package func starred() async throws -> (albums: [Album], artists: [Artist]) {
+        let body = try await send(connection.rest("getStarred2", [("musicFolderId", "1")]))
+        let albums = (body.starred2?.album ?? []).compactMap(Self.album(from:))
+        let artists = (body.starred2?.artist ?? []).compactMap { row -> Artist? in
+            guard let id = row.id else { return nil }
+            return Artist(
+                id: id,
+                name: row.name ?? "",
+                indexTitle: "#",
+                inLibrary: row.hearthsound?.inLibrary ?? true
+            )
+        }
+        return (albums, artists)
+    }
+
+    /// Draws random songs from the personal library.
+    ///
+    /// - Parameter count: How many songs to draw, at most 500.
+    /// - Returns: The drawn songs, in the server's order.
+    /// - Throws: `HSError` when the request fails.
+    package func randomSongs(count: Int) async throws -> [Song] {
+        let body = try await send(connection.rest("getRandomSongs", [
+            ("size", String(count)),
+            ("musicFolderId", "1"),
+        ]))
+        return (body.randomSongs?.song ?? []).compactMap(Self.song(from:))
+    }
+
+    /// Lists the albums a listening service recommends.
+    ///
+    /// - Parameter count: How many albums, 1 through 100.
+    /// - Returns: The recommended albums.
+    /// - Throws: `HSError` when the request fails.
+    package func recommendedAlbums(count: Int) async throws -> [Album] {
+        let body = try await send(connection.rest("hsGetRecommendedAlbums", [
+            ("size", String(count)),
+        ]))
+        return (body.recommendedAlbums?.album ?? []).compactMap(Self.album(from:))
+    }
+
+    /// Lists albums by artists similar to the caller's most recent play.
+    ///
+    /// - Parameter count: How many albums, 1 through 100.
+    /// - Returns: The albums and the seed artist's name, when one is named.
+    /// - Throws: `HSError` when the request fails.
+    package func similarArtistAlbums(count: Int) async throws -> (albums: [Album], seedName: String?) {
+        let body = try await send(connection.rest("hsGetSimilarArtistAlbums", [
+            ("size", String(count)),
+        ]))
+        let albums = (body.similarArtistAlbums?.album ?? []).compactMap(Self.album(from:))
+        let name = body.similarArtistAlbums?.seedArtist?.name
+        return (albums, name.flatMap { $0.isEmpty ? nil : $0 })
+    }
+
+    /// Records the caller's like, dislike or lack of opinion of an entity.
+    ///
+    /// - Parameters:
+    ///   - id: The entity's client id.
+    ///   - value: The opinion to record.
+    /// - Throws: `HSError` when the request fails or the server refuses the id.
+    package func setFeedback(id: String, value: FeedbackValue) async throws {
+        let body = try await send(connection.rest("hsSetFeedback", [
+            ("id", id),
+            ("value", value.rawValue),
+        ]))
+        try Self.checkBulkResult(body, id: id)
+    }
+
+    /// Adds an entity to the caller's library or removes it.
+    ///
+    /// - Parameters:
+    ///   - inLibrary: Whether the library should hold the entity.
+    ///   - id: The entity's client id.
+    /// - Throws: `HSError` when the request fails or the server refuses the id.
+    package func setInLibrary(_ inLibrary: Bool, id: String) async throws {
+        let body = try await send(connection.rest(inLibrary ? "hsSave" : "hsUnsave", [
+            ("id", id),
+        ]))
+        try Self.checkBulkResult(body, id: id)
+    }
+
+    /// Records the caller's rating of an entity.
+    ///
+    /// - Parameters:
+    ///   - rating: The rating from 0 to 5; 0 clears it.
+    ///   - id: The entity's client id.
+    /// - Throws: `HSError` when the request fails.
+    package func setRating(_ rating: Int, id: String) async throws {
+        _ = try await send(connection.rest("setRating", [
+            ("id", id),
+            ("rating", String(rating)),
+        ]))
+    }
+
+    /// The server's `getAlbumList2` type for one album sort.
+    private static func albumListType(_ sort: AlbumSort) -> String {
+        switch sort {
+        case .name: return "alphabeticalByName"
+        case .artist: return "alphabeticalByArtist"
+        case .newest: return "newest"
+        case .recent: return "recent"
+        case .frequent: return "frequent"
+        case .highest: return "highest"
+        case .starred: return "starred"
+        case .year: return "byYear"
+        case .random: return "random"
+        }
+    }
+
+    /// Maps one album row of any REST listing to the album model.
+    private static func album(from row: AlbumRow) -> Album? {
+        guard let id = row.id else { return nil }
+        let edition = row.version.flatMap { $0.isEmpty ? nil : $0 }
+        let year = row.year.flatMap { $0 > 0 ? $0 : nil }
+        let artists = row.artists?.compactMap(\.id) ?? []
+        return Album(
+            id: id,
+            title: row.name ?? "",
+            artistLine: row.displayArtist ?? row.artist ?? "",
+            edition: edition,
+            year: year,
+            sortName: row.sortName,
+            artistIDs: artists,
+            inLibrary: row.hearthsound?.inLibrary ?? true,
+            albumType: nil
+        )
+    }
+
+    /// Parses an RFC 3339 timestamp with, then without, fractional seconds.
+    private static func date(from text: String?) -> Date? {
+        guard let text, !text.isEmpty else { return nil }
+        if let date = try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(text) {
+            return date
+        }
+        return try? Date.ISO8601FormatStyle(includingFractionalSeconds: false).parse(text)
+    }
+
+    /// Maps one song row of any REST listing to the song model.
+    private static func song(from row: ChildRow) -> Song? {
+        guard let id = row.id else { return nil }
+        var artists: [ArtistCredit] = (row.artists ?? []).compactMap { credit in
+            guard let name = credit.name, !name.isEmpty else { return nil }
+            return ArtistCredit(id: credit.id ?? "", name: name)
+        }
+        if artists.isEmpty, let name = row.artist, !name.isEmpty {
+            artists = [ArtistCredit(id: row.artistId ?? "", name: name)]
+        }
+        let vendor = row.hearthsound
+        let availability: Availability
+        if let state = vendor?.availability, !state.isEmpty {
+            availability = Availability(rawValue: state)
+        } else if row.contentType?.isEmpty == false {
+            availability = .local
+        } else {
+            availability = .remote
+        }
+        let hasStar = !(row.starred ?? "").isEmpty
+        return Song(
+            id: id,
+            title: row.title ?? "",
+            artists: artists,
+            albumID: row.albumId.flatMap { $0.isEmpty ? nil : $0 },
+            albumTitle: row.album.flatMap { $0.isEmpty ? nil : $0 },
+            duration: row.duration.map { TimeInterval($0) },
+            availability: availability,
+            inLibrary: vendor?.inLibrary ?? true,
+            isExplicit: row.explicitStatus == "explicit",
+            hasImage: true,
+            feedback: Feedback(
+                isLiked: hasStar,
+                isDisliked: vendor?.disliked ?? false,
+                rating: row.userRating ?? 0
+            )
+        )
+    }
+
+    /// Throws when a bulk write's answer reports the id as failed.
+    private static func checkBulkResult(_ body: SubsonicBody, id: String) throws {
+        if let failure = body.bulkResult?.failed?.first(where: { $0.id == id }) {
+            throw HSError.invalid(detail: failure.reason)
+        }
     }
 
     /// Reports that a song started or that a play should be recorded.
@@ -613,6 +855,12 @@ private struct SubsonicBody: Decodable {
     let playlists: PlaylistsContainer?
     let albumList2: AlbumListContainer?
     let artists: ArtistsContainer?
+    let genres: GenresContainer?
+    let starred2: Starred2Container?
+    let randomSongs: RandomSongsContainer?
+    let recommendedAlbums: RecommendedAlbumsContainer?
+    let similarArtistAlbums: SimilarArtistAlbumsContainer?
+    let bulkResult: BulkResultBody?
 }
 
 /// The `error` member of a failed envelope.
@@ -699,6 +947,13 @@ private struct AcquisitionRow: Decodable {
     }
 }
 
+/// The vendor `hearthsound` member of a track, album or artist row.
+private struct VendorMember: Decodable {
+    let availability: String?
+    let inLibrary: Bool?
+    let disliked: Bool?
+}
+
 /// The `playlists` member of `getPlaylists`.
 private struct PlaylistsContainer: Decodable {
     let playlist: [PlaylistRow]?
@@ -711,6 +966,14 @@ private struct PlaylistRow: Decodable {
     let songCount: Int?
     let duration: Double?
     let changed: String?
+    let hearthsound: PlaylistVendorRow?
+}
+
+/// The vendor `hearthsound` member of a playlist row.
+private struct PlaylistVendorRow: Decodable {
+    let covers: [String]?
+    let generatedBy: String?
+    let expiresAt: Int64?
 }
 
 /// The `albumList2` member of `getAlbumList2`.
@@ -718,7 +981,7 @@ private struct AlbumListContainer: Decodable {
     let album: [AlbumRow]?
 }
 
-/// One row of `getAlbumList2`.
+/// One album row of any REST listing.
 private struct AlbumRow: Decodable {
     let id: String?
     let name: String?
@@ -728,6 +991,8 @@ private struct AlbumRow: Decodable {
     let year: Int?
     let sortName: String?
     let artists: [AlbumArtistRow]?
+    let created: String?
+    let hearthsound: VendorMember?
 }
 
 /// One credited artist of an album row.
@@ -746,10 +1011,85 @@ private struct ArtistIndexRow: Decodable {
     let artist: [ArtistRow]?
 }
 
-/// One row of `getArtists`.
+/// One artist row of `getArtists` or `getStarred2`.
 private struct ArtistRow: Decodable {
     let id: String?
     let name: String?
+    let hearthsound: VendorMember?
+}
+
+/// The `genres` member of `getGenres`.
+private struct GenresContainer: Decodable {
+    let genre: [GenreRow]?
+}
+
+/// One row of `getGenres`.
+private struct GenreRow: Decodable {
+    let value: String?
+    let songCount: Int?
+    let albumCount: Int?
+}
+
+/// The `starred2` member of `getStarred2`.
+private struct Starred2Container: Decodable {
+    let artist: [ArtistRow]?
+    let album: [AlbumRow]?
+}
+
+/// The `randomSongs` member of `getRandomSongs`.
+private struct RandomSongsContainer: Decodable {
+    let song: [ChildRow]?
+}
+
+/// One song row of a REST listing.
+private struct ChildRow: Decodable {
+    let id: String?
+    let title: String?
+    let artist: String?
+    let artistId: String?
+    let artists: [ArtistCreditRow]?
+    let album: String?
+    let albumId: String?
+    let duration: Int?
+    let contentType: String?
+    let explicitStatus: String?
+    let starred: String?
+    let userRating: Int?
+    let hearthsound: VendorMember?
+}
+
+/// One credited artist of a song row.
+private struct ArtistCreditRow: Decodable {
+    let id: String?
+    let name: String?
+}
+
+/// The `recommendedAlbums` member of `hsGetRecommendedAlbums`.
+private struct RecommendedAlbumsContainer: Decodable {
+    let album: [AlbumRow]?
+}
+
+/// The `similarArtistAlbums` member of `hsGetSimilarArtistAlbums`.
+private struct SimilarArtistAlbumsContainer: Decodable {
+    let album: [AlbumRow]?
+    let seedArtist: SeedArtistRow?
+}
+
+/// The `seedArtist` member of `hsGetSimilarArtistAlbums`.
+private struct SeedArtistRow: Decodable {
+    let name: String?
+}
+
+/// The `bulkResult` member of `hsSetFeedback`, `hsSave` and `hsUnsave`.
+private struct BulkResultBody: Decodable {
+    let applied: [String]?
+    let failed: [BulkFailureRow]?
+}
+
+/// One id a bulk write refused.
+private struct BulkFailureRow: Decodable {
+    let id: String?
+    let reason: String?
 }
 
 /// The `serverInfo` member of `hsGetServerInfo`.

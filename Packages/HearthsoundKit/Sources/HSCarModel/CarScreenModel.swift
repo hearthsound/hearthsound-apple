@@ -145,7 +145,7 @@ package final class CarScreenModel {
                 songs,
                 startingAt: startIndex,
                 shuffled: false,
-                source: source(for: collection, song: song)
+                source: collection.playSource(startingAt: song)
             )
         case .shuffle:
             guard case .songs(let collection, _) = route,
@@ -153,14 +153,12 @@ package final class CarScreenModel {
                   let songs = stored,
                   !songs.isEmpty
             else { return nil }
-            let storedIndices = songs.indices.filter { songs[$0].availability.isStored }
-            let pool = storedIndices.isEmpty ? Array(songs.indices) : storedIndices
-            let start = pool.randomElement() ?? 0
+            let start = PlaybackController.shuffleStart(in: songs)
             return await playback.pick(
                 songs,
                 startingAt: start,
                 shuffled: true,
-                source: shuffleSource(for: collection)
+                source: collection.playSource(startingAt: nil)
             )
         }
     }
@@ -344,33 +342,4 @@ package final class CarScreenModel {
         return nil
     }
 
-    // MARK: - Sources
-
-    /// Where a song row's queue came from, for Recently Played.
-    private func source(for collection: SongCollection, song: Song) -> PlaySource? {
-        switch collection {
-        case .playlist(let id):
-            return .playlist(id)
-        case .album(let id):
-            return .album(id)
-        case .artist(let id):
-            return .artist(id)
-        case .liked:
-            return .track(song.id)
-        }
-    }
-
-    /// Where a Shuffle row's queue came from; Liked Songs records nothing.
-    private func shuffleSource(for collection: SongCollection) -> PlaySource? {
-        switch collection {
-        case .playlist(let id):
-            return .playlist(id)
-        case .album(let id):
-            return .album(id)
-        case .artist(let id):
-            return .artist(id)
-        case .liked:
-            return nil
-        }
-    }
 }

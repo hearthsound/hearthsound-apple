@@ -26,19 +26,49 @@ package final class LibrarySync {
         case recent
         /// One song list.
         case songs(SongCollection)
+        /// One album's page and its tracks.
+        case album(String)
+        /// One artist's page and its top songs.
+        case artist(String)
+        /// One album list, in the chosen order.
+        case albumList(AlbumOrder)
+        /// One artist list, in the chosen order.
+        case artistList(ArtistSort)
+        /// The genre list.
+        case genres
+        /// One Home shelf's source.
+        case home(HomeSection)
+        /// One Home section's full list.
+        case homeList(HomeSection)
     }
+
+    /// The number of items one Home shelf asks for.
+    package static let homeShelfSize = 20
+    /// The number of albums a Home long list or random draw asks for.
+    package static let homeLongListSize = 100
+    /// How far back the Recently Added window reaches.
+    package static let recentlyAddedWindow: TimeInterval = 7 * 24 * 60 * 60
+    /// The page size of a paged album list.
+    private static let albumPageSize = 500
+    /// The page size of a full Home album list.
+    private static let homePageSize = 500
 
     /// Called when the server rejects the credential.
     package var onUnauthorized: (() -> Void)?
+    /// Called when the debounced library change refresh starts.
+    package var onLibraryChanged: (() -> Void)?
 
     private var native: NativeAPI
     private var rest: RestClient
     private let store: LibraryStore
     private let clock: any HSTiming
+    private let now: @Sendable () -> Date
     private var refreshTask: Task<Void, Never>?
     private var refreshPending = false
     private var libraryChangedTask: Task<Void, Never>?
     private var isStopped = false
+    private var starredTask: Task<Result<(albums: [Album], artists: [Artist]), HSError>, Never>?
+    private var starredToken: UUID?
 
     /// Creates a sync over the current clients and the library store.
     ///
@@ -47,16 +77,19 @@ package final class LibrarySync {
     ///   - rest: The REST client.
     ///   - store: The local library database.
     ///   - clock: The clock for the library change debounce.
+    ///   - now: The current time, for the Recently Added window.
     package init(
         native: NativeAPI,
         rest: RestClient,
         store: LibraryStore,
-        clock: any HSTiming = SystemTiming()
+        clock: any HSTiming = SystemTiming(),
+        now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.native = native
         self.rest = rest
         self.store = store
         self.clock = clock
+        self.now = now
     }
 
     /// Replaces the API clients after a key change.
@@ -81,6 +114,9 @@ package final class LibrarySync {
         refreshTask = nil
         libraryChangedTask?.cancel()
         libraryChangedTask = nil
+        starredTask?.cancel()
+        starredTask = nil
+        starredToken = nil
     }
 
     /// Fetches and stores one part of the library.
@@ -101,13 +137,7 @@ package final class LibrarySync {
                 return error
             }
         case .albums:
-            do {
-                let albums = try await fetchAllAlbums()
-                await store.replaceAlbums(albums)
-                return nil
-            } catch {
-                return report(error)
-            }
+            return await refreshAlbumList()
         case .artists:
             do {
                 let artists = try await rest.artists()
@@ -127,6 +157,26 @@ package final class LibrarySync {
         case .songs(let collection):
             let revision = await playlistRevision(for: collection)
             return await refreshSongs(collection, revision: revision)
+        case .album(let id):
+            return await refreshAlbumPage(id)
+        case .artist(let id):
+            return await refreshArtistPage(id)
+        case .albumList(let order):
+            return await refreshAlbumList(order)
+        case .artistList(let sort):
+            return await refreshArtistList(sort)
+        case .genres:
+            do {
+                let genres = try await rest.genres()
+                await store.replacePage(genres, key: .genres)
+                return nil
+            } catch {
+                return report(error)
+            }
+        case .home(let section):
+            return await refreshHome(section)
+        case .homeList(let section):
+            return await refreshHomeList(section)
         }
     }
 
@@ -224,22 +274,348 @@ package final class LibrarySync {
         _ = error
     }
 
-    /// Fetches one page after another until the last page is not full.
+    /// Fetches and stores the alphabetical album list.
+    private func refreshAlbumList() async -> HSError? {
+        do {
+            let albums = try await fetchAllAlbums(order: .sorted(.name))
+            await store.replaceAlbums(albums)
+            return nil
+        } catch {
+            return report(error)
+        }
+    }
+
+    /// Fetches and stores one album list in a chosen order.
+    ///
+    /// The alphabetical order is the existing album table; random is one
+    /// request, never paged, because each page would be a new draw; every
+    /// other order pages by 500 to the end into its own page.
+    private func refreshAlbumList(_ order: AlbumOrder) async -> HSError? {
+        guard !isStopped else { return nil }
+        if order == .sorted(.name) {
+            return await refreshAlbumList()
+        }
+        do {
+            let albums: [Album]
+            if order == .sorted(.random) {
+                let page = try await rest.albums(order, offset: 0, count: Self.albumPageSize)
+                albums = page.albums
+            } else {
+                albums = try await fetchAllAlbums(order: order)
+            }
+            await store.replacePage(albums, key: .albums(order))
+            return nil
+        } catch {
+            return report(error)
+        }
+    }
+
+    /// Fetches and stores one artist list in a chosen order.
+    private func refreshArtistList(_ sort: ArtistSort) async -> HSError? {
+        guard !isStopped else { return nil }
+        if sort == .name {
+            return await refresh(.artists)
+        }
+        do {
+            let artists = try await rest.artists(sort: sort)
+            await store.replacePage(artists, key: .artists(sort))
+            return nil
+        } catch {
+            return report(error)
+        }
+    }
+
+    /// Fetches and stores one album's page and its tracks.
+    private func refreshAlbumPage(_ id: String) async -> HSError? {
+        guard !isStopped else { return nil }
+        do {
+            let page = try await native.albumPage(id: id)
+            await store.replacePage(page.detail, key: .album(id))
+            await store.replaceSongs(page.songs, in: .album(id), revision: nil)
+            return nil
+        } catch {
+            return report(error)
+        }
+    }
+
+    /// Fetches and stores one artist's page and its top songs.
+    ///
+    /// The top songs land in the artist preview collection the page draws.
+    private func refreshArtistPage(_ id: String) async -> HSError? {
+        guard !isStopped else { return nil }
+        do {
+            let page = try await native.artistPage(id: id)
+            await store.replacePage(page.detail, key: .artist(id))
+            await store.replaceSongs(page.topSongs, in: .artistPreview(id), revision: nil)
+            return nil
+        } catch {
+            return report(error)
+        }
+    }
+
+    /// Fetches and stores one Home shelf's source.
+    ///
+    /// Liked albums and liked artists share one starred read that stores both
+    /// full lists. Recently Played, Generated Playlists, Liked Songs and
+    /// Random Songs refresh their own store parts instead of a shelf page.
+    private func refreshHome(_ section: HomeSection) async -> HSError? {
+        guard !isStopped else { return nil }
+        switch section {
+        case .recentlyPlayed:
+            return await refresh(.recent)
+        case .generatedPlaylists:
+            return await refresh(.playlists)
+        case .likedSongs:
+            return await refreshSongs(.liked, revision: nil)
+        case .randomSongs:
+            return await refreshSongs(.random, revision: nil)
+        case .likedAlbums, .likedArtists:
+            switch await starred() {
+            case .failure(let error):
+                return error
+            case .success(let lists):
+                await store.replacePage(
+                    HomeShelf(items: lists.albums.map { .album($0) }),
+                    key: .home(.likedAlbums)
+                )
+                await store.replacePage(
+                    HomeShelf(items: lists.artists.map { .artist($0) }),
+                    key: .home(.likedArtists)
+                )
+                return nil
+            }
+        case .recommendedAlbums:
+            do {
+                let albums = try await rest.recommendedAlbums(count: Self.homeShelfSize)
+                await store.replacePage(
+                    HomeShelf(items: albums.prefix(Self.homeShelfSize).map { .album($0) }),
+                    key: .home(section)
+                )
+                return nil
+            } catch {
+                return report(error)
+            }
+        case .becauseYouListen:
+            do {
+                let result = try await rest.similarArtistAlbums(count: Self.homeShelfSize)
+                await store.replacePage(
+                    HomeShelf(
+                        items: result.albums.prefix(Self.homeShelfSize).map { .album($0) },
+                        seedName: result.seedName
+                    ),
+                    key: .home(section)
+                )
+                return nil
+            } catch {
+                return report(error)
+            }
+        case .recentlyAdded:
+            do {
+                let page = try await rest.albums(.sorted(.newest), offset: 0, count: Self.homeShelfSize)
+                let albums = Self.withinRecentlyAddedWindow(
+                    page.albums,
+                    created: page.created,
+                    now: now()
+                )
+                await store.replacePage(
+                    HomeShelf(items: albums.prefix(Self.homeShelfSize).map { .album($0) }),
+                    key: .home(section)
+                )
+                return nil
+            } catch {
+                return report(error)
+            }
+        case .mostPlayed, .highestRated, .randomAlbums:
+            let sort: AlbumSort
+            switch section {
+            case .mostPlayed: sort = .frequent
+            case .highestRated: sort = .highest
+            default: sort = .random
+            }
+            do {
+                let page = try await rest.albums(.sorted(sort), offset: 0, count: Self.homeShelfSize)
+                await store.replacePage(
+                    HomeShelf(items: page.albums.prefix(Self.homeShelfSize).map { .album($0) }),
+                    key: .home(section)
+                )
+                return nil
+            } catch {
+                return report(error)
+            }
+        }
+    }
+
+    /// Fetches and stores one Home section's full list.
+    ///
+    /// Recommended, similar and random albums ask for 100 in one request.
+    /// Recently Added, Most Played and Highest Rated page by 500 to the end,
+    /// and Recently Added stops at the first page with no album of the last
+    /// week. Every other section answers whole from its shelf source, so it
+    /// has no separate list.
+    private func refreshHomeList(_ section: HomeSection) async -> HSError? {
+        guard !isStopped else { return nil }
+        switch section {
+        case .recommendedAlbums:
+            do {
+                let albums = try await rest.recommendedAlbums(count: Self.homeLongListSize)
+                await store.replacePage(
+                    HomeShelf(items: albums.map { .album($0) }),
+                    key: .homeList(section)
+                )
+                return nil
+            } catch {
+                return report(error)
+            }
+        case .becauseYouListen:
+            do {
+                let result = try await rest.similarArtistAlbums(count: Self.homeLongListSize)
+                await store.replacePage(
+                    HomeShelf(items: result.albums.map { .album($0) }, seedName: result.seedName),
+                    key: .homeList(section)
+                )
+                return nil
+            } catch {
+                return report(error)
+            }
+        case .randomAlbums:
+            do {
+                let page = try await rest.albums(
+                    .sorted(.random),
+                    offset: 0,
+                    count: Self.homeLongListSize
+                )
+                await store.replacePage(
+                    HomeShelf(items: page.albums.map { .album($0) }),
+                    key: .homeList(section)
+                )
+                return nil
+            } catch {
+                return report(error)
+            }
+        case .recentlyAdded:
+            do {
+                let cutoff = now()
+                var albums: [Album] = []
+                var seen = Set<String>()
+                var offset = 0
+                while !isStopped {
+                    let page = try await rest.albums(
+                        .sorted(.newest),
+                        offset: offset,
+                        count: Self.homePageSize
+                    )
+                    let recent = Self.withinRecentlyAddedWindow(
+                        page.albums,
+                        created: page.created,
+                        now: cutoff
+                    )
+                    for album in recent where seen.insert(album.id).inserted {
+                        albums.append(album)
+                    }
+                    if recent.isEmpty || page.rowCount < Self.homePageSize { break }
+                    offset += page.rowCount
+                }
+                await store.replacePage(
+                    HomeShelf(items: albums.map { .album($0) }),
+                    key: .homeList(section)
+                )
+                return nil
+            } catch {
+                return report(error)
+            }
+        case .mostPlayed, .highestRated:
+            let sort: AlbumSort = section == .mostPlayed ? .frequent : .highest
+            do {
+                var albums: [Album] = []
+                var seen = Set<String>()
+                var offset = 0
+                while !isStopped {
+                    let page = try await rest.albums(
+                        .sorted(sort),
+                        offset: offset,
+                        count: Self.homePageSize
+                    )
+                    for album in page.albums where seen.insert(album.id).inserted {
+                        albums.append(album)
+                    }
+                    if page.rowCount < Self.homePageSize { break }
+                    offset += page.rowCount
+                }
+                await store.replacePage(
+                    HomeShelf(items: albums.map { .album($0) }),
+                    key: .homeList(section)
+                )
+                return nil
+            } catch {
+                return report(error)
+            }
+        case .recentlyPlayed, .generatedPlaylists, .likedAlbums, .likedArtists, .likedSongs,
+             .randomSongs:
+            return nil
+        }
+    }
+
+    /// Filters albums to the ones created within the last seven days.
+    ///
+    /// An album without a creation date cannot prove it is recent and is left
+    /// out, as on the web.
+    ///
+    /// - Parameters:
+    ///   - albums: The albums of a newest page, in order.
+    ///   - created: Each album's creation date, by album id.
+    ///   - now: The moment the window is measured from.
+    /// - Returns: The albums inside the window, in their original order.
+    package static func withinRecentlyAddedWindow(
+        _ albums: [Album],
+        created: [String: Date],
+        now: Date
+    ) -> [Album] {
+        albums.filter { album in
+            guard let date = created[album.id] else { return false }
+            return now.timeIntervalSince(date) <= recentlyAddedWindow
+        }
+    }
+
+    /// Reads the liked albums and artists once for all callers waiting on it.
+    private func starred() async -> Result<(albums: [Album], artists: [Artist]), HSError> {
+        guard !isStopped else { return .success(([], [])) }
+        if let existing = starredTask {
+            return await existing.value
+        }
+        let token = UUID()
+        starredToken = token
+        let task = Task { [weak self] () -> Result<(albums: [Album], artists: [Artist]), HSError> in
+            guard let self else { return .failure(.cancelled) }
+            do {
+                return .success(try await self.rest.starred())
+            } catch {
+                return .failure(self.report(error))
+            }
+        }
+        starredTask = task
+        let result = await task.value
+        if starredToken == token {
+            starredToken = nil
+            starredTask = nil
+        }
+        return result
+    }
+
+    /// Fetches all pages of one album order.
     ///
     /// Keeps the first album of each id and advances by the rows the server
     /// sent, so a list that shifts between pages neither ends early nor stores
     /// an album twice.
-    private func fetchAllAlbums() async throws -> [Album] {
-        let pageSize = 500
+    private func fetchAllAlbums(order: AlbumOrder) async throws -> [Album] {
         var albums: [Album] = []
         var seen = Set<String>()
         var offset = 0
         while true {
-            let page = try await rest.albums(offset: offset, count: pageSize)
+            let page = try await rest.albums(order, offset: offset, count: Self.albumPageSize)
             for album in page.albums where seen.insert(album.id).inserted {
                 albums.append(album)
             }
-            if page.rowCount < pageSize { break }
+            if page.rowCount < Self.albumPageSize { break }
             offset += page.rowCount
         }
         return albums
@@ -263,6 +639,10 @@ package final class LibrarySync {
 
     /// Fetches and stores one song list with a known revision.
     ///
+    /// The queue endpoint used for liked, playlist, artist and library songs
+    /// carries no explicit or library flag, so their songs keep the stored
+    /// flags when another endpoint already stored them.
+    ///
     /// A stopped sync returns nil without a request.
     ///
     /// - Parameters:
@@ -272,8 +652,26 @@ package final class LibrarySync {
     private func refreshSongs(_ collection: SongCollection, revision: String?) async -> HSError? {
         guard !isStopped else { return nil }
         do {
-            let songs = try await native.songs(in: collection)
-            await store.replaceSongs(songs, in: collection, revision: revision)
+            let songs: [Song]
+            let keepsDetails: Bool
+            switch collection {
+            case .liked, .playlist, .artist, .library:
+                songs = try await native.songs(in: collection)
+                keepsDetails = true
+            case .album(let id):
+                songs = try await native.albumPage(id: id).songs
+                keepsDetails = false
+            case .artistTop(let id):
+                songs = try await native.artistTopSongs(id: id, limit: 100)
+                keepsDetails = false
+            case .artistPreview(let id):
+                songs = try await native.artistTopSongs(id: id, limit: 5)
+                keepsDetails = false
+            case .random:
+                songs = try await rest.randomSongs(count: Self.homeLongListSize)
+                keepsDetails = false
+            }
+            await store.replaceSongs(songs, in: collection, revision: revision, keepsDetails: keepsDetails)
             return nil
         } catch {
             return report(error)
@@ -299,6 +697,7 @@ package final class LibrarySync {
                 return
             }
             guard !Task.isCancelled else { return }
+            self.onLibraryChanged?()
             var error = await self.refreshSongs(.liked, revision: nil)
             if self.stops(error) { return }
             error = await self.refresh(.artists)

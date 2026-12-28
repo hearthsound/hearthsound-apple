@@ -14,6 +14,13 @@ public struct Playlist: Codable, Hashable, Sendable, Identifiable {
     public let duration: TimeInterval
     /// The server's change timestamp as it sent it.
     public let changed: String
+    /// Up to eight cover client ids: album ids, or track ids for tracks without
+    /// an album.
+    public let covers: [String]
+    /// The listening service that generated the playlist, when one did.
+    public let generatedBy: String?
+    /// When a generated playlist is refreshed, when the server states one.
+    public let expiresAt: Date?
 
     /// Creates a playlist.
     ///
@@ -23,12 +30,27 @@ public struct Playlist: Codable, Hashable, Sendable, Identifiable {
     ///   - songCount: How many songs the playlist holds.
     ///   - duration: The total playing time in seconds.
     ///   - changed: The server's change timestamp.
-    public init(id: String, name: String, songCount: Int = 0, duration: TimeInterval = 0, changed: String = "") {
+    ///   - covers: Up to eight cover client ids.
+    ///   - generatedBy: The service that generated the playlist, when any.
+    ///   - expiresAt: When the generated playlist is refreshed, when known.
+    public init(
+        id: String,
+        name: String,
+        songCount: Int = 0,
+        duration: TimeInterval = 0,
+        changed: String = "",
+        covers: [String] = [],
+        generatedBy: String? = nil,
+        expiresAt: Date? = nil
+    ) {
         self.id = id
         self.name = name
         self.songCount = songCount
         self.duration = duration
         self.changed = changed
+        self.covers = covers
+        self.generatedBy = generatedBy
+        self.expiresAt = expiresAt
     }
 }
 
@@ -48,6 +70,10 @@ public struct Album: Codable, Hashable, Sendable, Identifiable {
     public let sortName: String?
     /// The credited artists' client ids, in order.
     public let artistIDs: [String]
+    /// Whether the caller's personal library holds the album.
+    public let inLibrary: Bool
+    /// The release type the server stored, such as `album`, `ep` or `single`.
+    public let albumType: String?
 
     /// Creates an album.
     ///
@@ -59,6 +85,8 @@ public struct Album: Codable, Hashable, Sendable, Identifiable {
     ///   - year: The release year, when known.
     ///   - sortName: The sort title, when known.
     ///   - artistIDs: The credited artists' client ids.
+    ///   - inLibrary: Whether the caller's personal library holds the album.
+    ///   - albumType: The release type, when known.
     public init(
         id: String,
         title: String,
@@ -66,7 +94,9 @@ public struct Album: Codable, Hashable, Sendable, Identifiable {
         edition: String? = nil,
         year: Int? = nil,
         sortName: String? = nil,
-        artistIDs: [String] = []
+        artistIDs: [String] = [],
+        inLibrary: Bool = true,
+        albumType: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -75,6 +105,26 @@ public struct Album: Codable, Hashable, Sendable, Identifiable {
         self.year = year
         self.sortName = sortName
         self.artistIDs = artistIDs
+        self.inLibrary = inLibrary
+        self.albumType = albumType
+    }
+
+    /// Returns a copy with a new library membership.
+    ///
+    /// - Parameter inLibrary: Whether the caller's personal library holds it.
+    /// - Returns: An album with every other field unchanged.
+    package func withInLibrary(_ inLibrary: Bool) -> Album {
+        Album(
+            id: id,
+            title: title,
+            artistLine: artistLine,
+            edition: edition,
+            year: year,
+            sortName: sortName,
+            artistIDs: artistIDs,
+            inLibrary: inLibrary,
+            albumType: albumType
+        )
     }
 }
 
@@ -86,6 +136,8 @@ public struct Artist: Codable, Hashable, Sendable, Identifiable {
     public let name: String
     /// The index letter or group the server filed the artist under.
     public let indexTitle: String
+    /// Whether the caller's personal library holds the artist.
+    public let inLibrary: Bool
 
     /// Creates an artist.
     ///
@@ -93,10 +145,20 @@ public struct Artist: Codable, Hashable, Sendable, Identifiable {
     ///   - id: The artist's client id.
     ///   - name: The artist's display name.
     ///   - indexTitle: The index letter or group.
-    public init(id: String, name: String, indexTitle: String = "#") {
+    ///   - inLibrary: Whether the caller's personal library holds the artist.
+    public init(id: String, name: String, indexTitle: String = "#", inLibrary: Bool = true) {
         self.id = id
         self.name = name
         self.indexTitle = indexTitle
+        self.inLibrary = inLibrary
+    }
+
+    /// Returns a copy with a new library membership.
+    ///
+    /// - Parameter inLibrary: Whether the caller's personal library holds it.
+    /// - Returns: An artist with every other field unchanged.
+    package func withInLibrary(_ inLibrary: Bool) -> Artist {
+        Artist(id: id, name: name, indexTitle: indexTitle, inLibrary: inLibrary)
     }
 }
 
@@ -122,6 +184,14 @@ public struct RecentItem: Codable, Hashable, Sendable, Identifiable {
     public let subtitle: String
     /// When the caller last chose the item.
     public let playedAt: Date
+    /// Up to eight cover client ids of a playlist item.
+    public let covers: [String]
+    /// How many songs a playlist item holds.
+    public let songCount: Int?
+    /// The edition label of an album item, when known.
+    public let edition: String?
+    /// The release year of an album item, when known.
+    public let year: Int?
 
     /// A stable id across kinds.
     public var id: String { "\(kind.rawValue):\(itemID)" }
@@ -134,13 +204,131 @@ public struct RecentItem: Codable, Hashable, Sendable, Identifiable {
     ///   - title: The item's title.
     ///   - subtitle: The line below the title.
     ///   - playedAt: When the caller last chose the item.
-    public init(kind: Kind, itemID: String, title: String, subtitle: String = "", playedAt: Date) {
+    ///   - covers: Up to eight cover client ids of a playlist item.
+    ///   - songCount: How many songs a playlist item holds.
+    ///   - edition: The edition label of an album item.
+    ///   - year: The release year of an album item.
+    public init(
+        kind: Kind,
+        itemID: String,
+        title: String,
+        subtitle: String = "",
+        playedAt: Date,
+        covers: [String] = [],
+        songCount: Int? = nil,
+        edition: String? = nil,
+        year: Int? = nil
+    ) {
         self.kind = kind
         self.itemID = itemID
         self.title = title
         self.subtitle = subtitle
         self.playedAt = playedAt
+        self.covers = covers
+        self.songCount = songCount
+        self.edition = edition
+        self.year = year
     }
+}
+
+/// The order the server's song list is sorted in.
+public enum SongSort: String, Codable, Hashable, Sendable, CaseIterable {
+    /// By title, from A to Z.
+    case title
+    /// By artist, from A to Z.
+    case artist
+    /// By album, from A to Z.
+    case album
+    /// By when the song was added, newest first.
+    case added
+    /// By how often it was played, most first.
+    case played
+    /// By release year, newest first.
+    case year
+}
+
+/// Which songs a song list shows and the order they are in.
+///
+/// A genre replaces the sort, and a sort clears the genre, as on the web.
+public enum SongOrder: Codable, Hashable, Sendable {
+    /// Every song, in a sort order.
+    case sorted(SongSort)
+    /// The songs of one genre, in the server's genre order.
+    case genre(String)
+}
+
+/// The order an album list is sorted in.
+public enum AlbumSort: String, Codable, Hashable, Sendable, CaseIterable {
+    /// By album title, from A to Z.
+    case name
+    /// By artist, from A to Z.
+    case artist
+    /// By when the album was added, newest first.
+    case newest
+    /// By when the album was last played, most recent first.
+    case recent
+    /// By how often the album was played, most first.
+    case frequent
+    /// By rating, highest first.
+    case highest
+    /// The liked albums.
+    case starred
+    /// By release year, newest first.
+    case year
+    /// In a random order.
+    case random
+}
+
+/// Which albums an album list shows and the order they are in.
+///
+/// A genre replaces the sort, and a sort clears the genre, as on the web.
+public enum AlbumOrder: Codable, Hashable, Sendable {
+    /// Every album, in a sort order.
+    case sorted(AlbumSort)
+    /// The albums of one genre.
+    case genre(String)
+}
+
+/// The order an artist list is sorted in.
+public enum ArtistSort: String, Codable, Hashable, Sendable, CaseIterable {
+    /// From A to Z.
+    case name
+    /// By when the artist was added, newest first.
+    case added
+    /// By how often the artist was played, most first.
+    case played
+}
+
+/// One genre and how many items it holds.
+public struct Genre: Codable, Hashable, Sendable {
+    /// The genre's name as the server spells it.
+    public let name: String
+    /// How many songs of the genre the server holds.
+    public let songCount: Int
+    /// How many albums of the genre the server holds.
+    public let albumCount: Int
+
+    /// Creates a genre.
+    ///
+    /// - Parameters:
+    ///   - name: The genre's name.
+    ///   - songCount: How many songs it holds.
+    ///   - albumCount: How many albums it holds.
+    public init(name: String, songCount: Int = 0, albumCount: Int = 0) {
+        self.name = name
+        self.songCount = songCount
+        self.albumCount = albumCount
+    }
+}
+
+/// One kind of entity a search asks for.
+public enum SearchKind: String, Codable, Hashable, Sendable, CaseIterable {
+    /// Artists.
+    case artists
+    /// Albums.
+    case albums
+    /// Songs.
+    case tracks
 }
 
 /// A list of songs the server can queue for the caller.
@@ -153,6 +341,14 @@ public enum SongCollection: Hashable, Sendable {
     case album(String)
     /// One artist's songs.
     case artist(String)
+    /// The caller's library songs, in a chosen order.
+    case library(SongOrder)
+    /// An artist's top songs, up to 100.
+    case artistTop(String)
+    /// An artist's top five songs, as the artist page previews them.
+    case artistPreview(String)
+    /// A random set of library songs.
+    case random
 
     /// The collection's stable key, used by the queue endpoint and the database.
     public var key: String {
@@ -161,6 +357,27 @@ public enum SongCollection: Hashable, Sendable {
         case .playlist(let id): return "playlist:\(id)"
         case .album(let id): return "album:\(id)"
         case .artist(let id): return "artist:\(id)"
+        case .library(.sorted(let sort)): return "songs:\(sort.rawValue)"
+        case .library(.genre(let name)): return "songs:genre:\(name)"
+        case .artistTop(let id): return "artist-top:\(id)"
+        case .artistPreview(let id): return "artist-preview:\(id)"
+        case .random: return "random"
+        }
+    }
+
+    /// Where a queue started from this collection is recorded in Recently
+    /// Played.
+    ///
+    /// - Parameter song: The song playback starts at, when one is known.
+    /// - Returns: The collection itself for a playlist, album or artist; the
+    ///   picked song for every other collection, or nil when none is known.
+    public func playSource(startingAt song: Song?) -> PlaySource? {
+        switch self {
+        case .playlist(let id): return .playlist(id)
+        case .album(let id): return .album(id)
+        case .artist(let id): return .artist(id)
+        case .liked, .library, .artistTop, .artistPreview, .random:
+            return song.map { .track($0.id) }
         }
     }
 }

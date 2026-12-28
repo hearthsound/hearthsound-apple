@@ -181,7 +181,7 @@ struct SearchScreen: View {
                 ForEach(songs, id: \.id) { song in
                     SongRow(
                         song: song,
-                        acquisition: session.search.acquisitions[song.id],
+                        acquisition: session.acquisitions.acquisitions[song.id],
                         playable: isPlayable(song),
                         loader: session.artwork
                     ) {

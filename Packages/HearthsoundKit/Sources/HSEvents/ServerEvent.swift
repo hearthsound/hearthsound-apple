@@ -13,6 +13,8 @@ package enum ServerEvent: Sendable, Hashable {
     case playlistChanged(id: String)
     /// The caller's library changed.
     case libraryChanged
+    /// The indexer stored more about one entity.
+    case entityUpdated(id: String, kind: String)
     /// A system notice, such as `events-lost`.
     case notice(level: String, message: String, code: String?)
     /// An event type this app does not handle, kept by its wire type.
@@ -76,6 +78,15 @@ package enum ServerEvent: Sendable, Hashable {
                 return nil
             }
             return .libraryChanged
+        case "entity.updated":
+            guard let envelope = try? decoder.decode(PayloadEnvelope<EntityUpdatedPayload>.self, from: data) else {
+                return nil
+            }
+            let payload = envelope.data
+            guard let id = payload.id, !id.isEmpty, let kind = payload.kind, !kind.isEmpty else {
+                return nil
+            }
+            return .entityUpdated(id: id, kind: kind)
         case "system.notice":
             guard let envelope = try? decoder.decode(PayloadEnvelope<NoticePayload>.self, from: data) else {
                 return nil
@@ -135,6 +146,12 @@ private struct LibraryChangedPayload: Decodable {
     let entityKind: String?
     let entityId: String?
     let change: String?
+}
+
+/// The payload of `entity.updated`.
+private struct EntityUpdatedPayload: Decodable {
+    let id: String?
+    let kind: String?
 }
 
 /// The payload of `system.notice`.

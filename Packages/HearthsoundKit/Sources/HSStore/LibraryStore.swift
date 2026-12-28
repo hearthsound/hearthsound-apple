@@ -5,6 +5,75 @@ import GRDB
 import HSModel
 import HSTransport
 
+/// The key one stored JSON page lives under in the `page` table.
+package struct PageKey: Hashable, Sendable {
+    /// The key's stored text.
+    package let rawValue: String
+
+    /// Creates a page key from its text.
+    ///
+    /// - Parameter rawValue: The stored key.
+    package init(_ rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    /// One album's page.
+    ///
+    /// - Parameter id: The album's client id.
+    /// - Returns: The key `album:<id>`.
+    package static func album(_ id: String) -> PageKey {
+        PageKey("album:\(id)")
+    }
+
+    /// One artist's page.
+    ///
+    /// - Parameter id: The artist's client id.
+    /// - Returns: The key `artist:<id>`.
+    package static func artist(_ id: String) -> PageKey {
+        PageKey("artist:\(id)")
+    }
+
+    /// One album list.
+    ///
+    /// - Parameter order: The sort order or genre the list is in.
+    /// - Returns: `albums:<sort>` or `albums:genre:<name>`.
+    package static func albums(_ order: AlbumOrder) -> PageKey {
+        switch order {
+        case .sorted(let sort):
+            return PageKey("albums:\(sort.rawValue)")
+        case .genre(let name):
+            return PageKey("albums:genre:\(name)")
+        }
+    }
+
+    /// One artist list.
+    ///
+    /// - Parameter sort: The sort order the list is in.
+    /// - Returns: `artists:<sort>`.
+    package static func artists(_ sort: ArtistSort) -> PageKey {
+        PageKey("artists:\(sort.rawValue)")
+    }
+
+    /// One Home shelf.
+    ///
+    /// - Parameter section: The section the shelf belongs to.
+    /// - Returns: `home:<section>`.
+    package static func home(_ section: HomeSection) -> PageKey {
+        PageKey("home:\(section.rawValue)")
+    }
+
+    /// One Home section's full list.
+    ///
+    /// - Parameter section: The section the list belongs to.
+    /// - Returns: `home-list:<section>`.
+    package static func homeList(_ section: HomeSection) -> PageKey {
+        PageKey("home-list:\(section.rawValue)")
+    }
+
+    /// The genre list.
+    package static let genres = PageKey("genres")
+}
+
 /// The per-account local library: playlists, albums, artists, recent items,
 /// song lists, player settings and counted plays waiting to be sent.
 ///
@@ -61,22 +130,27 @@ package final class LibraryStore: Sendable {
         guard !lifecycle.isClosed else { return }
         do {
             try await writer.write { db in
+                let encoder = JSONEncoder()
+                let insert = try db.cachedStatement(sql: """
+                    INSERT INTO playlist
+                        (id, position, name, songCount, duration, changed, covers, generatedBy, expiresAt)
+                    VALUES
+                        (:id, :position, :name, :songCount, :duration, :changed, :covers, :generatedBy, :expiresAt)
+                    """)
                 try db.execute(sql: "DELETE FROM playlist")
                 for (position, playlist) in playlists.enumerated() {
-                    try db.execute(
-                        sql: """
-                            INSERT INTO playlist (id, position, name, songCount, duration, changed)
-                            VALUES (:id, :position, :name, :songCount, :duration, :changed)
-                            """,
-                        arguments: [
-                            "id": playlist.id,
-                            "position": position,
-                            "name": playlist.name,
-                            "songCount": playlist.songCount,
-                            "duration": playlist.duration,
-                            "changed": playlist.changed,
-                        ]
-                    )
+                    let coversData = try encoder.encode(playlist.covers)
+                    try insert.execute(arguments: [
+                        "id": playlist.id,
+                        "position": position,
+                        "name": playlist.name,
+                        "songCount": playlist.songCount,
+                        "duration": playlist.duration,
+                        "changed": playlist.changed,
+                        "covers": String(decoding: coversData, as: UTF8.self),
+                        "generatedBy": playlist.generatedBy,
+                        "expiresAt": playlist.expiresAt.map(Self.milliseconds),
+                    ])
                 }
                 let live = Set(playlists.map { ListKey.playlistPrefix + $0.id })
                 let stored = try String.fetchAll(
@@ -176,22 +250,28 @@ package final class LibraryStore: Sendable {
         guard !lifecycle.isClosed else { return }
         do {
             try await writer.write { db in
+                let encoder = JSONEncoder()
+                let insert = try db.cachedStatement(sql: """
+                    INSERT INTO recentItem
+                        (position, kind, itemID, title, subtitle, playedAt, covers, songCount, edition, year)
+                    VALUES
+                        (:position, :kind, :itemID, :title, :subtitle, :playedAt, :covers, :songCount, :edition, :year)
+                    """)
                 try db.execute(sql: "DELETE FROM recentItem")
                 for (position, item) in items.enumerated() {
-                    try db.execute(
-                        sql: """
-                            INSERT INTO recentItem (position, kind, itemID, title, subtitle, playedAt)
-                            VALUES (:position, :kind, :itemID, :title, :subtitle, :playedAt)
-                            """,
-                        arguments: [
-                            "position": position,
-                            "kind": item.kind.rawValue,
-                            "itemID": item.itemID,
-                            "title": item.title,
-                            "subtitle": item.subtitle,
-                            "playedAt": Self.milliseconds(item.playedAt),
-                        ]
-                    )
+                    let coversData = try encoder.encode(item.covers)
+                    try insert.execute(arguments: [
+                        "position": position,
+                        "kind": item.kind.rawValue,
+                        "itemID": item.itemID,
+                        "title": item.title,
+                        "subtitle": item.subtitle,
+                        "playedAt": Self.milliseconds(item.playedAt),
+                        "covers": String(decoding: coversData, as: UTF8.self),
+                        "songCount": item.songCount,
+                        "edition": item.edition,
+                        "year": item.year,
+                    ])
                 }
                 try Self.markRead(db, key: ListKey.recent, revision: nil)
             }
@@ -208,32 +288,125 @@ package final class LibraryStore: Sendable {
     ///   - songs: The songs, in list order.
     ///   - collection: The list the songs belong to.
     ///   - revision: The list's change marker, when it has one.
-    package func replaceSongs(_ songs: [Song], in collection: SongCollection, revision: String?) async {
+    ///   - keepsDetails: Whether to keep the stored explicit and library flags
+    ///     of songs already present. The queue endpoint carries neither, so
+    ///     its songs keep what another endpoint stored.
+    package func replaceSongs(
+        _ songs: [Song],
+        in collection: SongCollection,
+        revision: String?,
+        keepsDetails: Bool = false
+    ) async {
         guard !lifecycle.isClosed else { return }
         let key = collection.key
         do {
             try await writer.write { db in
+                let encoder = JSONEncoder()
+                let upsert = try Self.upsertStatement(db, keepsDetails: keepsDetails)
                 for song in songs {
-                    try Self.upsertSong(db, song: song)
+                    try Self.upsertSong(song, using: upsert, encoder: encoder)
                 }
                 try db.execute(
                     sql: "DELETE FROM collectionSong WHERE collectionKey = ?",
                     arguments: [key]
                 )
                 try Self.markRead(db, key: key, revision: revision)
+                let insert = try db.cachedStatement(sql: """
+                    INSERT INTO collectionSong (collectionKey, position, songID)
+                    VALUES (?, ?, ?)
+                    """)
                 for (position, song) in songs.enumerated() {
-                    try db.execute(
-                        sql: """
-                            INSERT INTO collectionSong (collectionKey, position, songID)
-                            VALUES (?, ?, ?)
-                            """,
-                        arguments: [key, position, song.id]
-                    )
+                    try insert.execute(arguments: [key, position, song.id])
                 }
                 try Self.deleteOrphanSongs(db)
             }
         } catch {
             log.error("Library songs could not be stored")
+        }
+    }
+
+    /// Replaces one stored JSON page and prunes old entity pages.
+    ///
+    /// Writing an `album:` or `artist:` page keeps only the 200 newest entity
+    /// pages and drops the song lists that belong to the removed ones.
+    ///
+    /// - Parameters:
+    ///   - value: The page to store.
+    ///   - key: The key the page lives under.
+    package func replacePage<V: Codable & Sendable>(_ value: V, key: PageKey) async {
+        guard !lifecycle.isClosed else { return }
+        do {
+            let data = try JSONEncoder().encode(value)
+            let raw = String(decoding: data, as: UTF8.self)
+            let storedAt = Self.milliseconds(Date())
+            try await writer.write { db in
+                try db.execute(
+                    sql: """
+                        INSERT INTO page (key, value, storedAt) VALUES (?, ?, ?)
+                        ON CONFLICT(key) DO UPDATE SET value = excluded.value, storedAt = excluded.storedAt
+                        """,
+                    arguments: [key.rawValue, raw, storedAt]
+                )
+                if key.rawValue.hasPrefix("album:") || key.rawValue.hasPrefix("artist:") {
+                    try Self.pruneEntityPages(db)
+                }
+            }
+        } catch {
+            log.error("A library page could not be stored")
+        }
+    }
+
+    /// Applies one optimistic change to the stored songs and entity pages.
+    ///
+    /// - Parameter change: The change to apply.
+    package func apply(_ change: EntityChange) async {
+        guard !lifecycle.isClosed else { return }
+        do {
+            try await writer.write { db in
+                if change.id.hasPrefix("tr_") {
+                    if let feedback = change.feedback, let inLibrary = change.inLibrary {
+                        try db.execute(
+                            sql: """
+                                UPDATE song SET liked = ?, disliked = ?, rating = ?, inLibrary = ?
+                                WHERE id = ?
+                                """,
+                            arguments: [feedback.isLiked, feedback.isDisliked, feedback.rating, inLibrary, change.id]
+                        )
+                    } else if let feedback = change.feedback {
+                        try db.execute(
+                            sql: "UPDATE song SET liked = ?, disliked = ?, rating = ? WHERE id = ?",
+                            arguments: [feedback.isLiked, feedback.isDisliked, feedback.rating, change.id]
+                        )
+                    } else if let inLibrary = change.inLibrary {
+                        try db.execute(
+                            sql: "UPDATE song SET inLibrary = ? WHERE id = ?",
+                            arguments: [inLibrary, change.id]
+                        )
+                    }
+                } else if change.id.hasPrefix("al_") {
+                    let key = PageKey.album(change.id).rawValue
+                    guard let raw = try String.fetchOne(
+                        db,
+                        sql: "SELECT value FROM page WHERE key = ?",
+                        arguments: [key]
+                    ), let detail = try? JSONDecoder().decode(AlbumDetail.self, from: Data(raw.utf8)) else {
+                        return
+                    }
+                    try Self.updatePage(db, key: key, value: detail.applying(change))
+                } else if change.id.hasPrefix("ar_") {
+                    let key = PageKey.artist(change.id).rawValue
+                    guard let raw = try String.fetchOne(
+                        db,
+                        sql: "SELECT value FROM page WHERE key = ?",
+                        arguments: [key]
+                    ), let detail = try? JSONDecoder().decode(ArtistDetail.self, from: Data(raw.utf8)) else {
+                        return
+                    }
+                    try Self.updatePage(db, key: key, value: detail.applying(change))
+                }
+            }
+        } catch {
+            log.error("A library change could not be stored")
         }
     }
 
@@ -338,48 +511,109 @@ package final class LibraryStore: Sendable {
         }
     }
 
-    // MARK: - Player settings and plays
-
-    /// The stored shuffle and repeat choices, or the defaults.
+    /// Observes one song list grouped into letter sections off the main thread.
     ///
-    /// - Returns: The saved settings, or `PlayerSettings()` when none were saved.
-    package func playerSettings() -> PlayerSettings {
-        guard !lifecycle.isClosed else { return PlayerSettings() }
+    /// Only the library's title order is indexed by letter; every other list
+    /// is one unsectioned section.
+    ///
+    /// - Parameter collection: The list's collection.
+    /// - Returns: A stream that yields nil until the list was read once.
+    package func songList(in collection: SongCollection) -> AsyncStream<SongList?> {
+        let key = collection.key
+        let indexed: Bool
+        if case .library(.sorted(.title)) = collection {
+            indexed = true
+        } else {
+            indexed = false
+        }
+        return observe { db -> SongList? in
+            guard try Self.hasCollection(db, key: key) else { return nil }
+            let songs = try Self.fetchSongs(db, key: key)
+            return SongList(songs: songs, indexed: indexed)
+        }
+    }
+
+    /// Observes one stored JSON page.
+    ///
+    /// Stored JSON that no longer decodes yields nil, as when nothing was
+    /// stored.
+    ///
+    /// - Parameters:
+    ///   - type: The page's value type.
+    ///   - key: The key the page lives under.
+    /// - Returns: A stream that yields nil until the page was stored.
+    package func page<V: Codable & Equatable & Sendable>(
+        _ type: V.Type,
+        key: PageKey
+    ) -> AsyncStream<V?> {
+        let rawKey = key.rawValue
+        return observe { db -> V? in
+            guard let raw = try String.fetchOne(
+                db,
+                sql: "SELECT value FROM page WHERE key = ?",
+                arguments: [rawKey]
+            ) else { return nil }
+            return try? JSONDecoder().decode(V.self, from: Data(raw.utf8))
+        }
+    }
+
+    /// Reads one stored JSON setting.
+    ///
+    /// - Parameters:
+    ///   - type: The setting's value type.
+    ///   - key: The setting's key.
+    /// - Returns: The decoded value, or nil when absent or unreadable.
+    package func setting<V: Codable>(_ type: V.Type, key: String) -> V? {
+        guard !lifecycle.isClosed else { return nil }
         let value = try? writer.read { db in
             try String.fetchOne(
                 db,
                 sql: "SELECT value FROM setting WHERE key = ?",
-                arguments: [Self.playerSettingsKey]
+                arguments: [key]
             )
         } ?? nil
-        guard let value, let data = value.data(using: .utf8),
-              let settings = try? JSONDecoder().decode(PlayerSettings.self, from: data)
-        else {
-            return PlayerSettings()
-        }
-        return settings
+        guard let value, let data = value.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(V.self, from: data)
     }
 
-    /// Saves the shuffle and repeat choices.
+    /// Saves one JSON setting.
     ///
-    /// - Parameter settings: The settings to save.
-    package func setPlayerSettings(_ settings: PlayerSettings) async {
+    /// - Parameters:
+    ///   - value: The value to store.
+    ///   - key: The setting's key.
+    package func setSetting<V: Codable & Sendable>(_ value: V, key: String) async {
         guard !lifecycle.isClosed else { return }
         do {
-            let data = try JSONEncoder().encode(settings)
-            let value = String(decoding: data, as: UTF8.self)
+            let data = try JSONEncoder().encode(value)
+            let raw = String(decoding: data, as: UTF8.self)
             try await writer.write { db in
                 try db.execute(
                     sql: """
                         INSERT INTO setting (key, value) VALUES (?, ?)
                         ON CONFLICT(key) DO UPDATE SET value = excluded.value
                         """,
-                    arguments: [Self.playerSettingsKey, value]
+                    arguments: [key, raw]
                 )
             }
         } catch {
-            log.error("Player settings could not be saved")
+            log.error("A setting could not be saved")
         }
+    }
+
+    // MARK: - Player settings and plays
+
+    /// The stored shuffle and repeat choices, or the defaults.
+    ///
+    /// - Returns: The saved settings, or `PlayerSettings()` when none were saved.
+    package func playerSettings() -> PlayerSettings {
+        setting(PlayerSettings.self, key: Self.playerSettingsKey) ?? PlayerSettings()
+    }
+
+    /// Saves the shuffle and repeat choices.
+    ///
+    /// - Parameter settings: The settings to save.
+    package func setPlayerSettings(_ settings: PlayerSettings) async {
+        await setSetting(settings, key: Self.playerSettingsKey)
     }
 
     /// Stores a counted play before it is sent to the server.
@@ -468,7 +702,10 @@ package final class LibraryStore: Sendable {
     // MARK: - Observations
 
     /// Builds an AsyncStream from a ValueObservation over the database.
-    private func observe<Value: Sendable>(
+    ///
+    /// Equal consecutive values are dropped, so a write that does not change
+    /// what a screen shows does not redraw it.
+    private func observe<Value: Equatable & Sendable>(
         _ fetch: @escaping @Sendable (Database) throws -> Value
     ) -> AsyncStream<Value> {
         guard !lifecycle.isClosed else {
@@ -482,8 +719,13 @@ package final class LibraryStore: Sendable {
         }
         return AsyncStream { continuation in
             let task = Task {
+                var last: Value?
+                var hasLast = false
                 do {
                     for try await value in observation.values(in: writer) {
+                        if hasLast, last == value { continue }
+                        last = value
+                        hasLast = true
                         continuation.yield(value)
                     }
                 } catch {
@@ -683,6 +925,25 @@ package final class LibraryStore: Sendable {
                 )
                 """)
         }
+        migrator.registerMigration("v2") { db in
+            try db.execute(sql: "ALTER TABLE song ADD COLUMN liked INTEGER NOT NULL DEFAULT 0")
+            try db.execute(sql: "ALTER TABLE song ADD COLUMN disliked INTEGER NOT NULL DEFAULT 0")
+            try db.execute(sql: "ALTER TABLE song ADD COLUMN rating INTEGER NOT NULL DEFAULT 0")
+            try db.execute(sql: "ALTER TABLE playlist ADD COLUMN covers TEXT NOT NULL DEFAULT '[]'")
+            try db.execute(sql: "ALTER TABLE playlist ADD COLUMN generatedBy TEXT")
+            try db.execute(sql: "ALTER TABLE playlist ADD COLUMN expiresAt INTEGER")
+            try db.execute(sql: "ALTER TABLE recentItem ADD COLUMN covers TEXT NOT NULL DEFAULT '[]'")
+            try db.execute(sql: "ALTER TABLE recentItem ADD COLUMN songCount INTEGER")
+            try db.execute(sql: "ALTER TABLE recentItem ADD COLUMN edition TEXT")
+            try db.execute(sql: "ALTER TABLE recentItem ADD COLUMN year INTEGER")
+            try db.execute(sql: """
+                CREATE TABLE page (
+                    key TEXT PRIMARY KEY NOT NULL,
+                    value TEXT NOT NULL,
+                    storedAt INTEGER NOT NULL
+                )
+                """)
+        }
         try migrator.migrate(writer)
     }
 
@@ -708,39 +969,102 @@ package final class LibraryStore: Sendable {
         )
     }
 
-    /// Inserts a song or updates the stored copy.
-    private static func upsertSong(_ db: Database, song: Song) throws {
-        let artistsData = try JSONEncoder().encode(song.artists)
-        let artists = String(decoding: artistsData, as: UTF8.self)
-        try db.execute(
+    /// Returns the cached upsert statement for songs.
+    ///
+    /// - Parameters:
+    ///   - db: The database running the write.
+    ///   - keepsDetails: Whether the conflict update leaves the stored explicit
+    ///     and library flags alone.
+    /// - Returns: The statement ready for binding.
+    private static func upsertStatement(_ db: Database, keepsDetails: Bool) throws -> Statement {
+        let details = keepsDetails
+            ? ""
+            : ",\n                inLibrary = excluded.inLibrary,\n                isExplicit = excluded.isExplicit"
+        return try db.cachedStatement(sql: """
+            INSERT INTO song
+                (id, title, artists, albumID, albumTitle, duration, availability, inLibrary,
+                 isExplicit, hasImage, liked, disliked, rating)
+            VALUES
+                (:id, :title, :artists, :albumID, :albumTitle, :duration, :availability, :inLibrary,
+                 :isExplicit, :hasImage, :liked, :disliked, :rating)
+            ON CONFLICT(id) DO UPDATE SET
+                title = excluded.title,
+                artists = excluded.artists,
+                albumID = excluded.albumID,
+                albumTitle = excluded.albumTitle,
+                duration = excluded.duration,
+                availability = excluded.availability,
+                hasImage = excluded.hasImage,
+                liked = excluded.liked,
+                disliked = excluded.disliked,
+                rating = excluded.rating\(details)
+            """)
+    }
+
+    /// Inserts a song or updates the stored copy through a cached statement.
+    ///
+    /// - Parameters:
+    ///   - song: The song to store.
+    ///   - statement: The statement from `upsertStatement(_:keepsDetails:)`.
+    ///   - encoder: The JSON encoder shared by one store call.
+    private static func upsertSong(_ song: Song, using statement: Statement, encoder: JSONEncoder) throws {
+        let artistsData = try encoder.encode(song.artists)
+        try statement.execute(arguments: [
+            "id": song.id,
+            "title": song.title,
+            "artists": String(decoding: artistsData, as: UTF8.self),
+            "albumID": song.albumID,
+            "albumTitle": song.albumTitle,
+            "duration": song.duration,
+            "availability": song.availability.rawValue,
+            "inLibrary": song.inLibrary,
+            "isExplicit": song.isExplicit,
+            "hasImage": song.hasImage,
+            "liked": song.feedback.isLiked,
+            "disliked": song.feedback.isDisliked,
+            "rating": song.feedback.rating,
+        ])
+    }
+
+    /// Deletes the oldest entity pages beyond the 200 newest, with their song
+    /// lists, and then any orphan songs.
+    private static func pruneEntityPages(_ db: Database) throws {
+        let stale = try String.fetchAll(
+            db,
             sql: """
-                INSERT INTO song
-                    (id, title, artists, albumID, albumTitle, duration, availability, inLibrary, isExplicit, hasImage)
-                VALUES
-                    (:id, :title, :artists, :albumID, :albumTitle, :duration, :availability, :inLibrary, :isExplicit, :hasImage)
-                ON CONFLICT(id) DO UPDATE SET
-                    title = excluded.title,
-                    artists = excluded.artists,
-                    albumID = excluded.albumID,
-                    albumTitle = excluded.albumTitle,
-                    duration = excluded.duration,
-                    availability = excluded.availability,
-                    inLibrary = excluded.inLibrary,
-                    isExplicit = excluded.isExplicit,
-                    hasImage = excluded.hasImage
-                """,
-            arguments: [
-                "id": song.id,
-                "title": song.title,
-                "artists": artists,
-                "albumID": song.albumID,
-                "albumTitle": song.albumTitle,
-                "duration": song.duration,
-                "availability": song.availability.rawValue,
-                "inLibrary": song.inLibrary,
-                "isExplicit": song.isExplicit,
-                "hasImage": song.hasImage,
-            ]
+                SELECT key FROM page
+                WHERE key LIKE 'album:%' OR key LIKE 'artist:%'
+                ORDER BY storedAt DESC, rowid DESC
+                LIMIT -1 OFFSET 200
+                """
+        )
+        guard !stale.isEmpty else { return }
+        for key in stale {
+            try db.execute(sql: "DELETE FROM page WHERE key = ?", arguments: [key])
+            if key.hasPrefix("album:") {
+                try db.execute(sql: "DELETE FROM collection WHERE key = ?", arguments: [key])
+            } else if key.hasPrefix("artist:") {
+                let id = String(key.dropFirst("artist:".count))
+                try db.execute(
+                    sql: "DELETE FROM collection WHERE key IN (?, ?)",
+                    arguments: ["artist-top:\(id)", "artist-preview:\(id)"]
+                )
+            }
+        }
+        try deleteOrphanSongs(db)
+    }
+
+    /// Updates one stored page's value and timestamp.
+    ///
+    /// - Parameters:
+    ///   - db: The database running the write.
+    ///   - key: The page's key.
+    ///   - value: The new value.
+    private static func updatePage<V: Encodable>(_ db: Database, key: String, value: V) throws {
+        let data = try JSONEncoder().encode(value)
+        try db.execute(
+            sql: "UPDATE page SET value = ?, storedAt = ? WHERE key = ?",
+            arguments: [String(decoding: data, as: UTF8.self), milliseconds(Date()), key]
         )
     }
 
@@ -757,14 +1081,24 @@ package final class LibraryStore: Sendable {
     private static func fetchPlaylists(_ db: Database) throws -> [Playlist] {
         try Row.fetchAll(
             db,
-            sql: "SELECT id, name, songCount, duration, changed FROM playlist ORDER BY position"
+            sql: """
+                SELECT id, name, songCount, duration, changed, covers, generatedBy, expiresAt
+                FROM playlist ORDER BY position
+                """
         ).map { row in
-            Playlist(
+            let coversJSON: String = row["covers"]
+            let covers = (try? JSONDecoder().decode([String].self, from: Data(coversJSON.utf8))) ?? []
+            let generatedBy: String? = row["generatedBy"]
+            let expiresMS: Int64? = row["expiresAt"]
+            return Playlist(
                 id: row["id"],
                 name: row["name"],
                 songCount: row["songCount"],
                 duration: row["duration"],
-                changed: row["changed"]
+                changed: row["changed"],
+                covers: covers,
+                generatedBy: generatedBy,
+                expiresAt: expiresMS.map { Date(timeIntervalSince1970: Double($0) / 1000) }
             )
         }
     }
@@ -826,16 +1160,28 @@ package final class LibraryStore: Sendable {
     private static func fetchRecent(_ db: Database) throws -> [RecentItem] {
         try Row.fetchAll(
             db,
-            sql: "SELECT kind, itemID, title, subtitle, playedAt FROM recentItem ORDER BY position"
+            sql: """
+                SELECT kind, itemID, title, subtitle, playedAt, covers, songCount, edition, year
+                FROM recentItem ORDER BY position
+                """
         ).compactMap { row in
             let rawKind: String = row["kind"]
             guard let kind = RecentItem.Kind(rawValue: rawKind) else { return nil }
+            let coversJSON: String = row["covers"]
+            let covers = (try? JSONDecoder().decode([String].self, from: Data(coversJSON.utf8))) ?? []
+            let songCount: Int? = row["songCount"]
+            let edition: String? = row["edition"]
+            let year: Int? = row["year"]
             return RecentItem(
                 kind: kind,
                 itemID: row["itemID"],
                 title: row["title"],
                 subtitle: row["subtitle"],
-                playedAt: Date(timeIntervalSince1970: Double(row["playedAt"] as Int64) / 1000)
+                playedAt: Date(timeIntervalSince1970: Double(row["playedAt"] as Int64) / 1000),
+                covers: covers,
+                songCount: songCount,
+                edition: edition,
+                year: year
             )
         }
     }
@@ -846,7 +1192,8 @@ package final class LibraryStore: Sendable {
             db,
             sql: """
                 SELECT song.id, song.title, song.artists, song.albumID, song.albumTitle, song.duration,
-                       song.availability, song.inLibrary, song.isExplicit, song.hasImage
+                       song.availability, song.inLibrary, song.isExplicit, song.hasImage,
+                       song.liked, song.disliked, song.rating
                 FROM collectionSong
                 JOIN song ON song.id = collectionSong.songID
                 WHERE collectionSong.collectionKey = ?
@@ -854,9 +1201,10 @@ package final class LibraryStore: Sendable {
                 """,
             arguments: [key]
         )
+        let decoder = JSONDecoder()
         return rows.map { row in
             let artistsJSON: String = row["artists"]
-            let artists = (try? JSONDecoder().decode(
+            let artists = (try? decoder.decode(
                 [ArtistCredit].self,
                 from: Data(artistsJSON.utf8)
             )) ?? []
@@ -871,7 +1219,12 @@ package final class LibraryStore: Sendable {
                 availability: Availability(rawValue: rawAvailability),
                 inLibrary: row["inLibrary"],
                 isExplicit: row["isExplicit"],
-                hasImage: row["hasImage"]
+                hasImage: row["hasImage"],
+                feedback: Feedback(
+                    isLiked: row["liked"],
+                    isDisliked: row["disliked"],
+                    rating: row["rating"]
+                )
             )
         }
     }

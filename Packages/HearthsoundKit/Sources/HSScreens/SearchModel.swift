@@ -30,8 +30,6 @@ package final class SearchModel {
     package private(set) var state: State = .idle
     /// Whether the catalog sources did not answer in time.
     package private(set) var incomplete = false
-    /// The latest acquisition seen for each row, for progress display.
-    package private(set) var acquisitions: [String: Acquisition] = [:]
     /// Whether the account may acquire remote songs.
     package var canAcquire: Bool
     /// Called when a request is rejected as unauthorized.
@@ -126,13 +124,10 @@ package final class SearchModel {
             switch acquisition.state {
             case .completed:
                 availability = .local
-                acquisitions.removeValue(forKey: id)
             case .failed, .cancelled:
                 availability = .unavailable
-                acquisitions.removeValue(forKey: id)
             default:
                 availability = .acquiring
-                acquisitions[id] = acquisition
             }
             updated[index] = songs[index].withAvailability(availability)
             state = .results(updated)
@@ -150,10 +145,9 @@ package final class SearchModel {
         Task { [weak self] in
             guard let self else { return }
             do {
-                let result = try await self.native.searchSongs(trimmed)
+                let result = try await self.native.search(trimmed, kinds: [.tracks])
                 guard expected == self.generation, case .results = self.state else { return }
                 self.incomplete = result.incomplete
-                self.acquisitions = [:]
                 self.state = result.songs.isEmpty ? .empty : .results(result.songs)
             } catch let error as HSError {
                 guard expected == self.generation else { return }
@@ -174,7 +168,6 @@ package final class SearchModel {
         incomplete = false
         if trimmed.isEmpty {
             state = .idle
-            acquisitions = [:]
             debounceTask = nil
             return
         }
@@ -194,10 +187,9 @@ package final class SearchModel {
     /// Runs the search and drops an answer that is no longer current.
     private func performSearch(_ text: String, generation expected: Int) async {
         do {
-            let result = try await native.searchSongs(text)
+            let result = try await native.search(text, kinds: [.tracks])
             guard expected == generation else { return }
             incomplete = result.incomplete
-            acquisitions = [:]
             state = result.songs.isEmpty ? .empty : .results(result.songs)
         } catch let error as HSError {
             guard expected == generation else { return }

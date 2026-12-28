@@ -208,6 +208,70 @@ public struct AcquisitionPriority: RawRepresentable, Codable, Hashable, Sendable
     }
 }
 
+/// The caller's opinion of one song, album or artist.
+///
+/// A like and a dislike exclude each other; a rating is separate and `0`
+/// means unrated.
+public struct Feedback: Codable, Hashable, Sendable {
+    /// Whether the caller likes the entity.
+    public let isLiked: Bool
+    /// Whether the caller dislikes the entity.
+    public let isDisliked: Bool
+    /// The caller's rating from 1 to 5, or 0 when unrated.
+    public let rating: Int
+
+    /// Creates a feedback value.
+    ///
+    /// - Parameters:
+    ///   - isLiked: Whether the caller likes the entity.
+    ///   - isDisliked: Whether the caller dislikes the entity.
+    ///   - rating: The rating from 1 to 5, or 0 when unrated.
+    public init(isLiked: Bool = false, isDisliked: Bool = false, rating: Int = 0) {
+        self.isLiked = isLiked
+        self.isDisliked = isDisliked
+        self.rating = rating
+    }
+
+    /// Returns a copy with the named fields replaced.
+    ///
+    /// - Parameters:
+    ///   - liked: The new like state, when it changes.
+    ///   - disliked: The new dislike state, when it changes.
+    ///   - rating: The new rating, when it changes.
+    /// - Returns: The feedback with the named fields replaced.
+    package func with(liked: Bool? = nil, disliked: Bool? = nil, rating: Int? = nil) -> Feedback {
+        Feedback(
+            isLiked: liked ?? isLiked,
+            isDisliked: disliked ?? isDisliked,
+            rating: rating ?? self.rating
+        )
+    }
+}
+
+/// One optimistic change to an entity's feedback or library membership.
+///
+/// The store applies the change to the rows it holds before the server answers.
+package struct EntityChange: Hashable, Sendable {
+    /// The entity's client id (`tr_`, `al_` or `ar_`).
+    package let id: String
+    /// The new feedback, when the change alters it.
+    package let feedback: Feedback?
+    /// The new library membership, when the change alters it.
+    package let inLibrary: Bool?
+
+    /// Creates an entity change.
+    ///
+    /// - Parameters:
+    ///   - id: The entity's client id.
+    ///   - feedback: The new feedback, when the change alters it.
+    ///   - inLibrary: The new library membership, when the change alters it.
+    package init(id: String, feedback: Feedback? = nil, inLibrary: Bool? = nil) {
+        self.id = id
+        self.feedback = feedback
+        self.inLibrary = inLibrary
+    }
+}
+
 /// One credited artist of a song.
 public struct ArtistCredit: Codable, Hashable, Sendable {
     /// The artist's client id.
@@ -244,11 +308,19 @@ public struct Song: Codable, Hashable, Sendable, Identifiable {
     public let isExplicit: Bool
     /// Whether the server holds artwork for the song.
     public let hasImage: Bool
+    /// The caller's opinion of the song.
+    public let feedback: Feedback
 
     /// The artist names joined with commas.
     public var artistLine: String {
         artists.map(\.name).joined(separator: ", ")
     }
+
+    /// The entity id the server holds artwork under.
+    ///
+    /// A track's image is its album cover, or the track's own image when it
+    /// belongs to no album.
+    public var artworkID: String { albumID ?? id }
 
     /// Creates a song.
     public init(
@@ -261,7 +333,8 @@ public struct Song: Codable, Hashable, Sendable, Identifiable {
         availability: Availability = .unavailable,
         inLibrary: Bool = false,
         isExplicit: Bool = false,
-        hasImage: Bool = false
+        hasImage: Bool = false,
+        feedback: Feedback = Feedback()
     ) {
         self.id = id
         self.title = title
@@ -273,6 +346,7 @@ public struct Song: Codable, Hashable, Sendable, Identifiable {
         self.inLibrary = inLibrary
         self.isExplicit = isExplicit
         self.hasImage = hasImage
+        self.feedback = feedback
     }
 
     /// Returns a copy of the song with a new availability.
@@ -290,7 +364,28 @@ public struct Song: Codable, Hashable, Sendable, Identifiable {
             availability: availability,
             inLibrary: inLibrary,
             isExplicit: isExplicit,
-            hasImage: hasImage
+            hasImage: hasImage,
+            feedback: feedback
+        )
+    }
+
+    /// Returns a copy of the song with an optimistic feedback or library change.
+    ///
+    /// - Parameter change: The change to apply.
+    /// - Returns: A song with the fields the change names replaced.
+    package func applying(_ change: EntityChange) -> Song {
+        Song(
+            id: id,
+            title: title,
+            artists: artists,
+            albumID: albumID,
+            albumTitle: albumTitle,
+            duration: duration,
+            availability: availability,
+            inLibrary: change.inLibrary ?? inLibrary,
+            isExplicit: isExplicit,
+            hasImage: hasImage,
+            feedback: change.feedback ?? feedback
         )
     }
 }

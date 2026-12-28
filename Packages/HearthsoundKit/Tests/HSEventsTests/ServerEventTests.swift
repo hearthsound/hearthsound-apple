@@ -33,6 +33,24 @@ struct ServerEventTests {
         #expect(ServerEvent.decode(frame: frame) == .libraryChanged)
     }
 
+    /// Checks an entity update event carries its id and kind, and that a
+    /// payload without them is dropped.
+    @Test func entityUpdatedDecodes() {
+        let frame = SSEFrame(
+            id: "5",
+            event: "entity.updated",
+            data: #"{"id":5,"at":"2026-01-01T00:00:00Z","type":"entity.updated","data":{"id":"al_1","kind":"album","futureField":true}}"#
+        )
+        #expect(ServerEvent.decode(frame: frame) == .entityUpdated(id: "al_1", kind: "album"))
+
+        let incomplete = SSEFrame(
+            id: "6",
+            event: "entity.updated",
+            data: #"{"id":6,"at":"2026-01-01T00:00:00Z","type":"entity.updated","data":{"kind":"album"}}"#
+        )
+        #expect(ServerEvent.decode(frame: incomplete) == nil)
+    }
+
     /// Checks a type this app does not know stays an unknown event.
     @Test func unknownTypeStaysOther() {
         let frame = SSEFrame(

@@ -42,6 +42,12 @@ package final class SessionModel {
     package let sync: LibrarySync
     /// The search model.
     package let search: SearchModel
+    /// The latest live acquisition of each track, shared by all song rows.
+    package let acquisitions: AcquisitionTracker
+    /// A counter bumped after every debounced library change refresh.
+    package private(set) var libraryRevision = 0
+    /// A counter per entity id, bumped when the indexer stores more about it.
+    package private(set) var entityRevisions: [String: Int] = [:]
     /// The artwork loader.
     package private(set) var artwork: ArtworkLoader
     /// Called after sign-out completes, with the revocation notice when one applies.
@@ -138,9 +144,14 @@ package final class SessionModel {
             log: log
         )
         self.search = search
+        self.acquisitions = AcquisitionTracker()
         let sync = LibrarySync(native: native, rest: rest, store: library, clock: clock)
         self.sync = sync
         self.events = EventStream(connection: connection, http: http, clock: clock, log: log)
+
+        sync.onLibraryChanged = { [weak self] in
+            self?.libraryRevision += 1
+        }
 
         playback.artworkProvider = { [weak self] id, size in
             guard let self else { return nil }
@@ -172,6 +183,56 @@ package final class SessionModel {
         }
         playback.drainPendingPlays()
         startRefresh()
+    }
+
+    /// Whether a song may start playback.
+    ///
+    /// A stored song plays at once; a remote song needs the acquisition
+    /// permission and a build with on-demand acquisition.
+    ///
+    /// - Parameter song: The song to test.
+    /// - Returns: True when the song may start playing now.
+    package func isPlayable(_ song: Song) -> Bool {
+        if song.availability.isStored {
+            return true
+        }
+        return account.canAcquire && AcquisitionService.isAvailable
+    }
+
+    /// Reads a collection and plays it, or shuffles it.
+    ///
+    /// The songs are read from the server; when that fails the stored list is
+    /// played instead. Play starts at the first playable song and leaves
+    /// shuffle off; Shuffle starts a shuffled queue at a random stored song.
+    ///
+    /// - Parameters:
+    ///   - collection: The collection to play.
+    ///   - shuffled: Whether to start a shuffled queue.
+    /// - Returns: Why nothing could be played, or nil on success.
+    package func play(_ collection: SongCollection, shuffled: Bool) async -> HSError? {
+        let songs: [Song]
+        do {
+            songs = try await native.songs(in: collection)
+        } catch {
+            if let mapped = error as? HSError, mapped == .unauthorized {
+                openReauthentication()
+            }
+            songs = library.songs(in: collection) ?? []
+        }
+        guard !songs.isEmpty else { return .notFound }
+        if shuffled {
+            guard songs.contains(where: isPlayable) else { return .notFound }
+            playback.shuffle(songs, source: collection.playSource(startingAt: nil))
+        } else {
+            guard let start = songs.firstIndex(where: isPlayable) else { return .notFound }
+            playback.play(
+                songs,
+                startingAt: start,
+                shuffled: false,
+                source: collection.playSource(startingAt: songs[start])
+            )
+        }
+        return nil
     }
 
     /// Records a picked source in Recently Played and refreshes that list.
@@ -305,10 +366,15 @@ package final class SessionModel {
                 connectionStatus = .unreachable
             }
         case .event(let event):
+            acquisitions.apply(event)
             playback.apply(event)
             search.apply(event)
             sync.apply(event)
+            if case .entityUpdated(let id, let kind) = event, kind == "album" || kind == "artist" {
+                entityRevisions[id, default: 0] += 1
+            }
         case .resync:
+            acquisitions.reset()
             playback.resync()
             search.resync()
             sync.refreshAll()

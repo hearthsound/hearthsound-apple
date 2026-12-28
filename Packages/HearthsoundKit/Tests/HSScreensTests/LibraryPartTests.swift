@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: MPL-2.0
+// LibraryPartTests: phase order, cancelled refreshes and the 12-poll limit.
+import Foundation
+import HSModel
+import HSScreens
+import HSTestSupport
+import HSTransport
+import Testing
+
+@Suite("LibraryPart")
+struct LibraryPartTests {
+    /// The stored value and refresh errors resolve to the documented phase
+    /// order, and a cancelled refresh changes nothing.
+    @MainActor
+    @Test func phasesAndErrors() async throws {
+        let (stream, continuation) = AsyncStream<String?>.makeStream()
+        let clock = ManualClock()
+        let result = Locked<HSError?>(.server(status: 500))
+        let part = LibraryPart<String>(
+            clock: clock,
+            stream: { stream },
+            refresh: { result.get() }
+        )
+        if case .loading = part.phase {} else {
+            Issue.record("expected loading, got \(part.phase)")
+        }
+
+        let task = Task { await part.follow() }
+        await poll {
+            if case .failed(.server(status: 500)) = part.phase { return true }
+            return false
+        }
+
+        // A stored value wins over an ordinary error.
+        continuation.yield("A")
+        await poll {
+            if case .content("A") = part.phase { return true }
+            return false
+        }
+
+        // Not found wins over a stored value.
+        result.set(.notFound)
+        await part.refresh()
+        if case .notFound = part.phase {} else {
+            Issue.record("expected notFound, got \(part.phase)")
+        }
+
+        // A successful refresh clears the error and shows the value again.
+        result.set(nil)
+        await part.refresh()
+        if case .content("A") = part.phase {} else {
+            Issue.record("expected content, got \(part.phase)")
+        }
+
+        // A cancelled refresh is ignored.
+        result.set(.cancelled)
+        await part.refresh()
+        if case .content("A") = part.phase {} else {
+            Issue.record("cancelled refresh changed the phase: \(part.phase)")
+        }
+
+        task.cancel()
+        continuation.finish()
+    }
+
+    /// Without a stored value, an ordinary error leaves the failed phase and
+    /// a successful refresh leaves loading.
+    @MainActor
+    @Test func noStoredValuePhases() async {
+        let (stream, continuation) = AsyncStream<String?>.makeStream()
+        let failed = LibraryPart<String>(
+            stream: { stream },
+            refresh: { .offline }
+        )
+        await failed.refresh()
+        if case .failed(.offline) = failed.phase {} else {
+            Issue.record("expected failed, got \(failed.phase)")
+        }
+
+        let loading = LibraryPart<String>(
+            stream: { stream },
+            refresh: { nil }
+        )
+        await loading.refresh()
+        if case .loading = loading.phase {} else {
+            Issue.record("expected loading, got \(loading.phase)")
+        }
+        continuation.finish()
+    }
+
+    /// An incomplete page is refreshed every 10 seconds, at most 12 times.
+    @MainActor
+    @Test func incompletePagePollsTwelveTimesAtMost() async throws {
+        let clock = ManualClock()
+        let (stream, continuation) = AsyncStream<String?>.makeStream()
+        continuation.yield("partial")
+        let refreshes = Locked(0)
+        let part = LibraryPart<String>(
+            clock: clock,
+            isComplete: { _ in false },
+            stream: { stream },
+            refresh: {
+                refreshes.update { $0 += 1 }
+                return nil
+            }
+        )
+        let task = Task { await part.follow() }
+        defer {
+            task.cancel()
+            continuation.finish()
+        }
+
+        await poll { refreshes.get() == 1 }
+        for round in 1...12 {
+            await waitForDeadline(clock, after: 10)
+            clock.advance(by: .seconds(10))
+            await poll { refreshes.get() == 1 + round }
+        }
+        try? await Task.sleep(for: .milliseconds(40))
+        #expect(refreshes.get() == 13)
+        #expect(clock.pendingDeadlineSeconds.isEmpty)
+
+        // Advancing time further starts no more refresh.
+        clock.advance(by: .seconds(30))
+        try? await Task.sleep(for: .milliseconds(40))
+        #expect(refreshes.get() == 13)
+    }
+
+    /// A complete page is refreshed once and not polled.
+    @MainActor
+    @Test func completePageDoesNotPoll() async throws {
+        let clock = ManualClock()
+        let (stream, continuation) = AsyncStream<String?>.makeStream()
+        continuation.yield("full")
+        let refreshes = Locked(0)
+        let part = LibraryPart<String>(
+            clock: clock,
+            isComplete: { _ in true },
+            stream: { stream },
+            refresh: {
+                refreshes.update { $0 += 1 }
+                return nil
+            }
+        )
+        let task = Task { await part.follow() }
+        defer {
+            task.cancel()
+            continuation.finish()
+        }
+        await poll { refreshes.get() == 1 }
+        try? await Task.sleep(for: .milliseconds(40))
+        #expect(clock.pendingDeadlineSeconds.isEmpty)
+        clock.advance(by: .seconds(30))
+        try? await Task.sleep(for: .milliseconds(40))
+        #expect(refreshes.get() == 1)
+    }
+
+    /// Completeness is re-checked after each poll, so a page that fills in
+    /// stops the polling early.
+    @MainActor
+    @Test func pollingStopsWhenPageCompletes() async throws {
+        let clock = ManualClock()
+        let (stream, continuation) = AsyncStream<String?>.makeStream()
+        continuation.yield("partial")
+        let complete = Locked(false)
+        let refreshes = Locked(0)
+        let part = LibraryPart<String>(
+            clock: clock,
+            isComplete: { _ in complete.get() },
+            stream: { stream },
+            refresh: {
+                refreshes.update { $0 += 1 }
+                return nil
+            }
+        )
+        let task = Task { await part.follow() }
+        defer {
+            task.cancel()
+            continuation.finish()
+        }
+        await poll { refreshes.get() == 1 }
+        await waitForDeadline(clock, after: 10)
+        complete.set(true)
+        clock.advance(by: .seconds(10))
+        try? await Task.sleep(for: .milliseconds(40))
+        #expect(refreshes.get() == 1)
+        #expect(clock.pendingDeadlineSeconds.isEmpty)
+    }
+}

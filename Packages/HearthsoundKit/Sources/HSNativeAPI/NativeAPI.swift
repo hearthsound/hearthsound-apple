@@ -44,6 +44,47 @@ package struct SignedInUser: Sendable, Hashable {
     }
 }
 
+/// One page of search results across artists, albums and songs.
+package struct SearchPage: Sendable, Hashable {
+    /// The matching songs.
+    package let songs: [Song]
+    /// The matching albums.
+    package let albums: [Album]
+    /// The matching artists.
+    package let artists: [Artist]
+    /// Each result's relevance score, keyed by its entity id.
+    package let scores: [String: Double]
+    /// The cursor of the next page, when the search expects one.
+    package let nextCursor: String?
+    /// Whether the catalog sources did not answer in time.
+    package let incomplete: Bool
+
+    /// Creates a search page.
+    ///
+    /// - Parameters:
+    ///   - songs: The matching songs.
+    ///   - albums: The matching albums.
+    ///   - artists: The matching artists.
+    ///   - scores: Each result's relevance score, keyed by entity id.
+    ///   - nextCursor: The cursor of the next page, when any.
+    ///   - incomplete: Whether sources did not answer in time.
+    package init(
+        songs: [Song],
+        albums: [Album],
+        artists: [Artist],
+        scores: [String: Double],
+        nextCursor: String?,
+        incomplete: Bool
+    ) {
+        self.songs = songs
+        self.albums = albums
+        self.artists = artists
+        self.scores = scores
+        self.nextCursor = nextCursor
+        self.incomplete = incomplete
+    }
+}
+
 /// What the native system-info endpoint reports.
 package struct ServerInfo: Sendable, Hashable {
     /// The server version.
@@ -193,30 +234,54 @@ package struct NativeAPI: Sendable {
         }
     }
 
-    /// Searches songs by text.
+    /// Searches artists, albums and songs by text.
     ///
     /// - Parameters:
     ///   - text: The search text.
-    ///   - limit: The most songs to return, clamped to 1 through 60.
-    /// - Returns: The mapped songs and whether the catalog sources did not answer.
-    package func searchSongs(
+    ///   - kinds: The kinds to search, in any order.
+    ///   - limit: The most hits per kind, clamped to 1 through 60.
+    ///   - cursor: The cursor of the next page of one kind, when paging.
+    /// - Returns: The mapped hits, their scores, the next cursor and whether
+    ///   the catalog sources did not answer.
+    package func search(
         _ text: String,
-        limit: Int = 30
-    ) async throws -> (songs: [Song], incomplete: Bool) {
+        kinds: [SearchKind],
+        limit: Int = 30,
+        cursor: String? = nil
+    ) async throws -> SearchPage {
         let bounded = max(1, min(limit, 60))
+        let kindsValue = kinds.isEmpty ? nil : kinds.map(\.rawValue).joined(separator: ",")
         let context = NativeCallContext()
         do {
             let output = try await NativeCallContextKey.$current.withValue(context) {
                 try await client.search(.init(query: .init(
                     q: text,
-                    kinds: "tracks",
-                    limit: Int32(bounded)
+                    kinds: kindsValue,
+                    limit: Int32(bounded),
+                    cursor: cursor
                 )))
             }
             switch output {
             case .ok(let response):
                 let view = try response.body.json
-                return (view.tracks.map(Self.song(from:)), view.incomplete)
+                var scores: [String: Double] = [:]
+                for track in view.tracks {
+                    scores[track.id] = Double(track.score)
+                }
+                for album in view.albums {
+                    scores[album.id] = Double(album.score)
+                }
+                for artist in view.artists {
+                    scores[artist.id] = Double(artist.score)
+                }
+                return SearchPage(
+                    songs: view.tracks.map(Self.song(from:)),
+                    albums: view.albums.map(Self.album(from:)),
+                    artists: view.artists.map(Self.artist(from:)),
+                    scores: scores,
+                    nextCursor: view.nextCursor,
+                    incomplete: view.incomplete
+                )
             case .badRequest(let response):
                 let problem = try? response.body.applicationProblemJson
                 throw NativeProblemMapping.error(
@@ -289,22 +354,36 @@ package struct NativeAPI: Sendable {
     ///
     /// - Parameter collection: The collection to read.
     /// - Returns: The songs in the collection's own order.
-    /// - Throws: `HSError` when the request fails.
+    /// - Throws: `HSError` when the request fails. A random set is read
+    ///   through the REST client, so this throws `.invalid` for it.
     package func songs(in collection: SongCollection) async throws -> [Song] {
         switch collection {
         case .album(let id):
-            return try await albumSongs(id: id)
+            return try await albumPage(id: id).songs
         case .liked, .playlist, .artist:
             return try await queueSongs(source: collection.key)
+        case .library(let order):
+            switch order {
+            case .sorted(let sort):
+                return try await queueSongs(source: "songs", sort: sort.rawValue)
+            case .genre(let name):
+                return try await queueSongs(source: "songs", genre: name)
+            }
+        case .artistTop(let id):
+            return try await artistTopSongs(id: id, limit: 100)
+        case .artistPreview(let id):
+            return try await artistTopSongs(id: id, limit: 5)
+        case .random:
+            throw HSError.invalid(detail: nil)
         }
     }
 
-    /// Reads one album's page and maps its tracks to songs.
+    /// Reads one album's page and its tracks.
     ///
     /// - Parameter id: The album's client id.
-    /// - Returns: The album's tracks.
+    /// - Returns: The album's details and its tracks.
     /// - Throws: `HSError` when the request fails.
-    private func albumSongs(id: String) async throws -> [Song] {
+    package func albumPage(id: String) async throws -> (detail: AlbumDetail, songs: [Song]) {
         let context = NativeCallContext()
         do {
             let output = try await NativeCallContextKey.$current.withValue(context) {
@@ -313,7 +392,115 @@ package struct NativeAPI: Sendable {
             switch output {
             case .ok(let response):
                 let page = try response.body.json
-                return page.tracks.map(Self.song(from:))
+                return (Self.albumDetail(from: page), page.tracks.map(Self.song(from:)))
+            case .unauthorized(let response):
+                let problem = try? response.body.applicationProblemJson
+                throw NativeProblemMapping.error(
+                    status: 401,
+                    code: problem?.code,
+                    detail: problem?.detail,
+                    retryAfter: context.retryAfter
+                )
+            case .notFound(let response):
+                let problem = try? response.body.applicationProblemJson
+                throw NativeProblemMapping.error(
+                    status: 404,
+                    code: problem?.code,
+                    detail: problem?.detail,
+                    retryAfter: context.retryAfter
+                )
+            case .undocumented(let statusCode, let payload):
+                let error = await NativeProblemMapping.error(
+                    status: statusCode,
+                    payload: payload,
+                    retryAfter: context.retryAfter
+                )
+                throw error
+            }
+        } catch let error as HSError {
+            throw error
+        } catch {
+            if let error = NativeErrorUnwrap.hsError(from: error) { throw error }
+            throw HSError.decoding
+        }
+    }
+
+    /// Reads one artist's page and its top songs.
+    ///
+    /// - Parameter id: The artist's client id.
+    /// - Returns: The artist's details and its top songs.
+    /// - Throws: `HSError` when the request fails.
+    package func artistPage(id: String) async throws -> (detail: ArtistDetail, topSongs: [Song]) {
+        let context = NativeCallContext()
+        do {
+            let output = try await NativeCallContextKey.$current.withValue(context) {
+                try await client.artistPage(path: .init(id: id))
+            }
+            switch output {
+            case .ok(let response):
+                let page = try response.body.json
+                return (Self.artistDetail(from: page), page.topTracks.map(Self.song(from:)))
+            case .unauthorized(let response):
+                let problem = try? response.body.applicationProblemJson
+                throw NativeProblemMapping.error(
+                    status: 401,
+                    code: problem?.code,
+                    detail: problem?.detail,
+                    retryAfter: context.retryAfter
+                )
+            case .notFound(let response):
+                let problem = try? response.body.applicationProblemJson
+                throw NativeProblemMapping.error(
+                    status: 404,
+                    code: problem?.code,
+                    detail: problem?.detail,
+                    retryAfter: context.retryAfter
+                )
+            case .undocumented(let statusCode, let payload):
+                let error = await NativeProblemMapping.error(
+                    status: statusCode,
+                    payload: payload,
+                    retryAfter: context.retryAfter
+                )
+                throw error
+            }
+        } catch let error as HSError {
+            throw error
+        } catch {
+            if let error = NativeErrorUnwrap.hsError(from: error) { throw error }
+            throw HSError.decoding
+        }
+    }
+
+    /// Reads an artist's top songs.
+    ///
+    /// - Parameters:
+    ///   - id: The artist's client id.
+    ///   - limit: The most songs to return, 1 through 100.
+    /// - Returns: The top songs.
+    /// - Throws: `HSError` when the request fails.
+    package func artistTopSongs(id: String, limit: Int = 100) async throws -> [Song] {
+        let bounded = Int32(max(1, min(limit, 100)))
+        let context = NativeCallContext()
+        do {
+            let output = try await NativeCallContextKey.$current.withValue(context) {
+                try await client.artistTopTracks(
+                    path: .init(id: id),
+                    query: .init(limit: bounded)
+                )
+            }
+            switch output {
+            case .ok(let response):
+                let view = try response.body.json
+                return view.tracks.map(Self.song(from:))
+            case .badRequest(let response):
+                let problem = try? response.body.applicationProblemJson
+                throw NativeProblemMapping.error(
+                    status: 400,
+                    code: problem?.code,
+                    detail: problem?.detail,
+                    retryAfter: context.retryAfter
+                )
             case .unauthorized(let response):
                 let problem = try? response.body.applicationProblemJson
                 throw NativeProblemMapping.error(
@@ -348,14 +535,21 @@ package struct NativeAPI: Sendable {
 
     /// Reads the queue of a collection and maps its items to songs.
     ///
-    /// - Parameter source: The collection's key, such as `liked` or `playlist:<id>`.
+    /// - Parameters:
+    ///   - source: The collection's key, such as `liked` or `playlist:<id>`.
+    ///   - sort: The sort order of the library songs, when any.
+    ///   - genre: The genre of the library songs, when any.
     /// - Returns: The songs in the collection's own order.
     /// - Throws: `HSError` when the request fails.
-    private func queueSongs(source: String) async throws -> [Song] {
+    private func queueSongs(source: String, sort: String? = nil, genre: String? = nil) async throws -> [Song] {
         let context = NativeCallContext()
         do {
             let output = try await NativeCallContextKey.$current.withValue(context) {
-                try await client.collectionQueue(query: .init(source: source))
+                try await client.collectionQueue(query: .init(
+                    source: source,
+                    sort: sort,
+                    genre: genre
+                ))
             }
             switch output {
             case .ok(let response):
@@ -409,7 +603,7 @@ package struct NativeAPI: Sendable {
         let context = NativeCallContext()
         do {
             let output = try await NativeCallContextKey.$current.withValue(context) {
-                try await client.listRecent(query: .init(limit: 50))
+                try await client.listRecent(query: .init(limit: 100))
             }
             switch output {
             case .ok(let response):
@@ -555,6 +749,9 @@ package struct NativeAPI: Sendable {
 
     /// Maps a queue item to the song model.
     ///
+    /// The queue item carries no library, explicit or artwork flag, so the
+    /// store keeps the stored flags for songs it already holds.
+    ///
     /// - Parameter item: The generated queue item.
     /// - Returns: The mapped song, with the joined artist as one credit.
     static func song(from item: Components.Schemas.QueueItemView) -> Song {
@@ -572,7 +769,12 @@ package struct NativeAPI: Sendable {
             availability: Availability(rawValue: item.availability),
             inLibrary: true,
             isExplicit: false,
-            hasImage: true
+            hasImage: true,
+            feedback: Feedback(
+                isLiked: item.liked,
+                isDisliked: item.disliked,
+                rating: Int(item.rating ?? 0)
+            )
         )
     }
 
@@ -591,7 +793,9 @@ package struct NativeAPI: Sendable {
                 itemID: album.id,
                 title: album.title,
                 subtitle: album.displayArtist ?? "",
-                playedAt: playedAt
+                playedAt: playedAt,
+                edition: album.edition.flatMap { $0.isEmpty ? nil : $0 },
+                year: album.year.flatMap { $0 > 0 ? Int($0) : nil }
             )
         case "artist":
             guard let artist = item.artist else { return nil }
@@ -609,9 +813,12 @@ package struct NativeAPI: Sendable {
                 itemID: playlist.id,
                 title: playlist.name,
                 subtitle: "",
-                playedAt: playedAt
+                playedAt: playedAt,
+                covers: playlist.covers,
+                songCount: Int(playlist.songCount)
             )
         default:
+            // Stations arrive with radio (M5); skip their cards for now.
             return nil
         }
     }
@@ -631,7 +838,86 @@ package struct NativeAPI: Sendable {
             availability: Availability(rawValue: track.availability),
             inLibrary: track.inLibrary,
             isExplicit: track.explicit ?? false,
-            hasImage: track.hasImage
+            hasImage: track.hasImage,
+            feedback: Feedback(
+                isLiked: track.liked,
+                isDisliked: track.disliked,
+                rating: Int(track.rating ?? 0)
+            )
+        )
+    }
+
+    /// Maps a generated album summary to the album model.
+    ///
+    /// - Parameter album: The generated album summary.
+    /// - Returns: The mapped album.
+    static func album(from album: Components.Schemas.AlbumSummary) -> Album {
+        Album(
+            id: album.id,
+            title: album.title,
+            artistLine: album.displayArtist ?? "",
+            edition: album.edition.flatMap { $0.isEmpty ? nil : $0 },
+            year: album.year.flatMap { $0 > 0 ? Int($0) : nil },
+            artistIDs: album.artistId.map { [$0] } ?? [],
+            inLibrary: album.inLibrary,
+            albumType: album.albumType.flatMap { $0.isEmpty ? nil : $0 }
+        )
+    }
+
+    /// Maps a generated artist summary to the artist model.
+    ///
+    /// - Parameter artist: The generated artist summary.
+    /// - Returns: The mapped artist.
+    static func artist(from artist: Components.Schemas.ArtistSummary) -> Artist {
+        Artist(id: artist.id, name: artist.name, inLibrary: artist.inLibrary)
+    }
+
+    /// Maps a generated album page's scalar fields to the album detail model.
+    ///
+    /// - Parameter page: The generated album page.
+    /// - Returns: The album detail, without its tracks.
+    static func albumDetail(from page: Components.Schemas.AlbumPage) -> AlbumDetail {
+        AlbumDetail(
+            id: page.id,
+            title: page.title,
+            edition: page.edition.flatMap { $0.isEmpty ? nil : $0 },
+            artistLine: page.displayArtist ?? "",
+            artists: page.artists.map { ArtistCredit(id: $0.id, name: $0.name) },
+            releaseDate: page.releaseDate.flatMap { $0.isEmpty ? nil : $0 },
+            year: page.year.flatMap { $0 > 0 ? Int($0) : nil },
+            albumType: page.albumType.flatMap { $0.isEmpty ? nil : $0 },
+            trackCount: page.trackCount.map { Int($0) },
+            duration: page.durationMs.map { TimeInterval($0) / 1000 },
+            inLibrary: page.inLibrary,
+            feedback: Feedback(
+                isLiked: page.liked,
+                isDisliked: page.disliked,
+                rating: Int(page.rating ?? 0)
+            ),
+            moreByArtist: page.moreByArtist.map(Self.album(from:)),
+            isComplete: page.complete
+        )
+    }
+
+    /// Maps a generated artist page to the artist detail model.
+    ///
+    /// - Parameter page: The generated artist page.
+    /// - Returns: The artist detail.
+    static func artistDetail(from page: Components.Schemas.ArtistPage) -> ArtistDetail {
+        ArtistDetail(
+            id: page.id,
+            name: page.name,
+            biography: page.biography.flatMap { $0.isEmpty ? nil : $0 },
+            links: page.links.map { ArtistLink(kind: $0.kind, url: $0.url) },
+            inLibrary: page.inLibrary,
+            feedback: Feedback(
+                isLiked: page.liked,
+                isDisliked: page.disliked,
+                rating: Int(page.rating ?? 0)
+            ),
+            albums: page.albums.map(Self.album(from:)),
+            similarArtists: page.similarArtists.map(Self.artist(from:)),
+            isComplete: page.complete
         )
     }
 }

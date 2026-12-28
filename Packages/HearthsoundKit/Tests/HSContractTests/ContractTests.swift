@@ -90,15 +90,15 @@ struct ContractTests {
         try await rest.ping()
 
         // Search stored tones and catalog fixtures.
-        let toneResults = try await native.searchSongs("Tone")
+        let toneResults = try await native.search("Tone", kinds: [.tracks])
         let flacSong = try #require(toneResults.songs.first { $0.title == "Tone flac" })
         #expect(flacSong.availability.isStored)
         let wavpackSong = try #require(toneResults.songs.first { $0.title == "Tone wavpack" })
         #expect(wavpackSong.availability.isStored)
 
-        let catalogResults = try await native.searchSongs("Fixture Song 1")
+        let catalogResults = try await native.search("Fixture Song 1", kinds: [.tracks])
         let fixtureOne = try #require(catalogResults.songs.first { $0.title == "Fixture Song 1" })
-        let secondResults = try await native.searchSongs("Fixture Song 2")
+        let secondResults = try await native.search("Fixture Song 2", kinds: [.tracks])
         let fixtureTwo = try #require(secondResults.songs.first { $0.title == "Fixture Song 2" })
 
         // Stored file lookup.

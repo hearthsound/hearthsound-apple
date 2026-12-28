@@ -244,6 +244,30 @@ public final class PlaybackController: MediaCommandHandling {
         dropPendingPick()
     }
 
+    /// Starts a shuffled queue at a random song.
+    ///
+    /// The first song is drawn from the stored songs, or from every song when
+    /// none is stored.
+    ///
+    /// - Parameters:
+    ///   - songs: The songs to queue.
+    ///   - source: Where the queue came from, for Recently Played.
+    package func shuffle(_ songs: [Song], source: PlaySource?) {
+        guard !songs.isEmpty else { return }
+        play(songs, startingAt: Self.shuffleStart(in: songs), shuffled: true, source: source)
+    }
+
+    /// The song a shuffled queue starts at: a random stored song, or a random
+    /// song of the list when none is stored.
+    ///
+    /// - Parameter songs: The songs to draw from.
+    /// - Returns: The drawn index, or zero for an empty list.
+    package static func shuffleStart(in songs: [Song]) -> Int {
+        let stored = songs.indices.filter { songs[$0].availability.isStored }
+        let pool = stored.isEmpty ? Array(songs.indices) : stored
+        return pool.randomElement() ?? 0
+    }
+
     /// Starts a queue, applying shuffle, reporting the pick and starting its song.
     private func startQueue(
         _ songs: [Song],

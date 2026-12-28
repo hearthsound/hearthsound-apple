@@ -66,6 +66,7 @@ struct LibraryNativeTests {
         #expect(first.duration == 181)
         #expect(first.availability == .remote)
         #expect(first.hasImage)
+        #expect(first.feedback == Feedback(isLiked: true, isDisliked: false, rating: 4))
         let second = songs[1]
         #expect(second.artists.isEmpty)
         #expect(second.albumID == nil)
@@ -142,7 +143,7 @@ struct LibraryNativeTests {
                   "unknown":"field",
                   "items":[
                     {"kind":"album","playedAt":1700000003000,
-                     "album":{"id":"al_1","title":"Record","hasImage":true,"inLibrary":true,"score":1,"displayArtist":"The Band","artistId":"ar_1"}},
+                     "album":{"id":"al_1","title":"Record","hasImage":true,"inLibrary":true,"score":1,"displayArtist":"The Band","artistId":"ar_1","edition":"Deluxe","year":2001}},
                     {"kind":"artist","playedAt":1700000002000,
                      "artist":{"id":"ar_1","name":"The Band","hasImage":false,"inLibrary":true,"score":1}},
                     {"kind":"playlist","playedAt":1700000001000,
@@ -168,15 +169,19 @@ struct LibraryNativeTests {
         #expect(items[0].title == "Record")
         #expect(items[0].subtitle == "The Band")
         #expect(items[0].playedAt == Date(timeIntervalSince1970: 1_700_000_003))
+        #expect(items[0].edition == "Deluxe")
+        #expect(items[0].year == 2001)
         #expect(items[1].kind == .artist)
         #expect(items[1].itemID == "ar_1")
         #expect(items[1].title == "The Band")
         #expect(items[2].kind == .playlist)
         #expect(items[2].itemID == "pl_1")
         #expect(items[2].title == "Mix")
+        #expect(items[2].covers == ["al_1"])
+        #expect(items[2].songCount == 4)
         let request = try #require(server.requests.first)
         #expect(request.path == "/api/v1/me/recently-played")
-        #expect(request.queryValue("limit") == "50")
+        #expect(request.queryValue("limit") == "100")
     }
 
     /// Checks recording a recent item sends the matching kind and id.

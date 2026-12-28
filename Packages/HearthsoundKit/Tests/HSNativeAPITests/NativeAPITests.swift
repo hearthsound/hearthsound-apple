@@ -360,9 +360,13 @@ struct NativeAPITests {
         let connection = ServerConnection(address: server.baseURL, apiKey: "test-key", clientName: "hearthsound-ios-test")
         let api = NativeAPI(connection: connection, http: client)
 
-        let result = try await api.searchSongs("Fixture", limit: 30)
+        let result = try await api.search("Fixture", kinds: [.tracks], limit: 30)
         #expect(result.incomplete)
         #expect(result.songs.count == 2)
+        #expect(result.albums.isEmpty)
+        #expect(result.artists.isEmpty)
+        #expect(result.scores["tr_1"] == 1.0)
+        #expect(result.nextCursor == nil)
         let first = result.songs[0]
         #expect(first.id == "tr_1")
         #expect(first.title == "Fixture Song 1")
