@@ -228,14 +228,17 @@ struct LibraryStoreTests {
             await store.replacePlaylists([playlist("pl_1")])
             await store.replaceSongs([song("tr_1")], in: .playlist("pl_1"), revision: "c1")
         }
-        let fileURL = directory
+        let accountDirectory = directory
             .appendingPathComponent("accounts", isDirectory: true)
             .appendingPathComponent(accountID, isDirectory: true)
-            .appendingPathComponent("library.sqlite")
+        let fileURL = accountDirectory.appendingPathComponent("library.sqlite")
         try Data("this is not a sqlite database".utf8).write(to: fileURL)
+        let otherFile = accountDirectory.appendingPathComponent("other.txt")
+        try Data("keep".utf8).write(to: otherFile)
 
         let recreated = LibraryStore(accountID: accountID, supportDirectory: directory, log: quietLog())
         defer { recreated.erase() }
+        #expect(FileManager.default.fileExists(atPath: otherFile.path))
         #expect(recreated.songs(in: .playlist("pl_1")) == nil)
         await recreated.replacePlaylists([playlist("pl_2")])
         let stream = StreamRecorder(recreated.playlists())

@@ -266,6 +266,11 @@ struct SessionTests {
         #expect(session.playback.queue.items.isEmpty)
         #expect(session.playback.queue.currentIndex == nil)
         #expect(harness.media.commands == nil)
+
+        // The library sync starts no request after sign-out.
+        session.sync.refreshAll()
+        try? await Task.sleep(for: .milliseconds(80))
+        #expect(!harness.server.requests.contains { $0.path == "/rest/getPlaylists" })
     }
 
     /// Checks re-authenticating as a different user keeps the account unchanged.

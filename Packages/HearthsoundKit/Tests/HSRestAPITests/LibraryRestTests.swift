@@ -83,7 +83,9 @@ struct LibraryRestTests {
             connection: ServerConnection(address: server.baseURL, apiKey: "k", clientName: "c"),
             http: client
         )
-        let albums = try await rest.albums(offset: 10, count: 25)
+        let page = try await rest.albums(offset: 10, count: 25)
+        #expect(page.rowCount == 4)
+        let albums = page.albums
         #expect(albums.count == 3)
         let first = try #require(albums.first)
         #expect(first.id == "al_1")

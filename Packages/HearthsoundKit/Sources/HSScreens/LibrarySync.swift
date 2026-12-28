@@ -38,6 +38,7 @@ package final class LibrarySync {
     private var refreshTask: Task<Void, Never>?
     private var refreshPending = false
     private var libraryChangedTask: Task<Void, Never>?
+    private var isStopped = false
 
     /// Creates a sync over the current clients and the library store.
     ///
@@ -68,21 +69,36 @@ package final class LibrarySync {
         self.rest = rest
     }
 
+    /// Stops every refresh and event follow-up for good, as on sign-out.
+    ///
+    /// Cancels the running refresh and the debounced library change refresh,
+    /// and drops any queued full refresh. A stopped sync starts no request; a
+    /// new session makes a new sync.
+    package func stop() {
+        isStopped = true
+        refreshPending = false
+        refreshTask?.cancel()
+        refreshTask = nil
+        libraryChangedTask?.cancel()
+        libraryChangedTask = nil
+    }
+
     /// Fetches and stores one part of the library.
     ///
-    /// A failed fetch leaves the stored data unchanged.
+    /// A failed fetch leaves the stored data unchanged. A stopped sync returns
+    /// nil without a request.
     ///
     /// - Parameter part: The part to refresh.
     /// - Returns: The error that stopped the refresh, or nil on success.
     package func refresh(_ part: Part) async -> HSError? {
+        guard !isStopped else { return nil }
         switch part {
         case .playlists:
-            do {
-                let playlists = try await rest.playlists()
-                await store.replacePlaylists(playlists)
+            switch await refreshPlaylists() {
+            case .success:
                 return nil
-            } catch {
-                return report(error)
+            case .failure(let error):
+                return error
             }
         case .albums:
             do {
@@ -120,6 +136,7 @@ package final class LibrarySync {
     /// liked songs, artists and albums. A run asked for while another runs
     /// repeats once the current one ends.
     package func refreshAll() {
+        guard !isStopped else { return }
         guard refreshTask == nil else {
             refreshPending = true
             return
@@ -140,6 +157,7 @@ package final class LibrarySync {
     ///
     /// - Parameter event: The event to apply.
     package func apply(_ event: ServerEvent) {
+        guard !isStopped else { return }
         switch event {
         case .playlistChanged(let id):
             Task { [weak self] in
@@ -166,18 +184,13 @@ package final class LibrarySync {
         var error = await refresh(.recent)
         if stops(error) { return }
 
-        error = await refresh(.playlists)
-        if stops(error) { return }
-
         // Playlists whose stored songs are missing or from another revision.
-        let stale: [Playlist]
-        do {
-            let latest = try await rest.playlists()
-            stale = latest.filter { playlist in
-                store.revision(of: .playlist(playlist.id)) != playlist.changed
-            }
-        } catch {
-            return
+        // A failure that does not stop the run leaves no playlist as changed.
+        let playlistResult = await refreshPlaylists()
+        if case .failure(let failure) = playlistResult, stops(failure) { return }
+        let latest = (try? playlistResult.get()) ?? []
+        let stale = latest.filter { playlist in
+            store.revision(of: .playlist(playlist.id)) != playlist.changed
         }
         var playlistError: HSError?
         var index = 0
@@ -212,26 +225,52 @@ package final class LibrarySync {
     }
 
     /// Fetches one page after another until the last page is not full.
+    ///
+    /// Keeps the first album of each id and advances by the rows the server
+    /// sent, so a list that shifts between pages neither ends early nor stores
+    /// an album twice.
     private func fetchAllAlbums() async throws -> [Album] {
         let pageSize = 500
         var albums: [Album] = []
+        var seen = Set<String>()
         var offset = 0
         while true {
             let page = try await rest.albums(offset: offset, count: pageSize)
-            albums.append(contentsOf: page)
-            if page.count < pageSize { break }
-            offset += page.count
+            for album in page.albums where seen.insert(album.id).inserted {
+                albums.append(album)
+            }
+            if page.rowCount < pageSize { break }
+            offset += page.rowCount
         }
         return albums
     }
 
+    /// Fetches and stores the playlist list once.
+    ///
+    /// A stopped sync returns an empty list without a request.
+    ///
+    /// - Returns: The fetched playlists, or the mapped error.
+    private func refreshPlaylists() async -> Result<[Playlist], HSError> {
+        guard !isStopped else { return .success([]) }
+        do {
+            let playlists = try await rest.playlists()
+            await store.replacePlaylists(playlists)
+            return .success(playlists)
+        } catch {
+            return .failure(report(error))
+        }
+    }
+
     /// Fetches and stores one song list with a known revision.
+    ///
+    /// A stopped sync returns nil without a request.
     ///
     /// - Parameters:
     ///   - collection: The list to read.
     ///   - revision: The change marker to store, for playlists.
     /// - Returns: The error, or nil on success.
     private func refreshSongs(_ collection: SongCollection, revision: String?) async -> HSError? {
+        guard !isStopped else { return nil }
         do {
             let songs = try await native.songs(in: collection)
             await store.replaceSongs(songs, in: collection, revision: revision)

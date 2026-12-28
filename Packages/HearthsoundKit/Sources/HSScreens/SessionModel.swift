@@ -233,6 +233,7 @@ package final class SessionModel {
         reauthentication?.cancel()
         reauthentication = nil
         playback.shutdown()
+        sync.stop()
         library.erase()
         await events.finishSignals()
         await events.stop()

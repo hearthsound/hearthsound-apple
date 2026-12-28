@@ -208,7 +208,7 @@ struct ContractTests {
         #expect(playlistSongs.map(\.title) == toneOrder)
         #expect(playlistSongs.allSatisfy { $0.availability.isStored && $0.hasImage })
 
-        let albums = try await rest.albums(offset: 0, count: 500)
+        let albums = try await rest.albums(offset: 0, count: 500).albums
         let formats = try #require(albums.first { $0.title == "Formats" })
         #expect(!formats.artistIDs.isEmpty)
         #expect(formats.sortName != nil)

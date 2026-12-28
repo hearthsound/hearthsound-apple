@@ -514,7 +514,7 @@ package final class LibraryStore: Sendable {
             return Opened(writer: pool, pool: pool, queue: nil)
         }
         log.error("Library database could not be opened; recreating it")
-        removeDatabaseFiles(at: fileURL, directory: directory)
+        removeDatabaseFiles(at: fileURL)
         if let pool = attemptOpen(fileURL: fileURL, directory: directory) {
             return Opened(writer: pool, pool: pool, queue: nil)
         }
@@ -579,14 +579,12 @@ package final class LibraryStore: Sendable {
         #endif
     }
 
-    /// Removes the database file and its SQLite sidecar files.
-    private static func removeDatabaseFiles(at fileURL: URL, directory: URL) {
+    /// Removes the database file and its SQLite sidecar files, leaving other files in the account folder.
+    private static func removeDatabaseFiles(at fileURL: URL) {
         let fileManager = FileManager.default
         for suffix in ["", "-wal", "-shm"] {
             try? fileManager.removeItem(atPath: fileURL.path + suffix)
         }
-        // The folder holds nothing else before the database exists.
-        try? fileManager.removeItem(at: directory)
     }
 
     /// Registers the schema and migrates the database to its latest version.

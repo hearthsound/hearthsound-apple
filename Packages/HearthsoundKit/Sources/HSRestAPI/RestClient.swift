@@ -69,6 +69,24 @@ package struct AvailabilityEntry: Sendable, Hashable {
     }
 }
 
+/// One page of the album list.
+package struct AlbumPage: Sendable, Hashable {
+    /// The albums on the page that have an id.
+    package let albums: [Album]
+    /// How many rows the server sent, including unusable ones.
+    package let rowCount: Int
+
+    /// Creates an album page.
+    ///
+    /// - Parameters:
+    ///   - albums: The usable albums on the page.
+    ///   - rowCount: How many rows the server sent.
+    package init(albums: [Album], rowCount: Int) {
+        self.albums = albums
+        self.rowCount = rowCount
+    }
+}
+
 /// What the server's vendor `hsGetServerInfo` endpoint reports.
 package struct ServerCapabilities: Sendable, Hashable {
     /// One layer and the instances assigned to it.
@@ -305,9 +323,9 @@ package struct RestClient: Sendable {
     /// - Parameters:
     ///   - offset: How many albums to skip.
     ///   - count: The page size, at most 500.
-    /// - Returns: The albums on the page.
+    /// - Returns: The albums on the page and how many rows the server sent.
     /// - Throws: `HSError` when the request fails.
-    package func albums(offset: Int = 0, count: Int = 500) async throws -> [Album] {
+    package func albums(offset: Int = 0, count: Int = 500) async throws -> AlbumPage {
         let body = try await send(connection.rest("getAlbumList2", [
             ("type", "alphabeticalByName"),
             ("size", String(count)),
@@ -315,7 +333,7 @@ package struct RestClient: Sendable {
             ("musicFolderId", "1"),
         ]))
         let rows = body.albumList2?.album ?? []
-        return rows.compactMap { row in
+        let albums = rows.compactMap { row -> Album? in
             guard let id = row.id else { return nil }
             let edition = row.version.flatMap { $0.isEmpty ? nil : $0 }
             let year = row.year.flatMap { $0 > 0 ? $0 : nil }
@@ -330,6 +348,7 @@ package struct RestClient: Sendable {
                 artistIDs: artists
             )
         }
+        return AlbumPage(albums: albums, rowCount: rows.count)
     }
 
     /// Lists the artists the caller may see.
