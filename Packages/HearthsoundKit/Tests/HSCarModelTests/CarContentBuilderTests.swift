@@ -75,8 +75,7 @@ private func ranges(_ content: CarContent) -> [ClosedRange<Int>] {
 
 @Suite("CarContentBuilder")
 struct CarContentBuilderTests {
-    /// Checks the twelve-row limit for every list screen and that the queue
-    /// keeps every following song.
+    /// Checks the twelve-row limit for every list screen, including Up Next.
     @Test func twelveRowLimitForEachScreen() {
         let twelve = CarLimits(maximumItemCount: 12, maximumSectionCount: 12)
         let recent = (0..<20).map { index in
@@ -129,7 +128,7 @@ struct CarContentBuilderTests {
         #expect(artistSongRows.count == 12)
         #expect(artistSongRows.first?.action != .shuffle)
 
-        // The queue always gets every following song.
+        // The queue shows only the first following songs that fit the car's list.
         let queue = CarContentBuilder.queue(
             playback: CarPlaybackState(
                 queue: manySongs,
@@ -139,12 +138,12 @@ struct CarContentBuilderTests {
             ),
             limits: twelve
         )
-        #expect(rows(queue).count == 19)
+        #expect(rows(queue).count == 12)
         let actions = rows(queue).compactMap { row -> Int? in
             if case .queueIndex(let index) = row.action { return index }
             return nil
         }
-        #expect(actions == Array(1..<20))
+        #expect(actions == Array(1..<13))
     }
 
     /// Checks letter groups cover every artist and album exactly once and that

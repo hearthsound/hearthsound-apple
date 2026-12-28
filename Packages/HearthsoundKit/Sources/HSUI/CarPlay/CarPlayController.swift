@@ -33,12 +33,9 @@ public final class CarPlayController: NSObject {
     private var observedSession: SessionModel?
     private var stateTask: Task<Void, Never>?
     private var sessionFlagsTask: Task<Void, Never>?
-    private var nowPlayingTask: Task<Void, Never>?
     private var configuration: CPSessionConfiguration?
 
     private var entries: [ObjectIdentifier: ScreenEntry] = [:]
-    private var shuffleButton: CPNowPlayingShuffleButton?
-    private var repeatButton: CPNowPlayingRepeatButton?
 
     /// A CarPlay list screen bound to its model.
     private final class ScreenEntry {
@@ -97,19 +94,6 @@ public final class CarPlayController: NSObject {
         }
     }
 
-    /// The Now Playing flags the controller reacts to.
-    private struct NowPlayingFlags: Equatable, Sendable {
-        var isShuffled: Bool
-        var repeatMode: RepeatMode
-
-        /// Reads the flags of one playback controller.
-        @MainActor
-        init(playback: PlaybackController) {
-            isShuffled = playback.isShuffled
-            repeatMode = playback.repeatMode
-        }
-    }
-
     /// Creates a CarPlay controller.
     ///
     /// - Parameters:
@@ -155,8 +139,6 @@ public final class CarPlayController: NSObject {
         nowPlaying.remove(self)
         nowPlaying.isUpNextButtonEnabled = false
         nowPlaying.updateNowPlayingButtons([])
-        shuffleButton = nil
-        repeatButton = nil
         interface.delegate = nil
     }
 
@@ -213,8 +195,6 @@ public final class CarPlayController: NSObject {
             to: libraryTemplate,
             isRootTab: true
         )
-        observeNowPlayingControls(session)
-        updateNowPlayingButtons()
     }
 
     /// Tears down the screens and per-session playback observations, keeping
@@ -226,8 +206,6 @@ public final class CarPlayController: NSObject {
             entry.artworkTask?.cancel()
         }
         entries.removeAll()
-        nowPlayingTask?.cancel()
-        nowPlayingTask = nil
         currentSession = nil
         shownSessionID = nil
     }
@@ -287,6 +265,10 @@ public final class CarPlayController: NSObject {
     // MARK: - Now Playing
 
     /// Configures the shared Now Playing template and its buttons.
+    ///
+    /// The system's shuffle and repeat buttons manage their own selected state
+    /// from the shuffle and repeat commands the media publisher sends, so the
+    /// controller installs them once and only forwards taps.
     private func configureNowPlaying() {
         let nowPlaying = CPNowPlayingTemplate.shared
         nowPlaying.add(self)
@@ -295,7 +277,6 @@ public final class CarPlayController: NSObject {
         let shuffle = CPNowPlayingShuffleButton(handler: { [weak self] _ in
             guard let self, let session = self.currentSession else { return }
             session.playback.setShuffle(!session.playback.isShuffled)
-            self.updateNowPlayingButtons()
         })
         let repeatChoice = CPNowPlayingRepeatButton(handler: { [weak self] _ in
             guard let self, let session = self.currentSession else { return }
@@ -306,36 +287,8 @@ public final class CarPlayController: NSObject {
             case .one: next = .off
             }
             session.playback.setRepeatMode(next)
-            self.updateNowPlayingButtons()
         })
-        shuffleButton = shuffle
-        repeatButton = repeatChoice
         nowPlaying.updateNowPlayingButtons([shuffle, repeatChoice])
-    }
-
-    /// Follows the playback controller's shuffle and repeat choices.
-    private func observeNowPlayingControls(_ session: SessionModel) {
-        nowPlayingTask?.cancel()
-        nowPlayingTask = Task { [weak self] in
-            guard let self else { return }
-            let changes = Observations { NowPlayingFlags(playback: session.playback) }
-            for await _ in changes {
-                if Task.isCancelled { return }
-                guard self.currentSession === session else { return }
-                self.updateNowPlayingButtons()
-            }
-        }
-    }
-
-    /// Reflects the playback controller's shuffle and repeat choices on the buttons.
-    private func updateNowPlayingButtons() {
-        guard let session = currentSession else {
-            shuffleButton?.isSelected = false
-            repeatButton?.isSelected = false
-            return
-        }
-        shuffleButton?.isSelected = session.playback.isShuffled
-        repeatButton?.isSelected = session.playback.repeatMode != .off
     }
 
     /// Shows the shared Now Playing template.

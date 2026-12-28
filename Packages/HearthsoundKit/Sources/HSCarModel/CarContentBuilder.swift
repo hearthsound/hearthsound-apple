@@ -215,7 +215,8 @@ package enum CarContentBuilder {
 
     /// The songs after the playing one.
     ///
-    /// The queue always gets every following song, whatever the car's limits.
+    /// The list shows the first songs that fit the car's limits; the playback
+    /// queue keeps all of them.
     ///
     /// - Parameters:
     ///   - playback: The playback state.
@@ -226,7 +227,7 @@ package enum CarContentBuilder {
               playback.queue.indices.contains(current)
         else { return .empty(.noSongs) }
         var rows: [CarContent.Row] = []
-        for index in playback.queue.indices where index > current {
+        for index in playback.queue.indices.dropFirst(current + 1).prefix(limits.maximumItemCount) {
             let song = playback.queue[index]
             let stored = song.availability.isStored
             let pending = playback.pendingPick?.songID == song.id
