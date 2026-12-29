@@ -7,8 +7,27 @@ import Foundation
 ///
 /// A disk copy under 24 hours old answers without a network request. An older
 /// copy is read again from the server and replaced, and the old file is served
-/// when the fetch fails. A missing image is remembered for 10 minutes.
+/// when the fetch fails. A missing image is remembered for 10 minutes; a failed
+/// request is not remembered, so the caller may ask again later.
 package actor ArtworkLoader {
+    /// What one image request produced.
+    package enum LoadResult: Equatable, Sendable {
+        /// The image bytes.
+        case image(Data)
+        /// The server holds no image.
+        case missing
+        /// The request failed; the caller may ask again later.
+        case failed
+
+        /// The image bytes, or nil when there are none.
+        package var data: Data? {
+            if case .image(let data) = self {
+                return data
+            }
+            return nil
+        }
+    }
+
     /// The sizes the app asks for.
     package static let allowedSizes = [96, 300, 600]
     /// How long a disk copy is served without asking the server again.
@@ -28,7 +47,7 @@ package actor ArtworkLoader {
     private let now: @Sendable () -> Date
     private var cache: [Key: Data] = [:]
     private var order: [Key] = []
-    private var inFlight: [Key: Task<Data?, Never>] = [:]
+    private var inFlight: [Key: Task<LoadResult, Never>] = [:]
     private var missingUntil: [Key: Date] = [:]
     private var preparedDisk = false
 
@@ -56,15 +75,30 @@ package actor ArtworkLoader {
     /// - Parameters:
     ///   - id: The entity's client id.
     ///   - size: The requested size; snapped to 96, 300 or 600.
-    /// - Returns: The bytes, or nil when there is no image.
+    /// - Returns: The bytes, or nil when there is no image or the fetch failed.
     package func image(for id: String, size: Int) async -> Data? {
+        await load(for: id, size: size).data
+    }
+
+    /// Loads one image and reports whether the server has none or the request
+    /// failed.
+    ///
+    /// Only a missing image is remembered for 10 minutes; a failed request can
+    /// be retried by the next call.
+    ///
+    /// - Parameters:
+    ///   - id: The entity's client id.
+    ///   - size: The requested size; snapped to 96, 300 or 600.
+    /// - Returns: The image bytes, that the server has no image, or that the
+    ///   request failed.
+    package func load(for id: String, size: Int) async -> LoadResult {
         let normalized = Self.normalize(size)
         let key = Key(id: id, size: normalized)
         if let data = cache[key] {
-            return data
+            return .image(data)
         }
         if let until = missingUntil[key], until > now() {
-            return nil
+            return .missing
         }
         if let existing = inFlight[key] {
             return await existing.value
@@ -73,15 +107,15 @@ package actor ArtworkLoader {
         let fetch = self.fetch
         let directory = self.directory
         let now = self.now
-        let task = Task<Data?, Never> {
+        let task = Task<LoadResult, Never> {
             guard let directory, let file = Self.fileURL(for: key, in: directory) else {
-                return (try? await fetch(id, normalized)) ?? nil
+                return await Self.fetchOutcome(id: id, size: normalized, fetch: fetch)
             }
             if let data = try? Data(contentsOf: file) {
                 let attributes = try? FileManager.default.attributesOfItem(atPath: file.path)
                 let modified = attributes?[.modificationDate] as? Date ?? .distantPast
                 if now().timeIntervalSince(modified) < Self.freshInterval {
-                    return data
+                    return .image(data)
                 }
                 return await Self.refresh(
                     id: id,
@@ -92,15 +126,17 @@ package actor ArtworkLoader {
                     fetch: fetch
                 )
             }
-            guard let fresh = try? await fetch(id, normalized) else { return nil }
+            let outcome = await Self.fetchOutcome(id: id, size: normalized, fetch: fetch)
+            guard case .image(let fresh) = outcome else { return outcome }
             try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             try? fresh.write(to: file, options: .atomic)
-            return fresh
+            return outcome
         }
         inFlight[key] = task
-        let data = await task.value
+        let result = await task.value
         inFlight[key] = nil
-        if let data {
+        switch result {
+        case .image(let data):
             missingUntil.removeValue(forKey: key)
             cache[key] = data
             order.removeAll { $0 == key }
@@ -109,10 +145,35 @@ package actor ArtworkLoader {
                 let oldest = order.removeFirst()
                 cache.removeValue(forKey: oldest)
             }
-        } else {
+        case .missing:
             missingUntil[key] = now().addingTimeInterval(Self.missingInterval)
+        case .failed:
+            break
         }
-        return data
+        return result
+    }
+
+    /// Fetches one image and turns an error into a failed outcome.
+    ///
+    /// - Parameters:
+    ///   - id: The entity's client id.
+    ///   - size: The normalized pixel size.
+    ///   - fetch: The fetch function.
+    /// - Returns: The bytes, that the server has no image, or that the request
+    ///   failed.
+    private static func fetchOutcome(
+        id: String,
+        size: Int,
+        fetch: @escaping @Sendable (String, Int) async throws -> Data?
+    ) async -> LoadResult {
+        do {
+            if let data = try await fetch(id, size) {
+                return .image(data)
+            }
+            return .missing
+        } catch {
+            return .failed
+        }
     }
 
     /// Drops every cached image in memory and on disk, for sign-out.
@@ -144,8 +205,8 @@ package actor ArtworkLoader {
     ///   - directory: The cache directory.
     ///   - old: The old bytes, served when the fetch fails.
     ///   - fetch: The fetch function.
-    /// - Returns: The fresh bytes, the old bytes on failure, or nil when the
-    ///   server holds no image.
+    /// - Returns: The fresh bytes, the old bytes on failure, or that the server
+    ///   holds no image.
     private static func refresh(
         id: String,
         size: Int,
@@ -153,14 +214,16 @@ package actor ArtworkLoader {
         directory: URL,
         old: Data,
         fetch: @escaping @Sendable (String, Int) async throws -> Data?
-    ) async -> Data? {
-        do {
-            guard let fresh = try await fetch(id, size) else { return nil }
+    ) async -> LoadResult {
+        switch await fetchOutcome(id: id, size: size, fetch: fetch) {
+        case .image(let fresh):
             try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             try? fresh.write(to: file, options: .atomic)
-            return fresh
-        } catch {
-            return old
+            return .image(fresh)
+        case .missing:
+            return .missing
+        case .failed:
+            return .image(old)
         }
     }
 

@@ -132,11 +132,19 @@ struct ArtworkView: View {
         } catch {
             return
         }
-        let bytes = await loader.image(for: id, size: pixelSize)
+        let result = await loader.load(for: id, size: pixelSize)
         guard !Task.isCancelled else { return }
-        guard let bytes else {
+        let bytes: Data
+        switch result {
+        case .image(let data):
+            bytes = data
+        case .missing:
             image = nil
             loadedID = id
+            return
+        case .failed:
+            // Leave loadedID unset so the view asks again when it reappears.
+            image = nil
             return
         }
         let decodeTask = Task.detached(priority: .userInitiated) {

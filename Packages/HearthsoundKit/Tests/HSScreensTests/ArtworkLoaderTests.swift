@@ -154,4 +154,25 @@ struct ArtworkLoaderTests {
             atPath: directory.appendingPathComponent("al_2-600").path
         ))
     }
+
+    /// A failed fetch is reported as failed and not remembered as a missing
+    /// image, so the next request asks again.
+    @Test func failedFetchIsNotRememberedAsMissing() async {
+        let fetches = Locked(0)
+        let failing = Locked(true)
+        let loader = ArtworkLoader(
+            fetch: { _, _ in
+                fetches.update { $0 += 1 }
+                if failing.get() { throw HSError.offline }
+                return Data("cover".utf8)
+            },
+            directory: nil
+        )
+        let first = await loader.load(for: "al_1", size: 300)
+        #expect(first == .failed)
+        failing.set(false)
+        let second = await loader.load(for: "al_1", size: 300)
+        #expect(second == .image(Data("cover".utf8)))
+        #expect(fetches.get() == 2)
+    }
 }
