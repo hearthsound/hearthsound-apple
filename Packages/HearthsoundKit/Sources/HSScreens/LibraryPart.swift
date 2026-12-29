@@ -71,8 +71,14 @@ package final class LibraryPart<Value: Sendable> {
                 self.receive(value)
             }
         }
-        defer { consumer.cancel() }
-        await pollLoop()
+        await withTaskCancellationHandler {
+            await pollLoop()
+            // Keep following the stored value after the first refresh, until
+            // the calling task is cancelled or the stream ends.
+            await consumer.value
+        } onCancel: {
+            consumer.cancel()
+        }
     }
 
     /// Refreshes the value from the server and records the result.

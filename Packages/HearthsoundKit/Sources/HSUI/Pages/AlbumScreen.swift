@@ -39,13 +39,16 @@ struct AlbumScreen: View {
 
     /// The page.
     var body: some View {
+        // Read the phase here so a stored change re-evaluates the body and the
+        // toolbar along with it.
+        let detail = self.detail
         PartView(
             session: session,
             part: part,
             notFoundTitle: "Album Not Found",
             notFoundMessage: "It may have been removed, or the link is wrong."
-        ) { detail in
-            AlbumContent(session: session, detail: detail)
+        ) { value in
+            AlbumContent(session: session, detail: value)
         }
         .navigationTitle(Text("Album", bundle: #bundle))
         .navigationBarTitleDisplayMode(.inline)

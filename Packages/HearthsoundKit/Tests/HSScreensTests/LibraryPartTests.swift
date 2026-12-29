@@ -155,6 +155,49 @@ struct LibraryPartTests {
         #expect(refreshes.get() == 1)
     }
 
+    /// A stored value that changes after the first refresh is still followed.
+    @MainActor
+    @Test func followsChangesAfterFirstRefresh() async {
+        let (stream, continuation) = AsyncStream<String?>.makeStream()
+        let refreshes = Locked(0)
+        let part = LibraryPart<String>(
+            stream: { stream },
+            refresh: {
+                refreshes.update { $0 += 1 }
+                return nil
+            }
+        )
+        let task = Task { await part.follow() }
+        defer {
+            task.cancel()
+            continuation.finish()
+        }
+        continuation.yield("A")
+        await poll {
+            if case .content("A") = part.phase { return true }
+            return false
+        }
+        await poll { refreshes.get() == 1 }
+        try? await Task.sleep(for: .milliseconds(50))
+        continuation.yield("B")
+        await poll {
+            if case .content("B") = part.phase { return true }
+            return false
+        }
+        #expect(refreshes.get() == 1)
+        if case .content(let value) = part.phase {
+            #expect(value == "B")
+        } else {
+            Issue.record("expected B, got \(part.phase)")
+        }
+        // A stored value that disappears is followed too.
+        continuation.yield(nil)
+        await poll {
+            if case .loading = part.phase { return true }
+            return false
+        }
+    }
+
     /// Completeness is re-checked after each poll, so a page that fills in
     /// stops the polling early.
     @MainActor

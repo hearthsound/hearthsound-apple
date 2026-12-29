@@ -39,13 +39,16 @@ struct ArtistScreen: View {
 
     /// The page.
     var body: some View {
+        // Read the phase here so a stored change re-evaluates the body and the
+        // toolbar along with it.
+        let detail = self.detail
         PartView(
             session: session,
             part: part,
             notFoundTitle: "Artist Not Found",
             notFoundMessage: "It may have been removed, or the link is wrong."
-        ) { detail in
-            ArtistContent(session: session, detail: detail)
+        ) { value in
+            ArtistContent(session: session, detail: value)
         }
         .navigationTitle(Text("Artist", bundle: #bundle))
         .navigationBarTitleDisplayMode(.inline)

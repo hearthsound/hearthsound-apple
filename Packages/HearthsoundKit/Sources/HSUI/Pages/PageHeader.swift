@@ -142,6 +142,7 @@ struct EntityToolbar: ToolbarContent {
             .accessibilityLabel(
                 Text(feedback.isLiked ? "Remove Like" : "Like", bundle: #bundle)
             )
+            .accessibilityIdentifier("page.like")
             Menu {
                 Picker(selection: ratingBinding) {
                     Text("No Rating", bundle: #bundle).tag(0)
@@ -171,6 +172,7 @@ struct EntityToolbar: ToolbarContent {
                 Image(systemName: "ellipsis")
             }
             .accessibilityLabel(Text("More", bundle: #bundle))
+            .accessibilityIdentifier("page.more")
         }
     }
 
