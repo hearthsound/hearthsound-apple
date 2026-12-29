@@ -112,8 +112,8 @@ private struct ArtistsOrderView: View {
                     }
                 } header: {
                     Text(verbatim: group.title)
-                        .sectionIndexLabel(group.title)
                 }
+                .sectionIndexLabel(group.title)
             }
         }
         .listStyle(.plain)

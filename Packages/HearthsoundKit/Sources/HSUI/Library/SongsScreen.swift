@@ -187,9 +187,9 @@ private struct SongsOrderView: View {
                 } header: {
                     if let title = section.title {
                         Text(verbatim: title)
-                            .sectionIndexLabel(section.indexTitle)
                     }
                 }
+                .sectionIndexLabel(section.indexTitle)
             }
         }
         .listStyle(.plain)
