@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: MPL-2.0
+// LibraryScreen: the Library tab's list of the library's sections.
+import Foundation
+import HSScreens
+import SwiftUI
+
+/// The Library tab: links to Playlists, Artists, Albums, Songs and Liked.
+struct LibraryScreen: View {
+    /// The signed-in session.
+    let session: SessionModel
+
+    /// The library list.
+    var body: some View {
+        List {
+            NavigationLink(value: Route.playlists) {
+                Label {
+                    Text("Playlists", bundle: #bundle)
+                } icon: {
+                    Image(systemName: "music.note.list")
+                }
+            }
+            NavigationLink(value: Route.artists) {
+                Label {
+                    Text("Artists", bundle: #bundle)
+                } icon: {
+                    Image(systemName: "music.mic")
+                }
+            }
+            NavigationLink(value: Route.albums) {
+                Label {
+                    Text("Albums", bundle: #bundle)
+                } icon: {
+                    Image(systemName: "square.stack")
+                }
+            }
+            NavigationLink(value: Route.songs) {
+                Label {
+                    Text("Songs", bundle: #bundle)
+                } icon: {
+                    Image(systemName: "music.note")
+                }
+            }
+            NavigationLink(value: Route.liked) {
+                Label {
+                    Text("Liked", bundle: #bundle)
+                } icon: {
+                    Image(systemName: "heart")
+                }
+            }
+        }
+        .navigationTitle(Text("Library", bundle: #bundle))
+        .sessionChrome(session)
+        .connectionStatus(session)
+    }
+}

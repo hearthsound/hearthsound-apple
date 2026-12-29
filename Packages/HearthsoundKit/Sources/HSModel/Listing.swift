@@ -40,6 +40,22 @@ public struct SongSection: Hashable, Sendable, Identifiable {
         self.id = id
         self.entries = entries
     }
+
+    /// The title drawn above the section, or nil for an unsectioned list.
+    ///
+    /// The trailing section of songs without a leading letter is titled `#`.
+    public var title: String? {
+        if id.isEmpty { return nil }
+        if id == "#end" { return "#" }
+        return id
+    }
+
+    /// The section index letter, or nil when the list is unsectioned or the
+    /// section is the trailing one.
+    public var indexTitle: String? {
+        if id.isEmpty || id == "#end" { return nil }
+        return id
+    }
 }
 
 /// A song list, in the original order and optionally split into letter sections.

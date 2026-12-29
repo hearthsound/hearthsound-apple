@@ -132,6 +132,146 @@ final class HearthsoundUITests: XCTestCase {
         }
     }
 
+    /// Checks browsing: Home's Recently Played and a playlist playing, the
+    /// Songs sort, liking from a row menu and the Home layout after relaunch.
+    func testBrowse() throws {
+        continueAfterFailure = false
+        guard let serverURL = environment("HS_URL"), !serverURL.isEmpty else {
+            XCTFail("HS_URL is not set")
+            return
+        }
+        let user = environment("HS_USER") ?? "admin"
+        let password = environment("HS_PASSWORD") ?? ""
+
+        app.launch()
+        ensureSignedIn(serverURL: serverURL, user: user, password: password)
+
+        // Home shows Recently Played with Test Playlist, which opens and plays.
+        let homeTab = tabButton("Home")
+        XCTAssertTrue(homeTab.waitForExistence(timeout: 20), "Home tab missing")
+        homeTab.tap()
+        XCTAssertTrue(
+            scrollTo(app.staticTexts["Recently Played"], maxSwipes: 3),
+            "Recently Played shelf missing"
+        )
+        let playlistCard = app.buttons.matching(
+            NSPredicate(format: "label BEGINSWITH 'Test Playlist'")
+        ).firstMatch
+        XCTAssertTrue(playlistCard.waitForExistence(timeout: 20), "Test Playlist card missing")
+        playlistCard.tap()
+        let flacRow = songRow(titled: "Tone flac")
+        XCTAssertTrue(flacRow.waitForExistence(timeout: 15), "playlist songs did not load")
+        let play = app.buttons["Play"].firstMatch
+        XCTAssertTrue(play.waitForExistence(timeout: 10), "Play button missing")
+        play.tap()
+        openNowPlaying()
+        XCTAssertTrue(waitForElapsedToAdvance(timeout: 15), "playlist did not play")
+        dismissPlayer()
+
+        // Library > Songs > sort by Artist drops the A-Z letter sections.
+        let libraryTab = tabButton("Library")
+        XCTAssertTrue(libraryTab.waitForExistence(timeout: 10), "Library tab missing")
+        libraryTab.tap()
+        let songsLink = app.buttons["Songs"].firstMatch
+        XCTAssertTrue(songsLink.waitForExistence(timeout: 10), "Songs row missing")
+        songsLink.tap()
+        let firstRow = app.descendants(matching: .any).matching(
+            NSPredicate(format: "identifier BEGINSWITH 'song.row.'")
+        ).firstMatch
+        XCTAssertTrue(firstRow.waitForExistence(timeout: 30), "songs did not load")
+        XCTAssertTrue(
+            app.staticTexts["A"].firstMatch.waitForExistence(timeout: 10),
+            "A-Z order did not show letter sections"
+        )
+        let sortButton = app.buttons["Sort"].firstMatch
+        XCTAssertTrue(sortButton.waitForExistence(timeout: 10), "Sort button missing")
+        sortButton.tap()
+        let artistSort = app.buttons["Artist A-Z"].firstMatch
+        XCTAssertTrue(artistSort.waitForExistence(timeout: 10), "Artist A-Z menu item missing")
+        artistSort.tap()
+        XCTAssertTrue(
+            waitUntil(timeout: 15) { !self.app.staticTexts["A"].firstMatch.exists },
+            "letter sections still shown after sorting by artist"
+        )
+        let back = app.navigationBars.buttons["Library"].firstMatch
+        if back.exists {
+            back.tap()
+        }
+
+        // Like "Tone aac" from its row menu and see it under Liked.
+        search("Tone aac")
+        let aacRow = songRow(titled: "Tone aac")
+        XCTAssertTrue(aacRow.waitForExistence(timeout: 15), "Tone aac row did not appear in search")
+        let menuButton = app.buttons.matching(
+            NSPredicate(format: "identifier BEGINSWITH 'song.menu.'")
+        ).firstMatch
+        XCTAssertTrue(menuButton.waitForExistence(timeout: 5), "row menu button missing")
+        menuButton.tap()
+        if app.buttons["Remove Like"].firstMatch.waitForExistence(timeout: 2) {
+            app.buttons["Remove Like"].firstMatch.tap()
+            Thread.sleep(forTimeInterval: 1.5)
+            menuButton.tap()
+        }
+        let like = app.buttons["Like"].firstMatch
+        XCTAssertTrue(like.waitForExistence(timeout: 5), "Like menu item missing")
+        like.tap()
+        Thread.sleep(forTimeInterval: 1.5)
+
+        libraryTab.tap()
+        let likedLink = app.buttons["Liked"].firstMatch
+        XCTAssertTrue(likedLink.waitForExistence(timeout: 10), "Liked row missing")
+        likedLink.tap()
+        XCTAssertTrue(
+            scrollTo(songRow(titled: "Tone aac"), maxSwipes: 6),
+            "liked song did not show under Liked"
+        )
+
+        // Switch on Most Played in Customize Home; it stays on after relaunch.
+        homeTab.tap()
+        let homeBack = app.navigationBars.buttons.firstMatch
+        if homeBack.waitForExistence(timeout: 5) {
+            homeBack.tap()
+        }
+        let customize = app.buttons["Customize Home"].firstMatch
+        XCTAssertTrue(scrollTo(customize, maxSwipes: 14), "Customize Home button missing")
+        customize.tap()
+        let mostPlayedSwitch = app.switches["Most Played"].firstMatch
+        XCTAssertTrue(mostPlayedSwitch.waitForExistence(timeout: 10), "Most Played toggle missing")
+        let switchKnob = CGVector(dx: 0.78, dy: 0.5)
+        if (mostPlayedSwitch.value as? String) == "1" {
+            mostPlayedSwitch.coordinate(withNormalizedOffset: switchKnob).tap()
+            XCTAssertTrue(
+                waitUntil(timeout: 5) { (mostPlayedSwitch.value as? String) == "0" },
+                "Most Played toggle did not turn off first"
+            )
+        }
+        mostPlayedSwitch.coordinate(withNormalizedOffset: switchKnob).tap()
+        XCTAssertTrue(
+            waitUntil(timeout: 5) { (mostPlayedSwitch.value as? String) == "1" },
+            "Most Played toggle did not turn on"
+        )
+        let done = app.buttons["Done"].firstMatch
+        XCTAssertTrue(done.waitForExistence(timeout: 5), "Done button missing")
+        done.tap()
+        for _ in 0..<8 {
+            app.swipeDown(velocity: .fast)
+        }
+        let mostPlayedTitle = app.staticTexts["Most Played"].firstMatch
+        XCTAssertTrue(
+            scrollTo(mostPlayedTitle, maxSwipes: 14),
+            "Most Played shelf did not appear"
+        )
+
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(tabButton("Home").waitForExistence(timeout: 30), "relaunch did not reach Home")
+        XCTAssertTrue(
+            scrollTo(mostPlayedTitle, maxSwipes: 14),
+            "Most Played shelf not kept after relaunch"
+        )
+        signOut()
+    }
+
     // MARK: - Steps
 
     /// Runs connect, certificate trust when shown, sign-in and a tone playback
@@ -275,9 +415,19 @@ final class HearthsoundUITests: XCTestCase {
         XCTAssertTrue(submit.exists, "Sign In button missing")
         submit.tap()
         XCTAssertTrue(
-            app.buttons["account.button"].waitForExistence(timeout: 25),
-            "sign-in did not reach Search"
+            accountButton.waitForExistence(timeout: 25),
+            "sign-in did not reach Home"
         )
+    }
+
+    /// The account toolbar button on the root screens.
+    private var accountButton: XCUIElement {
+        app.buttons["account.button"].firstMatch
+    }
+
+    /// The tab bar button with the given title.
+    private func tabButton(_ title: String) -> XCUIElement {
+        app.tabBars.buttons[title].firstMatch
     }
 
     /// Ensures the app is signed out before the flow begins.
@@ -294,18 +444,55 @@ final class HearthsoundUITests: XCTestCase {
                 Thread.sleep(forTimeInterval: 0.5)
                 continue
             }
-            if app.buttons["account.button"].exists {
+            if accountButton.exists {
                 signOut()
                 return
             }
             Thread.sleep(forTimeInterval: 0.2)
         }
-        XCTFail("app did not reach Connect or Search")
+        XCTFail("app did not reach Connect or a signed-in screen")
+    }
+
+    /// Ensures the app is signed in to the given server, connecting when
+    /// signed out and signing out first when signed in to another server.
+    private func ensureSignedIn(serverURL: String, user: String, password: String) {
+        let deadline = Date().addingTimeInterval(40)
+        while Date() < deadline {
+            dismissSystemPromptIfNeeded()
+            if tabButton("Home").exists {
+                return
+            }
+            if app.textFields["connect.address"].exists {
+                let bareAddress = serverURL
+                    .replacingOccurrences(of: "https://", with: "")
+                    .replacingOccurrences(of: "http://", with: "")
+                connect(to: bareAddress)
+                waitForSignIn()
+                signIn(username: user, password: password)
+                return
+            }
+            if accountButton.exists {
+                signOut()
+                continue
+            }
+            let cancel = app.buttons["Cancel"].firstMatch
+            if cancel.exists {
+                cancel.tap()
+                Thread.sleep(forTimeInterval: 0.5)
+                continue
+            }
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        XCTFail("app did not reach sign-in")
     }
 
     /// Signs out through the account sheet and returns to Connect.
     private func signOut() {
-        let account = app.buttons["account.button"]
+        let home = tabButton("Home")
+        if home.exists {
+            home.tap()
+        }
+        let account = accountButton
         XCTAssertTrue(account.waitForExistence(timeout: 15), "account button missing")
         account.tap()
         let signOutButton = app.buttons["account.signOut"]
@@ -326,15 +513,19 @@ final class HearthsoundUITests: XCTestCase {
 
     /// Types a query into the search field and clears any old text.
     private func search(_ text: String) {
+        let searchTab = tabButton("Search")
+        if searchTab.exists {
+            searchTab.tap()
+        }
         let field = app.searchFields.firstMatch
-        replaceText(in: field, with: text, placeholder: "Songs")
+        replaceText(in: field, with: text, placeholder: "Songs, Albums and Artists")
         dismissKeyboard()
     }
 
     /// Finds the song row whose accessibility label contains the title.
     private func songRow(titled title: String) -> XCUIElement {
         let predicate = NSPredicate(
-            format: "identifier BEGINSWITH 'search.row.' AND label CONTAINS %@",
+            format: "identifier BEGINSWITH 'song.row.' AND label CONTAINS %@",
             title
         )
         return app.descendants(matching: .any).matching(predicate).firstMatch
@@ -422,6 +613,21 @@ final class HearthsoundUITests: XCTestCase {
             Thread.sleep(forTimeInterval: 0.2)
         }
         return condition()
+    }
+
+    /// Scrolls down until the element appears, at most the given swipes.
+    private func scrollTo(_ element: XCUIElement, maxSwipes: Int) -> Bool {
+        if element.waitForExistence(timeout: 2) {
+            return true
+        }
+        for _ in 0..<maxSwipes {
+            app.swipeUp(velocity: .fast)
+            if element.exists {
+                return true
+            }
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        return element.exists
     }
 
     /// Attaches a full-screen screenshot to the test result.

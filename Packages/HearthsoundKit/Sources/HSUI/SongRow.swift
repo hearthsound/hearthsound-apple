@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-// SongRow: one search result row with artwork, title, artist and state symbol.
+// SongRow: one song row with its lead, title, detail, state marks and menu.
 import Foundation
 import HSModel
 import HSScreens
@@ -81,44 +81,127 @@ enum SongRowState: Equatable {
     }
 }
 
-/// One song row in the search results.
+/// What a song row shows at its leading edge.
+enum SongRowLead: Equatable {
+    /// The song's artwork, or a placeholder.
+    case artwork
+    /// The song's position number in its list.
+    case number(Int)
+}
+
+/// The second line of a song row.
+enum SongRowDetail: Equatable {
+    /// The artist line.
+    case artist
+    /// The album title.
+    case album
+}
+
+/// One song row: a button playing the song, with state marks and a menu.
 struct SongRow: View {
     /// The song shown.
     let song: Song
-    /// The latest acquisition for the song, when one exists.
-    let acquisition: Acquisition?
-    /// Whether tapping the row may start playback.
-    let playable: Bool
-    /// The artwork loader.
-    let loader: ArtworkLoader
+    /// The signed-in session.
+    let session: SessionModel
+    /// The leading edge: artwork or the position number.
+    var lead: SongRowLead = .artwork
+    /// The second line: artist or album.
+    var detail: SongRowDetail = .artist
+    /// Whether an in-library or liked song shows the library check mark.
+    var showsLibraryMark = false
     /// The action for tapping the row.
     let onPlay: () -> Void
 
-    /// The row content as a single accessible button.
+    /// The row content.
     var body: some View {
-        let state = SongRowState.resolve(song: song, acquisition: acquisition)
-        Button(action: onPlay) {
-            HStack(spacing: 12) {
-                ArtworkView(song: song, loader: loader, pixelSize: 96, pointSize: 44)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(song.title)
-                        .lineLimit(1)
-                    Text(song.artistLine)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+        let state = SongRowState.resolve(
+            song: song,
+            acquisition: session.acquisitions.acquisitions[song.id]
+        )
+        HStack(spacing: 8) {
+            Button(action: onPlay) {
+                HStack(spacing: 12) {
+                    SongRowLeadView(song: song, session: session, lead: lead)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(song.title)
+                            .lineLimit(1)
+                        if let failure = session.actions.failures[song.id] {
+                            Text(failure.message)
+                                .font(.subheadline)
+                                .foregroundStyle(.red)
+                                .lineLimit(1)
+                        } else {
+                            Text(detailText)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    Spacer(minLength: 8)
+                    stateView(state)
+                    marks
                 }
-                Spacer(minLength: 8)
-                stateView(state)
+                .contentShape(Rectangle())
             }
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .disabled(!session.isPlayable(song))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(verbatim: "\(song.title), \(song.artistLine)"))
+            .accessibilityValue(Text(state.accessibilityText))
+            .accessibilityIdentifier("song.row.\(song.id)")
+
+            Menu {
+                menu
+            } label: {
+                Image(systemName: "ellipsis")
+                    .foregroundStyle(.secondary)
+                    .frame(width: 28, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel(Text("More", bundle: #bundle))
+            .accessibilityIdentifier("song.menu.\(song.id)")
         }
-        .buttonStyle(.plain)
-        .disabled(!playable)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: "\(song.title), \(song.artistLine)"))
-        .accessibilityValue(Text(state.accessibilityText))
-        .accessibilityIdentifier("search.row.\(song.id)")
+        .contextMenu {
+            menu
+        }
+    }
+
+    /// The menu shown by the trailing button and the long press.
+    private var menu: some View {
+        SongMenu(
+            session: session,
+            id: song.id,
+            feedback: song.feedback,
+            inLibrary: song.inLibrary,
+            albumID: song.albumID,
+            artistID: song.artists.first?.id
+        )
+    }
+
+    /// The text of the second line.
+    private var detailText: String {
+        switch detail {
+        case .artist:
+            return song.artistLine
+        case .album:
+            return song.albumTitle ?? ""
+        }
+    }
+
+    /// The library check mark and opinion symbols after the state symbol.
+    @ViewBuilder
+    private var marks: some View {
+        if showsLibraryMark, song.inLibrary || song.feedback.isLiked {
+            Image(systemName: "checkmark.circle.fill")
+                .foregroundStyle(.secondary)
+        }
+        if song.feedback.isLiked {
+            Image(systemName: "heart.fill")
+                .foregroundStyle(.secondary)
+        } else if song.feedback.isDisliked {
+            Image(systemName: "hand.thumbsdown.fill")
+                .foregroundStyle(.secondary)
+        }
     }
 
     /// The trailing symbol or progress ring for a row state.
@@ -149,6 +232,48 @@ struct SongRow: View {
         case .failed:
             Image(systemName: "exclamationmark.circle")
                 .foregroundStyle(.red)
+        }
+    }
+}
+
+/// The leading edge of a row: the playing waveform for the current song,
+/// otherwise its artwork or position number.
+///
+/// Reading playback here keeps the playback state out of the row's own body.
+private struct SongRowLeadView: View {
+    /// The song of the row.
+    let song: Song
+    /// The signed-in session.
+    let session: SessionModel
+    /// The lead the row asked for.
+    let lead: SongRowLead
+
+    /// The lead view.
+    var body: some View {
+        if session.playback.currentQueueSong?.id == song.id {
+            Image(systemName: "waveform")
+                .symbolEffect(
+                    .variableColor.iterative,
+                    isActive: session.playback.phase == .playing
+                )
+                .frame(width: 44, height: 44)
+        } else {
+            switch lead {
+            case .artwork:
+                ArtworkView(
+                    id: song.hasImage ? song.artworkID : nil,
+                    symbol: "music.note",
+                    loader: session.artwork,
+                    pixelSize: 300,
+                    side: 44
+                )
+            case .number(let number):
+                Text(verbatim: "\(number)")
+                    .font(.subheadline)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .frame(width: 44, height: 44)
+            }
         }
     }
 }

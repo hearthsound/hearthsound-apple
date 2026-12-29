@@ -95,6 +95,41 @@ extension StatusMessage {
     }
 }
 
+/// The message shown under Play and Shuffle when starting playback failed.
+///
+/// - Parameter error: The error the play action returned, or nil on success.
+/// - Returns: The message, or nil on success.
+func playFailureText(_ error: HSError?) -> String? {
+    guard let error else { return nil }
+    if error == .notFound {
+        return String(localized: "Nothing to play yet.", bundle: #bundle)
+    }
+    return String(localized: "Could not play this music.", bundle: #bundle)
+}
+
+/// Formats a number of seconds as whole minutes, at least one.
+///
+/// - Parameter seconds: The total playing time in seconds.
+/// - Returns: The minute count, rounded up.
+func minuteTotal(_ seconds: TimeInterval) -> Int {
+    guard seconds.isFinite, seconds > 0 else { return 1 }
+    return max(1, Int((seconds / 60).rounded(.up)))
+}
+
+extension LibraryActions.Failure {
+    /// The localized message shown where the failed change was made.
+    var message: String {
+        switch self {
+        case .like:
+            return String(localized: "Could not save your like.", bundle: #bundle)
+        case .rating:
+            return String(localized: "Could not save your rating.", bundle: #bundle)
+        case .library:
+            return String(localized: "Could not change your library.", bundle: #bundle)
+        }
+    }
+}
+
 extension FailureReason {
     /// The localized explanation of this failure reason.
     var text: String {

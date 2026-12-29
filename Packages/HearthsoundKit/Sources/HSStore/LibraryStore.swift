@@ -458,6 +458,18 @@ package final class LibraryStore: Sendable {
         } ?? nil
     }
 
+    /// Reads the stored playlist list once.
+    ///
+    /// - Returns: The playlists in display order, or nil when the list was
+    ///   never stored.
+    package func storedPlaylists() -> [Playlist]? {
+        guard !lifecycle.isClosed else { return nil }
+        return try? writer.read { db in
+            guard try Self.hasCollection(db, key: ListKey.playlists) else { return nil }
+            return try Self.fetchPlaylists(db)
+        } ?? nil
+    }
+
     /// Observes the playlist list.
     ///
     /// - Returns: A stream that yields nil until the list was read once.

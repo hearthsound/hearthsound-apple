@@ -22,7 +22,13 @@ struct MiniPlayer: View {
                 showPlayer = true
             } label: {
                 HStack(spacing: 12) {
-                    ArtworkView(song: song, loader: session.artwork, pixelSize: 96, pointSize: 44)
+                    ArtworkView(
+                        id: song.hasImage ? song.artworkID : nil,
+                        symbol: "music.note",
+                        loader: session.artwork,
+                        pixelSize: 300,
+                        side: 44
+                    )
                     VStack(alignment: .leading, spacing: 2) {
                         Text(song.title)
                             .font(.subheadline)

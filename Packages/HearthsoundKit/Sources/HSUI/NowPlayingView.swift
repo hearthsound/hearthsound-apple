@@ -49,7 +49,13 @@ struct NowPlayingView: View {
     private func playerContent(_ song: Song) -> some View {
         ScrollView {
             VStack(spacing: 16) {
-                ArtworkView(song: song, loader: session.artwork, pixelSize: 600, pointSize: 280)
+                ArtworkView(
+                    id: song.hasImage ? song.artworkID : nil,
+                    symbol: "music.note",
+                    loader: session.artwork,
+                    pixelSize: 600,
+                    side: 280
+                )
                 VStack(spacing: 4) {
                     Text(song.title)
                         .font(.title2)

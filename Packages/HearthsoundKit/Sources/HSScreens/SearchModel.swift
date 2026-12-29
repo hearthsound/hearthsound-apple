@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-// SearchModel: the debounced song search and its row updates.
+// SearchModel: the debounced search over songs, albums and artists, and its Top Result.
 import Foundation
 import HSEvents
 import HSModel
@@ -8,7 +8,60 @@ import HSPlayback
 import HSTransport
 import Observation
 
-/// The debounced search over the server's song index.
+/// The entity the Top Result card promotes.
+package enum TopResult: Sendable, Equatable {
+    /// An artist.
+    case artist(Artist)
+    /// An album.
+    case album(Album)
+    /// A song.
+    case song(Song)
+
+    /// The entity's client id.
+    package var id: String {
+        switch self {
+        case .artist(let artist): return artist.id
+        case .album(let album): return album.id
+        case .song(let song): return song.id
+        }
+    }
+
+    /// The entity's name.
+    package var name: String {
+        switch self {
+        case .artist(let artist): return artist.name
+        case .album(let album): return album.title
+        case .song(let song): return song.title
+        }
+    }
+}
+
+/// One search answer across songs, albums and artists.
+package struct SearchResults: Sendable, Equatable {
+    /// The matching songs.
+    package var songs: [Song]
+    /// The matching albums.
+    package var albums: [Album]
+    /// The matching artists.
+    package var artists: [Artist]
+    /// The entity with the highest score, when any matched.
+    package var top: TopResult?
+
+    /// Creates a search answer.
+    package init(songs: [Song] = [], albums: [Album] = [], artists: [Artist] = [], top: TopResult? = nil) {
+        self.songs = songs
+        self.albums = albums
+        self.artists = artists
+        self.top = top
+    }
+
+    /// Whether nothing matched.
+    package var isEmpty: Bool {
+        songs.isEmpty && albums.isEmpty && artists.isEmpty
+    }
+}
+
+/// The debounced search over the server's song, album and artist index.
 @MainActor
 @Observable
 package final class SearchModel {
@@ -18,8 +71,8 @@ package final class SearchModel {
         case idle
         /// A search is due or running.
         case loading
-        /// The songs that matched.
-        case results([Song])
+        /// The entities that matched.
+        case results(SearchResults)
         /// The search matched nothing.
         case empty
         /// The search failed.
@@ -85,21 +138,104 @@ package final class SearchModel {
         self.canAcquire = canAcquire
     }
 
-    /// Plays a row's result list starting at that song.
+    /// Chooses the Top Result of an answer: the highest score, with artists
+    /// before albums before songs on a tie, and the server order after that.
     ///
-    /// A remote song is not playable without the acquisition permission or in
-    /// a build without on-demand acquisition.
+    /// - Parameters:
+    ///   - artists: The matching artists, in server order.
+    ///   - albums: The matching albums, in server order.
+    ///   - songs: The matching songs, in server order.
+    ///   - scores: Each entity's relevance score, by id.
+    /// - Returns: The Top Result, or nil when nothing matched.
+    package nonisolated static func topResult(
+        artists: [Artist],
+        albums: [Album],
+        songs: [Song],
+        scores: [String: Double]
+    ) -> TopResult? {
+        var best: (score: Double, result: TopResult)?
+        for artist in artists {
+            let score = scores[artist.id] ?? 0
+            if best == nil || score > best!.score {
+                best = (score, .artist(artist))
+            }
+        }
+        for album in albums {
+            let score = scores[album.id] ?? 0
+            if best == nil || score > best!.score {
+                best = (score, .album(album))
+            }
+        }
+        for song in songs {
+            let score = scores[song.id] ?? 0
+            if best == nil || score > best!.score {
+                best = (score, .song(song))
+            }
+        }
+        return best?.result
+    }
+
+    /// Plays a row's song list starting at that song.
+    ///
+    /// Every song of the current answer is the queue, so the next songs follow
+    /// the answer's order. A remote song is not playable without the
+    /// acquisition permission or in a build without on-demand acquisition.
     ///
     /// - Parameter song: The row that was tapped.
     package func play(_ song: Song) {
-        guard case .results(let songs) = state,
-              let index = songs.firstIndex(where: { $0.id == song.id })
+        guard case .results(let results) = state,
+              let index = results.songs.firstIndex(where: { $0.id == song.id })
         else { return }
-        let target = songs[index]
+        let target = results.songs[index]
         if !target.availability.isStored {
             guard canAcquire, AcquisitionService.isAvailable else { return }
         }
-        playback.play(songs, startingAt: index, source: .track(target.id))
+        playback.play(results.songs, startingAt: index, source: .track(target.id))
+    }
+
+    /// Applies an optimistic feedback or library change to the matching rows.
+    ///
+    /// - Parameter change: The change to apply.
+    package func apply(_ change: EntityChange) {
+        guard case .results(var results) = state else { return }
+        var changed = false
+        for index in results.songs.indices where results.songs[index].id == change.id {
+            results.songs[index] = results.songs[index].applying(change)
+            changed = true
+        }
+        for index in results.albums.indices where results.albums[index].id == change.id {
+            var album = results.albums[index]
+            if let inLibrary = change.inLibrary {
+                album = album.withInLibrary(inLibrary)
+            }
+            results.albums[index] = album
+            changed = true
+        }
+        for index in results.artists.indices where results.artists[index].id == change.id {
+            var artist = results.artists[index]
+            if let inLibrary = change.inLibrary {
+                artist = artist.withInLibrary(inLibrary)
+            }
+            results.artists[index] = artist
+            changed = true
+        }
+        if case .artist(let artist) = results.top, artist.id == change.id,
+           let inLibrary = change.inLibrary {
+            results.top = .artist(artist.withInLibrary(inLibrary))
+            changed = true
+        }
+        if case .album(let album) = results.top, album.id == change.id,
+           let inLibrary = change.inLibrary {
+            results.top = .album(album.withInLibrary(inLibrary))
+            changed = true
+        }
+        if case .song(let song) = results.top, song.id == change.id {
+            results.top = .song(song.applying(change))
+            changed = true
+        }
+        if changed {
+            state = .results(results)
+        }
     }
 
     /// Updates rows from an event.
@@ -108,18 +244,19 @@ package final class SearchModel {
     package func apply(_ event: ServerEvent) {
         switch event {
         case .trackAvailability(let songID, let availability):
-            guard case .results(let songs) = state,
-                  let index = songs.firstIndex(where: { $0.id == songID })
+            guard case .results(var results) = state,
+                  let index = results.songs.firstIndex(where: { $0.id == songID })
             else { return }
-            var updated = songs
-            updated[index] = songs[index].withAvailability(availability)
-            state = .results(updated)
+            results.songs[index] = results.songs[index].withAvailability(availability)
+            if case .song(let top) = results.top, top.id == songID {
+                results.top = .song(results.songs[index])
+            }
+            state = .results(results)
         case .acquisitionUpdated(let acquisition):
             let id = acquisition.targetID
-            guard case .results(let songs) = state,
-                  let index = songs.firstIndex(where: { $0.id == id })
+            guard case .results(var results) = state,
+                  let index = results.songs.firstIndex(where: { $0.id == id })
             else { return }
-            var updated = songs
             let availability: Availability
             switch acquisition.state {
             case .completed:
@@ -129,8 +266,11 @@ package final class SearchModel {
             default:
                 availability = .acquiring
             }
-            updated[index] = songs[index].withAvailability(availability)
-            state = .results(updated)
+            results.songs[index] = results.songs[index].withAvailability(availability)
+            if case .song(let top) = results.top, top.id == id {
+                results.top = .song(results.songs[index])
+            }
+            state = .results(results)
         default:
             break
         }
@@ -145,10 +285,14 @@ package final class SearchModel {
         Task { [weak self] in
             guard let self else { return }
             do {
-                let result = try await self.native.search(trimmed, kinds: [.tracks])
+                let page = try await self.native.search(
+                    trimmed,
+                    kinds: [.artists, .albums, .tracks],
+                    limit: 30
+                )
                 guard expected == self.generation, case .results = self.state else { return }
-                self.incomplete = result.incomplete
-                self.state = result.songs.isEmpty ? .empty : .results(result.songs)
+                self.incomplete = page.incomplete
+                self.state = Self.resultsState(from: page) ?? .empty
             } catch let error as HSError {
                 guard expected == self.generation else { return }
                 if error == .unauthorized {
@@ -187,10 +331,14 @@ package final class SearchModel {
     /// Runs the search and drops an answer that is no longer current.
     private func performSearch(_ text: String, generation expected: Int) async {
         do {
-            let result = try await native.search(text, kinds: [.tracks])
+            let page = try await native.search(
+                text,
+                kinds: [.artists, .albums, .tracks],
+                limit: 30
+            )
             guard expected == generation else { return }
-            incomplete = result.incomplete
-            state = result.songs.isEmpty ? .empty : .results(result.songs)
+            incomplete = page.incomplete
+            state = Self.resultsState(from: page) ?? .empty
         } catch let error as HSError {
             guard expected == generation else { return }
             if error == .unauthorized { onUnauthorized?() }
@@ -199,5 +347,24 @@ package final class SearchModel {
             guard expected == generation else { return }
             state = .failed
         }
+    }
+
+    /// Builds the results state of one search page, or nil when nothing matched.
+    private static func resultsState(from page: SearchPage) -> State? {
+        if page.songs.isEmpty && page.albums.isEmpty && page.artists.isEmpty {
+            return nil
+        }
+        let top = topResult(
+            artists: page.artists,
+            albums: page.albums,
+            songs: page.songs,
+            scores: page.scores
+        )
+        return .results(SearchResults(
+            songs: page.songs,
+            albums: page.albums,
+            artists: page.artists,
+            top: top
+        ))
     }
 }

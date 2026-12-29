@@ -44,6 +44,10 @@ package final class SessionModel {
     package let search: SearchModel
     /// The latest live acquisition of each track, shared by all song rows.
     package let acquisitions: AcquisitionTracker
+    /// The optimistic like, dislike, rating and library writes.
+    package let actions: LibraryActions
+    /// The Home shelves, layout and refreshes.
+    package let home: HomeModel
     /// A counter bumped after every debounced library change refresh.
     package private(set) var libraryRevision = 0
     /// A counter per entity id, bumped when the indexer stores more about it.
@@ -57,6 +61,7 @@ package final class SessionModel {
     private let http: HTTPClient
     private let trustPolicy: TrustPolicy
     private let accountStore: AccountStore
+    private let imagesDirectory: URL
     private let clientName: String
     private let keyName: String
     private let clock: any HSTiming
@@ -67,6 +72,7 @@ package final class SessionModel {
     private var consumerTask: Task<Void, Never>?
     private var startTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
+    private var applyTask: Task<Void, Never>?
     private var refreshPending = false
     private var refreshed = false
     private var started = false
@@ -132,9 +138,17 @@ package final class SessionModel {
             clock: clock
         )
         self.playback = playback
-        let artwork = ArtworkLoader(fetch: { id, size in
-            try await native.image(id: id, size: size)
-        })
+        let imagesDirectory = dependencies.cachesDirectory
+            .appendingPathComponent("accounts", isDirectory: true)
+            .appendingPathComponent(account.id, isDirectory: true)
+            .appendingPathComponent("images", isDirectory: true)
+        self.imagesDirectory = imagesDirectory
+        let artwork = ArtworkLoader(
+            fetch: { id, size in
+                try await native.image(id: id, size: size)
+            },
+            directory: imagesDirectory
+        )
         self.artwork = artwork
         let search = SearchModel(
             native: native,
@@ -145,12 +159,33 @@ package final class SessionModel {
         )
         self.search = search
         self.acquisitions = AcquisitionTracker()
+        let actions = LibraryActions(rest: rest, clock: clock)
+        self.actions = actions
         let sync = LibrarySync(native: native, rest: rest, store: library, clock: clock)
         self.sync = sync
         self.events = EventStream(connection: connection, http: http, clock: clock, log: log)
+        let home = HomeModel(store: library, sync: sync, clock: clock)
+        self.home = home
 
         sync.onLibraryChanged = { [weak self] in
-            self?.libraryRevision += 1
+            guard let self else { return }
+            self.libraryRevision += 1
+            Task { await self.home.refresh(includingRandom: false) }
+        }
+        home.onUnauthorized = { [weak self] in
+            self?.openReauthentication()
+        }
+        actions.onChange = { [weak self] change in
+            guard let self else { return }
+            self.search.apply(change)
+            let previous = self.applyTask
+            self.applyTask = Task { [weak self] in
+                await previous?.value
+                await self?.library.apply(change)
+            }
+        }
+        actions.onUnauthorized = { [weak self] in
+            self?.openReauthentication()
         }
 
         playback.artworkProvider = { [weak self] id, size in
@@ -183,6 +218,9 @@ package final class SessionModel {
         }
         playback.drainPendingPlays()
         startRefresh()
+        Task { [weak self] in
+            await self?.home.refresh(includingRandom: true)
+        }
     }
 
     /// Whether a song may start playback.
@@ -235,6 +273,31 @@ package final class SessionModel {
         return nil
     }
 
+    /// Creates the paged search list model of one kind and query.
+    ///
+    /// - Parameters:
+    ///   - kind: The kind to list.
+    ///   - query: The query text.
+    /// - Returns: The list model, loaded through the session's current client.
+    package func searchList(kind: SearchKind, query: String) -> SearchListModel {
+        SearchListModel(kind: kind, query: query) { [weak self] cursor in
+            guard let self else { throw HSError.cancelled }
+            do {
+                return try await self.native.search(
+                    query,
+                    kinds: [kind],
+                    limit: SearchListModel.pageSize,
+                    cursor: cursor
+                )
+            } catch let error as HSError {
+                if error == .unauthorized {
+                    self.openReauthentication()
+                }
+                throw error
+            }
+        }
+    }
+
     /// Records a picked source in Recently Played and refreshes that list.
     private func recordPicked(_ source: PlaySource) {
         Task { [weak self] in
@@ -253,6 +316,9 @@ package final class SessionModel {
             await self.events.wake()
         }
         sync.refreshAll()
+        Task { [weak self] in
+            await self?.home.refresh(includingRandom: false)
+        }
     }
 
     /// The network path changed: start the events and reconnect at once.
@@ -295,6 +361,7 @@ package final class SessionModel {
         reauthentication = nil
         playback.shutdown()
         sync.stop()
+        home.stop()
         library.erase()
         await events.finishSignals()
         await events.stop()
@@ -310,6 +377,7 @@ package final class SessionModel {
             cachesDirectory: dependencies.cachesDirectory
         )
         media.remove()
+        await artwork.removeAll()
 
         var notice: StatusMessage?
         if let keyID, !keyID.isEmpty {
@@ -356,6 +424,9 @@ package final class SessionModel {
             startRefresh()
             sync.refreshAll()
             playback.drainPendingPlays()
+            Task { [weak self] in
+                await self?.home.refresh(includingRandom: false)
+            }
         case .disconnected:
             do {
                 try await rest.ping()
@@ -372,12 +443,16 @@ package final class SessionModel {
             sync.apply(event)
             if case .entityUpdated(let id, let kind) = event, kind == "album" || kind == "artist" {
                 entityRevisions[id, default: 0] += 1
+                home.entityUpdated()
             }
         case .resync:
             acquisitions.reset()
             playback.resync()
             search.resync()
             sync.refreshAll()
+            Task { [weak self] in
+                await self?.home.refresh(includingRandom: false)
+            }
         case .unauthorized:
             openReauthentication()
         }
@@ -524,11 +599,15 @@ package final class SessionModel {
         let newRest = RestClient(connection: newConnection, http: http)
         rest = newRest
         sync.update(native: newNative, rest: newRest)
+        actions.update(rest: newRest)
         playback.updateConnection(newConnection)
         search.update(native: newNative, canAcquire: user.canAcquire)
-        artwork = ArtworkLoader(fetch: { id, size in
-            try await newNative.image(id: id, size: size)
-        })
+        artwork = ArtworkLoader(
+            fetch: { id, size in
+                try await newNative.image(id: id, size: size)
+            },
+            directory: imagesDirectory
+        )
 
         consumerTask?.cancel()
         await events.finishSignals()

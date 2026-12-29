@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
-// SearchModelTests: the 300 ms debounce, stale answers and trimming.
+// SearchModelTests: the 300 ms debounce, stale answers, trimming, the Top
+// Result order and the paged search list.
 import Foundation
+import HSModel
 import HSNativeAPI
 import HSPlayback
 import HSRestAPI
@@ -10,9 +12,56 @@ import HSTestSupport
 import HSTransport
 import Testing
 
+/// A song with only an id and title.
+private func song(_ id: String, title: String = "Song") -> Song {
+    Song(id: id, title: title, availability: .local, inLibrary: true)
+}
+
+/// An album with only an id and title.
+private func album(_ id: String, title: String = "Album") -> Album {
+    Album(id: id, title: title)
+}
+
+/// An artist with only an id and name.
+private func artist(_ id: String, name: String = "Artist") -> Artist {
+    Artist(id: id, name: name)
+}
+
+/// Builds a search model over a harness.
+@MainActor
+private func makeSearch(_ harness: ScreensHarness) -> SearchModel {
+    let connection = ServerConnection(address: harness.server.baseURL, apiKey: "k", clientName: "c")
+    let native = NativeAPI(connection: connection, http: harness.client)
+    let rest = RestClient(connection: connection, http: harness.client)
+    let account = sampleAccount(address: harness.server.baseURL)
+    let playback = PlaybackController(
+        engine: harness.engine,
+        session: harness.session,
+        media: harness.media,
+        rest: rest,
+        canAcquire: account.canAcquire,
+        mediaDirectory: MediaDirectory(accountID: "search", cachesDirectory: harness.cachesDirectory),
+        library: LibraryStore(
+            accountID: "search",
+            supportDirectory: harness.supportDirectory,
+            log: HSLog { _, _ in }
+        ),
+        http: harness.client,
+        clock: harness.clock
+    )
+    return SearchModel(
+        native: native,
+        playback: playback,
+        canAcquire: true,
+        clock: harness.clock,
+        log: HSLog { _, _ in }
+    )
+}
+
 @Suite("SearchModel")
 struct SearchModelTests {
-    /// Checks the debounce, a trimmed query and that a stale answer is dropped.
+    /// Checks the debounce, a trimmed query, all three kinds and that a stale
+    /// answer is dropped.
     @MainActor
     @Test func debounceDropsStaleAnswers() async throws {
         let gate = DispatchSemaphore(value: 0)
@@ -43,32 +92,7 @@ struct SearchModelTests {
             harness.shutdown()
         }
 
-        let connection = ServerConnection(address: harness.server.baseURL, apiKey: "k", clientName: "c")
-        let native = NativeAPI(connection: connection, http: harness.client)
-        let rest = RestClient(connection: connection, http: harness.client)
-        let account = sampleAccount(address: harness.server.baseURL)
-        let playback = PlaybackController(
-            engine: harness.engine,
-            session: harness.session,
-            media: harness.media,
-            rest: rest,
-            canAcquire: account.canAcquire,
-            mediaDirectory: MediaDirectory(accountID: "search", cachesDirectory: harness.cachesDirectory),
-            library: LibraryStore(
-                accountID: "search",
-                supportDirectory: harness.supportDirectory,
-                log: HSLog { _, _ in }
-            ),
-            http: harness.client,
-            clock: harness.clock
-        )
-        let search = SearchModel(
-            native: native,
-            playback: playback,
-            canAcquire: true,
-            clock: harness.clock,
-            log: HSLog { _, _ in }
-        )
+        let search = makeSearch(harness)
 
         search.query = "   "
         #expect(search.state == .idle)
@@ -85,7 +109,7 @@ struct SearchModelTests {
         await poll { harness.server.requests.count == 1 }
         let firstRequest = try #require(harness.server.requests.first)
         #expect(firstRequest.queryValue("q") == "first")
-        #expect(firstRequest.queryValue("kinds") == "tracks")
+        #expect(firstRequest.queryValue("kinds") == "artists,albums,tracks")
         #expect(firstRequest.queryValue("limit") == "30")
         #expect(firstRequest.header("authorization") == "Bearer k")
 
@@ -96,13 +120,13 @@ struct SearchModelTests {
         harness.clock.advance(by: .seconds(0.31))
         await poll { harness.server.requests.count == 2 }
         await poll {
-            if case .results(let songs) = search.state {
-                return songs.map(\.id) == ["tr_new"]
+            if case .results(let results) = search.state {
+                return results.songs.map(\.id) == ["tr_new"]
             }
             return false
         }
-        if case .results(let songs) = search.state {
-            #expect(songs.map(\.id) == ["tr_new"])
+        if case .results(let results) = search.state {
+            #expect(results.songs.map(\.id) == ["tr_new"])
         } else {
             Issue.record("expected the new results, got \(search.state)")
         }
@@ -110,8 +134,8 @@ struct SearchModelTests {
         // The stale first answer arrives late and is dropped.
         gate.signal()
         try? await Task.sleep(for: .milliseconds(80))
-        if case .results(let songs) = search.state {
-            #expect(songs.map(\.id) == ["tr_new"])
+        if case .results(let results) = search.state {
+            #expect(results.songs.map(\.id) == ["tr_new"])
         } else {
             Issue.record("stale answer replaced the state: \(search.state)")
         }
@@ -120,47 +144,49 @@ struct SearchModelTests {
         #expect(search.state == .idle)
     }
 
-    /// Checks an empty result list becomes `.empty`.
+    /// Checks an empty result list becomes `.empty`, and that albums and
+    /// artists alone are results.
     @MainActor
-    @Test func emptyResults() async throws {
+    @Test func emptyAndSingleKindResults() async throws {
         let harness = try ScreensHarness { request in
             guard request.path == "/api/v1/search" else {
                 return json("{}", status: 404)
             }
-            return json(#"{"tracks":[],"albums":[],"artists":[],"incomplete":false}"#)
+            let query = request.queryValue("q") ?? ""
+            if query == "nothing" {
+                return json(#"{"tracks":[],"albums":[],"artists":[],"incomplete":false}"#)
+            }
+            return json("""
+            {
+              "tracks": [],
+              "albums": [{"id":"al_1","title":"Amber","hasImage":false,"inLibrary":true,"score":1.0}],
+              "artists": [],
+              "incomplete": false
+            }
+            """)
         }
         defer { harness.shutdown() }
-        let connection = ServerConnection(address: harness.server.baseURL, apiKey: "k", clientName: "c")
-        let native = NativeAPI(connection: connection, http: harness.client)
-        let rest = RestClient(connection: connection, http: harness.client)
-        let account = sampleAccount(address: harness.server.baseURL)
-        let playback = PlaybackController(
-            engine: harness.engine,
-            session: harness.session,
-            media: harness.media,
-            rest: rest,
-            canAcquire: account.canAcquire,
-            mediaDirectory: MediaDirectory(accountID: "search", cachesDirectory: harness.cachesDirectory),
-            library: LibraryStore(
-                accountID: "search",
-                supportDirectory: harness.supportDirectory,
-                log: HSLog { _, _ in }
-            ),
-            http: harness.client,
-            clock: harness.clock
-        )
-        let search = SearchModel(
-            native: native,
-            playback: playback,
-            canAcquire: true,
-            clock: harness.clock,
-            log: HSLog { _, _ in }
-        )
+        let search = makeSearch(harness)
+
         search.query = "nothing"
         await waitForDeadline(harness.clock, after: 0.3)
         harness.clock.advance(by: .seconds(0.31))
         await poll { search.state == .empty }
         #expect(search.state == .empty)
+
+        search.query = "amber"
+        await waitForDeadline(harness.clock, after: 0.3)
+        harness.clock.advance(by: .seconds(0.31))
+        await poll {
+            if case .results(let results) = search.state {
+                return results.albums.count == 1 && results.top != nil
+            }
+            return false
+        }
+        if case .results(let results) = search.state {
+            #expect(results.albums.map(\.id) == ["al_1"])
+            #expect(results.top == .album(album("al_1", title: "Amber")))
+        }
     }
 
     /// Checks a resync after lost events refreshes rows to their stored state.
@@ -185,55 +211,165 @@ struct SearchModelTests {
             """)
         }
         defer { harness.shutdown() }
-        let connection = ServerConnection(address: harness.server.baseURL, apiKey: "k", clientName: "c")
-        let native = NativeAPI(connection: connection, http: harness.client)
-        let rest = RestClient(connection: connection, http: harness.client)
-        let account = sampleAccount(address: harness.server.baseURL)
-        let playback = PlaybackController(
-            engine: harness.engine,
-            session: harness.session,
-            media: harness.media,
-            rest: rest,
-            canAcquire: account.canAcquire,
-            mediaDirectory: MediaDirectory(accountID: "search", cachesDirectory: harness.cachesDirectory),
-            library: LibraryStore(
-                accountID: "search",
-                supportDirectory: harness.supportDirectory,
-                log: HSLog { _, _ in }
-            ),
-            http: harness.client,
-            clock: harness.clock
-        )
-        let search = SearchModel(
-            native: native,
-            playback: playback,
-            canAcquire: true,
-            clock: harness.clock,
-            log: HSLog { _, _ in }
-        )
+        let search = makeSearch(harness)
         search.query = "song"
         await waitForDeadline(harness.clock, after: 0.3)
         harness.clock.advance(by: .seconds(0.31))
         await poll {
-            if case .results(let songs) = search.state {
-                return songs.first?.availability == .remote
+            if case .results(let results) = search.state {
+                return results.songs.first?.availability == .remote
             }
             return false
         }
         stored.set(true)
         search.resync()
         await poll {
-            if case .results(let songs) = search.state {
-                return songs.first?.availability == .local
+            if case .results(let results) = search.state {
+                return results.songs.first?.availability == .local
             }
             return false
         }
-        if case .results(let songs) = search.state {
-            #expect(songs.first?.availability == .local)
+        if case .results(let results) = search.state {
+            #expect(results.songs.first?.availability == .local)
         } else {
             Issue.record("expected stored result, got \(search.state)")
         }
         let searchRequests = harness.server.requests.filter { $0.path == "/api/v1/search" }
         #expect(searchRequests.count == 2)
+    }
+
+    /// The lowest id wins nothing: the highest score is the Top Result, a tie
+    /// goes to the artist, then the album, then the song, and otherwise the
+    /// server order keeps the earlier hit.
+    @Test func topResultOrder() {
+        let scores: [String: Double] = [
+            "ar_1": 0.5,
+            "al_1": 0.5,
+            "tr_1": 0.5,
+            "tr_2": 0.5,
+            "al_2": 0.8,
+        ]
+        let tied = SearchModel.topResult(
+            artists: [artist("ar_1")],
+            albums: [album("al_1"), album("al_2")],
+            songs: [song("tr_1"), song("tr_2")],
+            scores: scores
+        )
+        #expect(tied == .album(album("al_2")))
+
+        let artistWins = SearchModel.topResult(
+            artists: [artist("ar_1")],
+            albums: [album("al_1")],
+            songs: [song("tr_1")],
+            scores: ["ar_1": 1, "al_1": 1, "tr_1": 1]
+        )
+        #expect(artistWins == .artist(artist("ar_1")))
+
+        let albumBeforeSong = SearchModel.topResult(
+            artists: [],
+            albums: [album("al_1")],
+            songs: [song("tr_1")],
+            scores: ["al_1": 1, "tr_1": 1]
+        )
+        #expect(albumBeforeSong == .album(album("al_1")))
+
+        let firstSongKept = SearchModel.topResult(
+            artists: [],
+            albums: [],
+            songs: [song("tr_1"), song("tr_2")],
+            scores: ["tr_1": 1, "tr_2": 1]
+        )
+        #expect(firstSongKept == .song(song("tr_1")))
+
+        #expect(SearchModel.topResult(artists: [], albums: [], songs: [], scores: [:]) == nil)
+    }
+}
+
+@Suite("SearchListModel")
+struct SearchListModelTests {
+    /// Pages append unseen ids, ask for the next cursor and stop once complete.
+    @MainActor
+    @Test func pagingSkipsRepeatedIDs() async {
+        let cursors = Locked<[String?]>([])
+        let model = SearchListModel(kind: .albums, query: "amber") { cursor in
+            cursors.update { $0.append(cursor) }
+            if cursor == nil {
+                return SearchPage(
+                    songs: [],
+                    albums: [album("al_1"), album("al_2")],
+                    artists: [],
+                    scores: [:],
+                    nextCursor: "cur-2",
+                    incomplete: false
+                )
+            }
+            return SearchPage(
+                songs: [],
+                albums: [album("al_2"), album("al_3")],
+                artists: [],
+                scores: [:],
+                nextCursor: nil,
+                incomplete: true
+            )
+        }
+        await model.loadNextIfNeeded()
+        #expect(model.albums.map(\.id) == ["al_1", "al_2"])
+        #expect(!model.isComplete)
+        #expect(!model.failed)
+        await model.loadNextIfNeeded()
+        #expect(model.albums.map(\.id) == ["al_1", "al_2", "al_3"])
+        #expect(model.isComplete)
+        #expect(model.incompleteSources)
+        #expect(cursors.get() == [nil, "cur-2"])
+        await model.loadNextIfNeeded()
+        #expect(cursors.get().count == 2)
+    }
+
+    /// A failed page keeps the loaded items, stops automatic loads and Try
+    /// Again asks for the same page.
+    @MainActor
+    @Test func failureKeepsLoadedAndRetryAsksSamePage() async {
+        let asked = Locked<[String?]>([])
+        let attempts = Locked(0)
+        let model = SearchListModel(kind: .tracks, query: "song") { cursor in
+            asked.update { $0.append(cursor) }
+            let attempt = attempts.update { count -> Int in
+                count += 1
+                return count
+            }
+            if attempt == 1 {
+                return SearchPage(
+                    songs: [song("tr_1")],
+                    albums: [],
+                    artists: [],
+                    scores: [:],
+                    nextCursor: "cur-2",
+                    incomplete: false
+                )
+            }
+            if attempt == 2 {
+                throw HSError.offline
+            }
+            return SearchPage(
+                songs: [song("tr_2")],
+                albums: [],
+                artists: [],
+                scores: [:],
+                nextCursor: nil,
+                incomplete: false
+            )
+        }
+        await model.loadNextIfNeeded()
+        #expect(model.songs.map(\.id) == ["tr_1"])
+        await model.loadNextIfNeeded()
+        #expect(model.failed)
+        #expect(model.songs.map(\.id) == ["tr_1"])
+        await model.loadNextIfNeeded()
+        #expect(attempts.get() == 2)
+        await model.retry()
+        #expect(!model.failed)
+        #expect(model.songs.map(\.id) == ["tr_1", "tr_2"])
+        #expect(model.isComplete)
+        #expect(asked.get() == [nil, "cur-2", "cur-2"])
     }
 }

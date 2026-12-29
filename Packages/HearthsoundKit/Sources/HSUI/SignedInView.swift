@@ -1,0 +1,280 @@
+// SPDX-License-Identifier: MPL-2.0
+// SignedInView: the tab shell, its router, routes and the shared navigation chrome.
+import Foundation
+import HSModel
+import HSScreens
+import SwiftUI
+
+/// One tab of the signed-in shell.
+enum AppTab: Hashable {
+    /// Home shelves.
+    case home
+    /// The library lists.
+    case library
+    /// Search.
+    case search
+}
+
+/// One pushed screen in a tab's navigation stack.
+enum Route: Hashable {
+    /// The library's playlists list.
+    case playlists
+    /// The library's artists list.
+    case artists
+    /// The library's albums grid.
+    case albums
+    /// The library's songs screen.
+    case songs
+    /// The liked shelves and liked songs.
+    case liked
+    /// All liked albums.
+    case likedAlbums
+    /// All liked artists.
+    case likedArtists
+    /// One album's page.
+    case album(String)
+    /// One artist's page.
+    case artist(String)
+    /// One playlist's page.
+    case playlist(String)
+    /// An artist's full top songs list.
+    case topSongs(artistID: String, name: String)
+    /// One Home section's full list.
+    case homeList(HomeSection)
+    /// One search kind's full list for a query.
+    case search(SearchKind, String)
+}
+
+/// The selected tab, the per-tab navigation stacks and the one way to push.
+@MainActor
+@Observable
+final class Router {
+    /// The selected tab.
+    var tab: AppTab = .home
+    /// The pushed routes of each tab.
+    var paths: [AppTab: [Route]] = [:]
+
+    /// The navigation path of one tab.
+    ///
+    /// - Parameter tab: The tab.
+    /// - Returns: A binding to the tab's pushed routes.
+    func path(for tab: AppTab) -> Binding<[Route]> {
+        Binding(
+            get: { self.paths[tab, default: []] },
+            set: { self.paths[tab] = $0 }
+        )
+    }
+
+    /// Pushes one route on the selected tab.
+    ///
+    /// - Parameter route: The route to push.
+    func open(_ route: Route) {
+        paths[tab, default: []].append(route)
+    }
+}
+
+/// The signed-in container: the Home, Library and Search tabs, the router and
+/// the re-authentication sheet.
+struct SignedInView: View {
+    /// The signed-in session.
+    let session: SessionModel
+
+    @State private var router = Router()
+
+    /// The tab view, or the update notice with the account button.
+    var body: some View {
+        Group {
+            if session.requiresUpdate {
+                updateView
+            } else {
+                tabs
+            }
+        }
+        .environment(router)
+        .sheet(isPresented: reauthenticationPresented) {
+            if let model = session.reauthentication {
+                NavigationStack {
+                    SignInView(model: model, onCancel: session.cancelReauthentication)
+                }
+            }
+        }
+    }
+
+    /// The three tabs, each with its own navigation stack.
+    private var tabs: some View {
+        TabView(selection: $router.tab) {
+            Tab(value: AppTab.home) {
+                stack(.home) {
+                    HomeScreen(session: session)
+                }
+            } label: {
+                Label {
+                    Text("Home", bundle: #bundle)
+                } icon: {
+                    Image(systemName: "house")
+                }
+            }
+            Tab(value: AppTab.library) {
+                stack(.library) {
+                    LibraryScreen(session: session)
+                }
+            } label: {
+                Label {
+                    Text("Library", bundle: #bundle)
+                } icon: {
+                    Image(systemName: "square.stack")
+                }
+            }
+            Tab(value: AppTab.search, role: .search) {
+                stack(.search) {
+                    SearchScreen(session: session)
+                }
+            }
+        }
+        .tabViewBottomAccessory(isEnabled: !session.playback.queue.items.isEmpty) {
+            if let song = session.playback.currentQueueSong {
+                MiniPlayer(session: session, song: song)
+            }
+        }
+    }
+
+    /// One tab's navigation stack with the shared destinations.
+    private func stack<Root: View>(
+        _ tab: AppTab,
+        @ViewBuilder root: () -> Root
+    ) -> some View {
+        NavigationStack(path: router.path(for: tab)) {
+            root()
+                .navigationDestination(for: Route.self) { route in
+                    destination(route)
+                }
+        }
+    }
+
+    /// The screen of one route.
+    @ViewBuilder
+    private func destination(_ route: Route) -> some View {
+        switch route {
+        case .playlists:
+            PlaylistsScreen(session: session)
+        case .artists:
+            ArtistsScreen(session: session)
+        case .albums:
+            AlbumsScreen(session: session)
+        case .songs:
+            SongsScreen(session: session)
+        case .liked:
+            LikedScreen(session: session)
+        case .likedAlbums:
+            LikedAlbumsScreen(session: session)
+        case .likedArtists:
+            LikedArtistsScreen(session: session)
+        case .album(let id):
+            AlbumScreen(session: session, albumID: id)
+        case .artist(let id):
+            ArtistScreen(session: session, artistID: id)
+        case .playlist(let id):
+            PlaylistScreen(session: session, playlistID: id)
+        case .topSongs(let artistID, let name):
+            TopSongsScreen(session: session, artistID: artistID, name: name)
+        case .homeList(let section):
+            HomeListScreen(session: session, section: section)
+        case .search(let kind, let query):
+            SearchListScreen(session: session, kind: kind, query: query)
+        }
+    }
+
+    /// The update notice with the account button, in place of the tabs.
+    private var updateView: some View {
+        NavigationStack {
+            ContentUnavailableView {
+                Label {
+                    Text("Update the app", bundle: #bundle)
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle")
+                }
+            } description: {
+                Text(StatusMessage.appTooOld.text)
+            }
+            .sessionChrome(session)
+        }
+    }
+
+    /// Whether the session opened re-authentication.
+    private var reauthenticationPresented: Binding<Bool> {
+        Binding(
+            get: { session.reauthentication != nil },
+            set: { presented in
+                if !presented, session.reauthentication != nil {
+                    session.cancelReauthentication()
+                }
+            }
+        )
+    }
+}
+
+/// Adds the account button and its sheet to a root screen's toolbar.
+private struct SessionChrome: ViewModifier {
+    let session: SessionModel
+    @State private var showAccount = false
+
+    /// The content with the account toolbar button.
+    func body(content: Content) -> some View {
+        content
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showAccount = true
+                    } label: {
+                        Image(systemName: "person.crop.circle")
+                    }
+                    .accessibilityLabel(Text("Account", bundle: #bundle))
+                    .accessibilityIdentifier("account.button")
+                }
+            }
+            .sheet(isPresented: $showAccount) {
+                AccountView(session: session)
+            }
+    }
+}
+
+/// Shows the connection status as the navigation subtitle when not online.
+private struct ConnectionChrome: ViewModifier {
+    let session: SessionModel
+
+    /// The content with the status subtitle.
+    func body(content: Content) -> some View {
+        content.navigationSubtitle(subtitle)
+    }
+
+    /// The subtitle text, or an empty value while online.
+    private var subtitle: String {
+        switch session.connectionStatus {
+        case .online:
+            return ""
+        case .offline:
+            return String(localized: "Offline", bundle: #bundle)
+        case .unreachable:
+            return String(localized: "Server Not Reachable", bundle: #bundle)
+        }
+    }
+}
+
+extension View {
+    /// Adds the account button and its sheet to a tab root's toolbar.
+    ///
+    /// - Parameter session: The signed-in session.
+    /// - Returns: The view with the account button.
+    func sessionChrome(_ session: SessionModel) -> some View {
+        modifier(SessionChrome(session: session))
+    }
+
+    /// Shows Offline or Server Not Reachable under the title when the server
+    /// is not online.
+    ///
+    /// - Parameter session: The signed-in session.
+    /// - Returns: The view with the status subtitle.
+    func connectionStatus(_ session: SessionModel) -> some View {
+        modifier(ConnectionChrome(session: session))
+    }
+}
