@@ -97,15 +97,16 @@ private struct PlaylistContent: View {
             }
             Section {
                 if let list = page.songs {
-                    if list.songs.isEmpty {
+                    let entries = list.sections.flatMap(\.entries)
+                    if entries.isEmpty {
                         Text("No Songs Yet", bundle: #bundle)
                             .foregroundStyle(.secondary)
                     } else {
-                        ForEach(Array(list.songs.enumerated()), id: \.element.id) { index, song in
-                            SongRow(song: song, session: session) {
+                        ForEach(entries) { entry in
+                            SongRow(song: entry.song, session: session) {
                                 session.playback.play(
                                     list.songs,
-                                    startingAt: index,
+                                    startingAt: entry.index,
                                     shuffled: false,
                                     source: .playlist(playlist.id)
                                 )
