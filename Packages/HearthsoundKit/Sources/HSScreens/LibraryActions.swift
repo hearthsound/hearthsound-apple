@@ -10,8 +10,10 @@ import Observation
 ///
 /// Each change reaches `onChange` at once and is then sent to the server.
 /// Requests for one id run one after another. A failed write that no newer
-/// change has replaced restores the last confirmed values and reports the
-/// failure for five seconds.
+/// write of the same kind has replaced restores the last confirmed value and
+/// reports the failure for five seconds. Confirmed values are kept only while
+/// a write for the id is pending, so a later change starts from what the
+/// screen shows.
 @MainActor
 @Observable
 package final class LibraryActions {
@@ -35,13 +37,72 @@ package final class LibraryActions {
     /// Called when a request is rejected as unauthorized.
     package var onUnauthorized: (() -> Void)?
 
+    /// The like or dislike part of a feedback value.
+    private enum LikeChoice: Equatable {
+        case liked
+        case disliked
+        case none
+
+        /// Reads the choice a feedback value holds.
+        ///
+        /// - Parameter feedback: The feedback to read.
+        init(_ feedback: Feedback) {
+            if feedback.isLiked {
+                self = .liked
+            } else if feedback.isDisliked {
+                self = .disliked
+            } else {
+                self = .none
+            }
+        }
+
+        /// Whether the choice is a like.
+        var isLiked: Bool { self == .liked }
+        /// Whether the choice is a dislike.
+        var isDisliked: Bool { self == .disliked }
+
+        /// The value the feedback endpoint takes for this choice.
+        var value: FeedbackValue {
+            switch self {
+            case .liked: return .like
+            case .disliked: return .dislike
+            case .none: return .none
+            }
+        }
+    }
+
+    /// Which kind of write a failed request was.
+    private enum Aspect {
+        case like
+        case rating
+        case library
+    }
+
+    /// The confirmed and pending values of one entity while writes run.
     private struct EntityState {
+        /// The feedback the server last confirmed.
         var confirmedFeedback: Feedback?
+        /// The library membership the server last confirmed.
         var confirmedLibrary: Bool?
-        var desiredFeedback: Feedback?
+        /// The like the newest like write is sending, while one is pending.
+        var desiredLike: LikeChoice?
+        /// The rating the newest rating write is sending, while one is pending.
+        var desiredRating: Int?
+        /// The membership the newest library write is sending, while one is pending.
         var desiredLibrary: Bool?
-        var token = 0
-        var queued: Task<Void, Never>?
+        /// The number of the newest like write.
+        var likeToken = 0
+        /// The number of the newest rating write.
+        var ratingToken = 0
+        /// The number of the newest library write.
+        var libraryToken = 0
+        /// The last write queued for the entity.
+        var tail: Task<Void, Never>?
+
+        /// Whether any write for the entity has not answered yet.
+        var hasPending: Bool {
+            desiredLike != nil || desiredRating != nil || desiredLibrary != nil
+        }
     }
 
     private var rest: RestClient
@@ -72,32 +133,33 @@ package final class LibraryActions {
     ///   - id: The entity's client id.
     ///   - feedback: The feedback the screen shows before the tap.
     package func toggleLike(id: String, feedback: Feedback) {
-        let current = states[id]?.desiredFeedback ?? feedback
-        let liked = !current.isLiked
-        let target = Feedback(
-            isLiked: liked,
-            isDisliked: liked ? false : current.isDisliked,
-            rating: current.rating
+        var state = states[id] ?? EntityState()
+        if state.confirmedFeedback == nil {
+            state.confirmedFeedback = feedback
+        }
+        let current = state.desiredLike ?? LikeChoice(feedback)
+        let target: LikeChoice = current == .liked ? .none : .liked
+        let shown = Feedback(
+            isLiked: target.isLiked,
+            isDisliked: target.isDisliked,
+            rating: state.desiredRating ?? feedback.rating
         )
-        let value: FeedbackValue
-        if liked {
-            value = .like
-        } else if target.isDisliked {
-            value = .dislike
-        } else {
-            value = .none
+        state.desiredLike = target
+        state.likeToken += 1
+        let token = state.likeToken
+        let previous = state.tail
+        state.tail = Task { @MainActor [weak self] in
+            _ = await previous?.value
+            guard let self, !Task.isCancelled else { return }
+            do {
+                try await self.rest.setFeedback(id: id, value: target.value)
+                self.finish(id: id, token: token, failure: .like, like: target)
+            } catch {
+                self.fail(id: id, token: token, error: error, failure: .like, aspect: .like)
+            }
         }
-        submit(
-            id: id,
-            currentFeedback: feedback,
-            currentLibrary: nil,
-            optimistic: EntityChange(id: id, feedback: target),
-            targetFeedback: target,
-            targetLibrary: nil,
-            failure: .like
-        ) { rest in
-            try await rest.setFeedback(id: id, value: value)
-        }
+        states[id] = state
+        onChange?(EntityChange(id: id, feedback: shown))
     }
 
     /// Toggles the dislike of one entity, clearing a like when it is set.
@@ -106,32 +168,33 @@ package final class LibraryActions {
     ///   - id: The entity's client id.
     ///   - feedback: The feedback the screen shows before the tap.
     package func toggleDislike(id: String, feedback: Feedback) {
-        let current = states[id]?.desiredFeedback ?? feedback
-        let disliked = !current.isDisliked
-        let target = Feedback(
-            isLiked: disliked ? false : current.isLiked,
-            isDisliked: disliked,
-            rating: current.rating
+        var state = states[id] ?? EntityState()
+        if state.confirmedFeedback == nil {
+            state.confirmedFeedback = feedback
+        }
+        let current = state.desiredLike ?? LikeChoice(feedback)
+        let target: LikeChoice = current == .disliked ? .none : .disliked
+        let shown = Feedback(
+            isLiked: target.isLiked,
+            isDisliked: target.isDisliked,
+            rating: state.desiredRating ?? feedback.rating
         )
-        let value: FeedbackValue
-        if disliked {
-            value = .dislike
-        } else if target.isLiked {
-            value = .like
-        } else {
-            value = .none
+        state.desiredLike = target
+        state.likeToken += 1
+        let token = state.likeToken
+        let previous = state.tail
+        state.tail = Task { @MainActor [weak self] in
+            _ = await previous?.value
+            guard let self, !Task.isCancelled else { return }
+            do {
+                try await self.rest.setFeedback(id: id, value: target.value)
+                self.finish(id: id, token: token, failure: .like, like: target)
+            } catch {
+                self.fail(id: id, token: token, error: error, failure: .like, aspect: .like)
+            }
         }
-        submit(
-            id: id,
-            currentFeedback: feedback,
-            currentLibrary: nil,
-            optimistic: EntityChange(id: id, feedback: target),
-            targetFeedback: target,
-            targetLibrary: nil,
-            failure: .like
-        ) { rest in
-            try await rest.setFeedback(id: id, value: value)
-        }
+        states[id] = state
+        onChange?(EntityChange(id: id, feedback: shown))
     }
 
     /// Sets one entity's rating, or clears it with zero.
@@ -142,18 +205,28 @@ package final class LibraryActions {
     ///   - feedback: The feedback the screen shows before the change.
     package func setRating(_ rating: Int, id: String, feedback: Feedback) {
         let bounded = max(0, min(5, rating))
-        let target = (states[id]?.desiredFeedback ?? feedback).with(rating: bounded)
-        submit(
-            id: id,
-            currentFeedback: feedback,
-            currentLibrary: nil,
-            optimistic: EntityChange(id: id, feedback: target),
-            targetFeedback: target,
-            targetLibrary: nil,
-            failure: .rating
-        ) { rest in
-            try await rest.setRating(bounded, id: id)
+        var state = states[id] ?? EntityState()
+        if state.confirmedFeedback == nil {
+            state.confirmedFeedback = feedback
         }
+        let like = state.desiredLike ?? LikeChoice(feedback)
+        let shown = Feedback(isLiked: like.isLiked, isDisliked: like.isDisliked, rating: bounded)
+        state.desiredRating = bounded
+        state.ratingToken += 1
+        let token = state.ratingToken
+        let previous = state.tail
+        state.tail = Task { @MainActor [weak self] in
+            _ = await previous?.value
+            guard let self, !Task.isCancelled else { return }
+            do {
+                try await self.rest.setRating(bounded, id: id)
+                self.finish(id: id, token: token, failure: .rating, rating: bounded)
+            } catch {
+                self.fail(id: id, token: token, error: error, failure: .rating, aspect: .rating)
+            }
+        }
+        states[id] = state
+        onChange?(EntityChange(id: id, feedback: shown))
     }
 
     /// Adds one entity to the library or removes it.
@@ -163,119 +236,119 @@ package final class LibraryActions {
     ///   - id: The entity's client id.
     ///   - current: Whether the library holds the entity before the change.
     package func setInLibrary(_ inLibrary: Bool, id: String, current: Bool) {
-        submit(
-            id: id,
-            currentFeedback: nil,
-            currentLibrary: current,
-            optimistic: EntityChange(id: id, inLibrary: inLibrary),
-            targetFeedback: nil,
-            targetLibrary: inLibrary,
-            failure: .library
-        ) { rest in
-            try await rest.setInLibrary(inLibrary, id: id)
-        }
-    }
-
-    /// Publishes an optimistic change and queues its write after earlier
-    /// writes for the same id.
-    private func submit(
-        id: String,
-        currentFeedback: Feedback?,
-        currentLibrary: Bool?,
-        optimistic: EntityChange,
-        targetFeedback: Feedback?,
-        targetLibrary: Bool?,
-        failure: Failure,
-        write: @escaping @Sendable (RestClient) async throws -> Void
-    ) {
         var state = states[id] ?? EntityState()
-        if state.confirmedFeedback == nil, let currentFeedback {
-            state.confirmedFeedback = currentFeedback
+        if state.confirmedLibrary == nil {
+            state.confirmedLibrary = current
         }
-        if state.confirmedLibrary == nil, let currentLibrary {
-            state.confirmedLibrary = currentLibrary
-        }
-        if let feedback = optimistic.feedback {
-            state.desiredFeedback = feedback
-        }
-        if let inLibrary = optimistic.inLibrary {
-            state.desiredLibrary = inLibrary
-        }
-        state.token += 1
-        let token = state.token
-        let previous = state.queued
-        let task = Task { @MainActor [weak self] in
+        state.desiredLibrary = inLibrary
+        state.libraryToken += 1
+        let token = state.libraryToken
+        let previous = state.tail
+        state.tail = Task { @MainActor [weak self] in
             _ = await previous?.value
             guard let self, !Task.isCancelled else { return }
             do {
-                try await write(self.rest)
-                self.finish(
-                    id: id,
-                    token: token,
-                    targetFeedback: targetFeedback,
-                    targetLibrary: targetLibrary
-                )
+                try await self.rest.setInLibrary(inLibrary, id: id)
+                self.finish(id: id, token: token, failure: .library, library: inLibrary)
             } catch {
-                self.fail(
-                    id: id,
-                    token: token,
-                    error: error,
-                    failure: failure
-                )
+                self.fail(id: id, token: token, error: error, failure: .library, aspect: .library)
             }
         }
-        state.queued = task
         states[id] = state
-        onChange?(optimistic)
+        onChange?(EntityChange(id: id, inLibrary: inLibrary))
     }
 
-    /// Records a confirmed write.
+    /// Records a confirmed write and drops the entity's state once nothing is
+    /// pending.
+    ///
+    /// - Parameters:
+    ///   - id: The entity's client id.
+    ///   - token: The write's token for its kind.
+    ///   - failure: The failure kind this write would clear.
+    ///   - like: The like or dislike the write confirmed, for a feedback write.
+    ///   - rating: The rating the write confirmed, for a rating write.
+    ///   - library: The membership the write confirmed, for a library write.
     private func finish(
         id: String,
         token: Int,
-        targetFeedback: Feedback?,
-        targetLibrary: Bool?
+        failure: Failure,
+        like: LikeChoice? = nil,
+        rating: Int? = nil,
+        library: Bool? = nil
     ) {
         guard var state = states[id] else { return }
-        if let targetFeedback {
-            state.confirmedFeedback = targetFeedback
+        if let like {
+            state.confirmedFeedback = Self.confirmedFeedback(state).with(
+                liked: like.isLiked,
+                disliked: like.isDisliked
+            )
+            if state.likeToken == token {
+                state.desiredLike = nil
+            }
         }
-        if let targetLibrary {
-            state.confirmedLibrary = targetLibrary
+        if let rating {
+            state.confirmedFeedback = Self.confirmedFeedback(state).with(rating: rating)
+            if state.ratingToken == token {
+                state.desiredRating = nil
+            }
         }
-        states[id] = state
-        if failures[id] != nil {
+        if let library {
+            state.confirmedLibrary = library
+            if state.libraryToken == token {
+                state.desiredLibrary = nil
+            }
+        }
+        states[id] = state.hasPending ? state : nil
+        if failures[id] == failure {
             failures[id] = nil
             failureTasks[id]?.cancel()
             failureTasks[id] = nil
         }
-        if state.token == token {
-            states[id]?.queued = nil
-        }
     }
 
-    /// Records a failed write: a newest write restores the last confirmed
-    /// values and shows the failure for five seconds; an older one waits for
-    /// the newer write.
+    /// Records a failed write: the newest write for its kind restores the last
+    /// confirmed value and reports the failure for five seconds; an older one
+    /// waits for the newer write.
+    ///
+    /// - Parameters:
+    ///   - id: The entity's client id.
+    ///   - token: The failed write's token for its kind.
+    ///   - error: The error the write threw.
+    ///   - failure: The failure kind to report.
+    ///   - aspect: The kind of value the write changed.
     private func fail(
         id: String,
         token: Int,
         error: any Error,
-        failure: Failure
+        failure: Failure,
+        aspect: Aspect
     ) {
         if (error as? HSError) == .unauthorized {
             onUnauthorized?()
         }
-        guard var state = states[id], state.token == token else { return }
-        state.queued = nil
-        state.desiredFeedback = state.confirmedFeedback
-        state.desiredLibrary = state.confirmedLibrary
-        states[id] = state
-        onChange?(EntityChange(
-            id: id,
-            feedback: state.confirmedFeedback,
-            inLibrary: state.confirmedLibrary
-        ))
+        guard var state = states[id] else { return }
+        switch aspect {
+        case .like:
+            guard state.likeToken == token else { return }
+            state.desiredLike = nil
+        case .rating:
+            guard state.ratingToken == token else { return }
+            state.desiredRating = nil
+        case .library:
+            guard state.libraryToken == token else { return }
+            state.desiredLibrary = nil
+        }
+        states[id] = state.hasPending ? state : nil
+        switch aspect {
+        case .like, .rating:
+            if let shown = Self.shownFeedback(state) {
+                onChange?(EntityChange(id: id, feedback: shown))
+            }
+        case .library:
+            if let library = state.confirmedLibrary {
+                onChange?(EntityChange(id: id, inLibrary: library))
+            }
+        }
         failures[id] = failure
         failureTasks[id]?.cancel()
         let clock = self.clock
@@ -291,5 +364,28 @@ package final class LibraryActions {
             }
             self.failureTasks[id] = nil
         }
+    }
+
+    /// The feedback a state shows: confirmed values under any pending change.
+    ///
+    /// - Parameter state: The entity's state.
+    /// - Returns: The feedback to show, or nil when none was confirmed.
+    private static func shownFeedback(_ state: EntityState) -> Feedback? {
+        guard var feedback = state.confirmedFeedback else { return nil }
+        if let like = state.desiredLike {
+            feedback = feedback.with(liked: like.isLiked, disliked: like.isDisliked)
+        }
+        if let rating = state.desiredRating {
+            feedback = feedback.with(rating: rating)
+        }
+        return feedback
+    }
+
+    /// The confirmed feedback of a state, empty when none was seen.
+    ///
+    /// - Parameter state: The entity's state.
+    /// - Returns: The confirmed feedback.
+    private static func confirmedFeedback(_ state: EntityState) -> Feedback {
+        state.confirmedFeedback ?? Feedback()
     }
 }
