@@ -158,6 +158,16 @@ final class HearthsoundUITests: XCTestCase {
             NSPredicate(format: "label BEGINSWITH 'Test Playlist'")
         ).firstMatch
         XCTAssertTrue(playlistCard.waitForExistence(timeout: 20), "Test Playlist card missing")
+        var shelfDrags = 0
+        while !playlistCard.isHittable && shelfDrags < 4 {
+            let y = playlistCard.frame.midY
+            let origin = app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
+            let from = origin.withOffset(CGVector(dx: app.frame.width - 60, dy: y))
+            let to = origin.withOffset(CGVector(dx: 40, dy: y))
+            from.press(forDuration: 0.05, thenDragTo: to)
+            shelfDrags += 1
+        }
+        XCTAssertTrue(playlistCard.isHittable, "Test Playlist card stayed off the shelf's screen")
         playlistCard.tap()
         let flacRow = songRow(titled: "Tone flac")
         XCTAssertTrue(flacRow.waitForExistence(timeout: 15), "playlist songs did not load")
