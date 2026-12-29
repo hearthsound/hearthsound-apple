@@ -10,6 +10,18 @@ import HSStore
 import HSTransport
 import Observation
 
+/// A live paged search list, held weakly so the session can forward changes.
+private final class WeakSearchList {
+    weak var value: SearchListModel?
+
+    /// Holds one list weakly.
+    ///
+    /// - Parameter value: The list to hold.
+    init(_ value: SearchListModel) {
+        self.value = value
+    }
+}
+
 /// A signed-in session: connection, models, events, re-authentication and sign-out.
 @MainActor
 @Observable
@@ -76,6 +88,7 @@ package final class SessionModel {
     private var refreshPending = false
     private var refreshed = false
     private var started = false
+    private var searchLists: [WeakSearchList] = []
 
     /// Creates a session.
     ///
@@ -178,6 +191,10 @@ package final class SessionModel {
         actions.onChange = { [weak self] change in
             guard let self else { return }
             self.search.apply(change)
+            self.searchLists.removeAll { $0.value == nil }
+            for list in self.searchLists {
+                list.value?.apply(change)
+            }
             let previous = self.applyTask
             self.applyTask = Task { [weak self] in
                 await previous?.value
@@ -280,7 +297,7 @@ package final class SessionModel {
     ///   - query: The query text.
     /// - Returns: The list model, loaded through the session's current client.
     package func searchList(kind: SearchKind, query: String) -> SearchListModel {
-        SearchListModel(kind: kind, query: query) { [weak self] cursor in
+        let model = SearchListModel(kind: kind, query: query) { [weak self] cursor in
             guard let self else { throw HSError.cancelled }
             do {
                 return try await self.native.search(
@@ -296,6 +313,9 @@ package final class SessionModel {
                 throw error
             }
         }
+        searchLists.removeAll { $0.value == nil }
+        searchLists.append(WeakSearchList(model))
+        return model
     }
 
     /// Records a picked source in Recently Played and refreshes that list.
@@ -440,6 +460,10 @@ package final class SessionModel {
             acquisitions.apply(event)
             playback.apply(event)
             search.apply(event)
+            searchLists.removeAll { $0.value == nil }
+            for list in searchLists {
+                list.value?.apply(event)
+            }
             sync.apply(event)
             if case .entityUpdated(let id, let kind) = event, kind == "album" || kind == "artist" {
                 entityRevisions[id, default: 0] += 1

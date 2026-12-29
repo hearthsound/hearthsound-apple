@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // SearchListModel: one search kind's full list, paged by cursor.
 import Foundation
+import HSEvents
 import HSModel
 import HSNativeAPI
 import Observation
@@ -70,6 +71,56 @@ package final class SearchListModel {
     package func retry() async {
         failed = false
         await load()
+    }
+
+    /// Updates loaded rows from an optimistic change.
+    ///
+    /// - Parameter change: The change to apply.
+    package func apply(_ change: EntityChange) {
+        switch kind {
+        case .tracks:
+            for index in songs.indices where songs[index].id == change.id {
+                songs[index] = songs[index].applying(change)
+            }
+        case .albums:
+            guard let inLibrary = change.inLibrary else { return }
+            for index in albums.indices where albums[index].id == change.id {
+                albums[index] = albums[index].withInLibrary(inLibrary)
+            }
+        case .artists:
+            guard let inLibrary = change.inLibrary else { return }
+            for index in artists.indices where artists[index].id == change.id {
+                artists[index] = artists[index].withInLibrary(inLibrary)
+            }
+        }
+    }
+
+    /// Updates loaded songs from an event.
+    ///
+    /// - Parameter event: The event to apply.
+    package func apply(_ event: ServerEvent) {
+        guard kind == .tracks else { return }
+        switch event {
+        case .trackAvailability(let songID, let availability):
+            guard let index = songs.firstIndex(where: { $0.id == songID }) else { return }
+            songs[index] = songs[index].withAvailability(availability)
+        case .acquisitionUpdated(let acquisition):
+            guard let index = songs.firstIndex(where: { $0.id == acquisition.targetID }) else {
+                return
+            }
+            let availability: Availability
+            switch acquisition.state {
+            case .completed:
+                availability = .local
+            case .failed, .cancelled:
+                availability = .unavailable
+            default:
+                availability = .acquiring
+            }
+            songs[index] = songs[index].withAvailability(availability)
+        default:
+            break
+        }
     }
 
     /// Loads one page and appends its unseen items.

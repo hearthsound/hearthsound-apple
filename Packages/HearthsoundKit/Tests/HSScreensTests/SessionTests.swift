@@ -762,4 +762,40 @@ struct SessionTests {
         #expect(sent.contains { $0.formValues.contains { $0.name == "id" && $0.value == "tr_1" } })
         await session.signOut()
     }
+
+    /// Checks a live paged search list sees an optimistic like made through
+    /// the session's actions.
+    @MainActor
+    @Test func liveSearchListSeesChanges() async throws {
+        let harness = try ScreensHarness { request in
+            switch request.path {
+            case "/api/v1/search":
+                return json("""
+                {"tracks":[{"id":"tr_1","title":"Song","artists":[],"availability":"local","inLibrary":true,"liked":false,"disliked":false,"hasImage":false,"score":1.0}],"albums":[],"artists":[],"incomplete":false}
+                """)
+            case "/rest/hsSetFeedback":
+                return restEnvelope("")
+            default:
+                return json("{}", status: 404)
+            }
+        }
+        defer { harness.shutdown() }
+        let account = sampleAccount(address: harness.server.baseURL)
+        let session = SessionModel(
+            account: account,
+            key: "hs_key",
+            clientName: "hearthsound-ios-test",
+            dependencies: harness.dependencies,
+            http: harness.client,
+            trustPolicy: harness.trustPolicy,
+            accountStore: harness.accountStore,
+            clock: harness.clock
+        )
+        let list = session.searchList(kind: .tracks, query: "song")
+        await list.loadNextIfNeeded()
+        #expect(list.songs.map(\.id) == ["tr_1"])
+        session.actions.toggleLike(id: "tr_1", feedback: Feedback())
+        #expect(list.songs[0].feedback.isLiked)
+        await poll { harness.server.requests.contains { $0.path == "/rest/hsSetFeedback" } }
+    }
 }

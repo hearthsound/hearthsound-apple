@@ -2,6 +2,7 @@
 // SearchModelTests: the 300 ms debounce, stale answers, trimming, the Top
 // Result order and the paged search list.
 import Foundation
+import HSEvents
 import HSModel
 import HSNativeAPI
 import HSPlayback
@@ -371,5 +372,60 @@ struct SearchListModelTests {
         #expect(model.songs.map(\.id) == ["tr_1", "tr_2"])
         #expect(model.isComplete)
         #expect(asked.get() == [nil, "cur-2", "cur-2"])
+    }
+
+    /// Optimistic changes update loaded rows of every kind.
+    @MainActor
+    @Test func changeUpdatesLoadedRows() async {
+        let songs = SearchListModel(kind: .tracks, query: "song") { _ in
+            SearchPage(
+                songs: [song("tr_1")],
+                albums: [],
+                artists: [],
+                scores: [:],
+                nextCursor: nil,
+                incomplete: false
+            )
+        }
+        await songs.loadNextIfNeeded()
+        songs.apply(EntityChange(
+            id: "tr_1",
+            feedback: Feedback(isLiked: true, rating: 4),
+            inLibrary: false
+        ))
+        #expect(songs.songs[0].feedback == Feedback(isLiked: true, rating: 4))
+        #expect(!songs.songs[0].inLibrary)
+
+        let albums = SearchListModel(kind: .albums, query: "album") { _ in
+            SearchPage(
+                songs: [],
+                albums: [album("al_1")],
+                artists: [],
+                scores: [:],
+                nextCursor: nil,
+                incomplete: false
+            )
+        }
+        await albums.loadNextIfNeeded()
+        albums.apply(EntityChange(id: "al_1", inLibrary: true))
+        #expect(albums.albums[0].inLibrary)
+    }
+
+    /// Availability events update loaded song rows.
+    @MainActor
+    @Test func availabilityEventUpdatesLoadedSong() async {
+        let model = SearchListModel(kind: .tracks, query: "song") { _ in
+            SearchPage(
+                songs: [Song(id: "tr_1", title: "Song", availability: .acquiring, inLibrary: true)],
+                albums: [],
+                artists: [],
+                scores: [:],
+                nextCursor: nil,
+                incomplete: false
+            )
+        }
+        await model.loadNextIfNeeded()
+        model.apply(ServerEvent.trackAvailability(songID: "tr_1", availability: .local))
+        #expect(model.songs[0].availability == .local)
     }
 }
