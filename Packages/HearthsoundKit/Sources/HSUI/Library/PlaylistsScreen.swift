@@ -57,6 +57,7 @@ struct PlaylistsScreen: View {
                         }
                     }
                 }
+                .listStyle(.plain)
             }
         }
         .navigationTitle(Text("Playlists", bundle: #bundle))

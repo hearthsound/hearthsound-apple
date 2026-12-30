@@ -135,6 +135,7 @@ private struct RecentList: View {
                         }
                     }
                 }
+                .listStyle(.plain)
             }
         }
         .navigationTitle(Text(verbatim: HomeText.title(.recentlyPlayed)))
@@ -246,6 +247,7 @@ private struct GeneratedPlaylistsList: View {
                         }
                     }
                 }
+                .listStyle(.plain)
             }
         }
         .navigationTitle(Text(verbatim: HomeText.title(.generatedPlaylists)))
@@ -324,6 +326,7 @@ private struct HomeSongList: View {
                         }
                     }
                 }
+                .listStyle(.plain)
             }
         }
         .navigationTitle(Text(verbatim: title))

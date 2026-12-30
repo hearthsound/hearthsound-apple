@@ -200,6 +200,7 @@ struct ShelfHeader: View {
         Text(verbatim: title)
             .font(.title3)
             .fontWeight(.semibold)
+            .foregroundStyle(.primary)
     }
 }
 

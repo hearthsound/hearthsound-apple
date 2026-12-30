@@ -111,6 +111,7 @@ struct LikedScreen: View {
                         }
                     }
                     .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
                 }
             }
             if !page.artists.isEmpty {
@@ -127,6 +128,7 @@ struct LikedScreen: View {
                         }
                     }
                     .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
                 }
             }
             if !page.songs.isEmpty {
@@ -144,6 +146,7 @@ struct LikedScreen: View {
                 }
             }
         }
+        .listSectionSpacing(24)
         .listStyle(.plain)
     }
 }

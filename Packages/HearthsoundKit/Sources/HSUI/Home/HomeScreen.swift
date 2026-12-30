@@ -85,7 +85,8 @@ struct HomeScreen: View {
                 customizeAction
                     .padding(.horizontal)
             }
-            .padding(.vertical, 8)
+            .padding(.top, 12)
+            .padding(.bottom, 24)
         }
         .refreshable {
             await session.home.refresh(includingRandom: true)

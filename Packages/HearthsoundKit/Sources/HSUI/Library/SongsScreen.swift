@@ -156,7 +156,7 @@ private struct SongsOrderView: View {
         return List {
             Section {
                 HStack(spacing: 12) {
-                    AccentButton(Text("Play", bundle: #bundle)) {
+                    AccentButton(Text("Play", bundle: #bundle), systemImage: "play.fill") {
                         Task { _ = await session.play(.library(order), shuffled: false) }
                     }
                     Button {
@@ -170,7 +170,9 @@ private struct SongsOrderView: View {
                     }
                     .buttonStyle(.bordered)
                 }
+                .controlSize(.large)
                 .disabled(!playable)
+                .listRowSeparator(.hidden)
             }
             ForEach(list.sections) { section in
                 Section {
@@ -192,6 +194,7 @@ private struct SongsOrderView: View {
                 .sectionIndexLabel(section.indexTitle)
             }
         }
+        .listSectionSpacing(0)
         .listStyle(.plain)
     }
 }

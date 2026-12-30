@@ -179,6 +179,7 @@ private struct ArtistContent: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .listRowSeparator(.hidden)
                     ForEach(Array(topSongs.enumerated()), id: \.element.id) { index, song in
                         SongRow(
                             song: song,
@@ -201,12 +202,14 @@ private struct ArtistContent: View {
                     Text("Albums", bundle: #bundle)
                         .font(.title3)
                         .fontWeight(.semibold)
+                        .listRowSeparator(.hidden)
                     AlbumGridCells(
                         session: session,
                         albums: albums,
                         showsLibraryMark: true,
                         subtitle: PageFormat.artistAlbumSubtitle
                     )
+                    .listRowSeparator(.hidden)
                 }
             }
             if !similar.isEmpty {
@@ -225,9 +228,11 @@ private struct ArtistContent: View {
                         }
                     }
                     .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
                 }
             }
         }
+        .listSectionSpacing(16)
         .listStyle(.plain)
         .task(id: detail.id) {
             for await list in session.library.songStream(in: .artistPreview(detail.id)) {

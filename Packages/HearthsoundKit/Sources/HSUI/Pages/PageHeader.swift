@@ -66,55 +66,60 @@ struct PageHeader<Cover: View>: View {
 
     /// The centred header.
     var body: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 16) {
             cover()
-            Text(verbatim: title)
-                .font(.title2)
-                .fontWeight(.semibold)
-                .multilineTextAlignment(.center)
-            if let artist, !artist.id.isEmpty, !artist.name.isEmpty {
-                Button {
-                    router.open(.artist(artist.id))
-                } label: {
-                    Text(verbatim: artist.name)
+            VStack(spacing: 4) {
+                Text(verbatim: title)
+                    .font(.title2)
+                    .fontWeight(.semibold)
+                    .multilineTextAlignment(.center)
+                if let artist, !artist.id.isEmpty, !artist.name.isEmpty {
+                    Button {
+                        router.open(.artist(artist.id))
+                    } label: {
+                        Text(verbatim: artist.name)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+                if let subtitle, !subtitle.isEmpty {
+                    Text(verbatim: subtitle)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
                 }
-                .buttonStyle(.plain)
+                if let note, !note.isEmpty {
+                    Text(verbatim: note)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
             }
-            if let subtitle, !subtitle.isEmpty {
-                Text(verbatim: subtitle)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-            }
-            if let note, !note.isEmpty {
-                Text(verbatim: note)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-            }
-            HStack(spacing: 12) {
-                AccentButton(Text("Play", bundle: #bundle), action: onPlay)
-                Button(action: onShuffle) {
-                    Label {
-                        Text("Shuffle", bundle: #bundle)
-                    } icon: {
-                        Image(systemName: "shuffle")
+            VStack(spacing: 12) {
+                HStack(spacing: 12) {
+                    AccentButton(Text("Play", bundle: #bundle), systemImage: "play.fill", action: onPlay)
+                    Button(action: onShuffle) {
+                        Label {
+                            Text("Shuffle", bundle: #bundle)
+                        } icon: {
+                            Image(systemName: "shuffle")
+                        }
                     }
+                    .buttonStyle(.bordered)
                 }
-                .buttonStyle(.bordered)
-            }
-            .disabled(!playable)
-            if let message, !message.isEmpty {
-                Text(verbatim: message)
-                    .font(.footnote)
-                    .foregroundStyle(.red)
-                    .multilineTextAlignment(.center)
+                .controlSize(.large)
+                .disabled(!playable)
+                if let message, !message.isEmpty {
+                    Text(verbatim: message)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                        .multilineTextAlignment(.center)
+                }
             }
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 8)
+        .padding(.top, 8)
     }
 }
 

@@ -163,9 +163,11 @@ private struct AlbumContent: View {
                         }
                     }
                     .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
                 }
             }
         }
+        .listSectionSpacing(16)
         .listStyle(.plain)
         .task(id: detail.id) {
             for await list in session.library.songStream(in: .album(detail.id)) {

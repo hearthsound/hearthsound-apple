@@ -89,6 +89,7 @@ struct SearchListScreen: View {
                 pagingFooter
             }
         }
+        .listStyle(.plain)
     }
 
     /// The grid of matching albums.

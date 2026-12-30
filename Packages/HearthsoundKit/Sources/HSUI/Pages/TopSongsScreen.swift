@@ -60,6 +60,7 @@ struct TopSongsScreen: View {
                         }
                     }
                 }
+                .listStyle(.plain)
             }
         }
         .navigationTitle(Text(verbatim: titleText))

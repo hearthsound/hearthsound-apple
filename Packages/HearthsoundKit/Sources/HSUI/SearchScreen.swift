@@ -102,19 +102,17 @@ struct SearchScreen: View {
             }
             if !results.songs.isEmpty {
                 Section {
-                    VStack(alignment: .leading, spacing: 8) {
-                        ShelfHeader(
-                            title: String(localized: "Songs", bundle: #bundle),
-                            route: .search(.tracks, query)
-                        )
-                        ForEach(Array(results.songs.prefix(6).enumerated()), id: \.element.id) { _, song in
-                            SongRow(song: song, session: session, showsLibraryMark: true) {
-                                session.search.play(song)
-                            }
-                            .padding(.horizontal)
+                    ShelfHeader(
+                        title: String(localized: "Songs", bundle: #bundle),
+                        route: .search(.tracks, query)
+                    )
+                    .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
+                    ForEach(Array(results.songs.prefix(6).enumerated()), id: \.element.id) { _, song in
+                        SongRow(song: song, session: session, showsLibraryMark: true) {
+                            session.search.play(song)
                         }
                     }
-                    .listRowInsets(EdgeInsets())
                 }
             }
             if !albums.isEmpty {
@@ -138,6 +136,7 @@ struct SearchScreen: View {
                         }
                     }
                     .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
                 }
             }
             if !artists.isEmpty {
@@ -159,6 +158,7 @@ struct SearchScreen: View {
                         }
                     }
                     .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
                 }
             }
             if session.search.incomplete {
@@ -176,6 +176,7 @@ struct SearchScreen: View {
                 }
             }
         }
+        .listSectionSpacing(12)
         .listStyle(.plain)
     }
 

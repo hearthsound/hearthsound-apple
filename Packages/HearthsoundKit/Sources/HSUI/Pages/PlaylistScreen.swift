@@ -122,6 +122,7 @@ private struct PlaylistContent: View {
                 }
             }
         }
+        .listSectionSpacing(16)
         .listStyle(.plain)
     }
 
