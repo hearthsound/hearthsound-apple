@@ -166,6 +166,8 @@ public final class PlaybackController: MediaCommandHandling {
         let file: StoredFile
         /// The source's delivery facts, taken over once the file is heard.
         let playable: PlayableSource
+        /// What to add to a position in the old file to get the same moment in this one.
+        let shift: TimeInterval
     }
 
     /// A song prepared to follow the current one in the engine.
@@ -260,6 +262,12 @@ public final class PlaybackController: MediaCommandHandling {
     private var growingTask: Task<Void, Never>?
     private var betterFile: BetterFile?
     private var betterFileTask: Task<Void, Never>?
+    /// The stored file the loaded audio was built from, when it was built from one.
+    private var loadedFile: StoredFile?
+    /// How many better files were taken over, to tell a seek that switched files.
+    private var adoptedFiles = 0
+    /// Whether the next reported position must reach Now Playing, because the position jumped at a switch.
+    private var awaitsPositionPublish = false
     private var acquisitionTask: Task<Void, Never>?
     private var deactivationTask: Task<Void, Never>?
     private var eventTask: Task<Void, Never>?
@@ -1084,11 +1092,13 @@ public final class PlaybackController: MediaCommandHandling {
             if let row = lookup?.song {
                 onSongRead?(row)
             }
-            // A transcode would sound no better than what plays now.
+            // A transcode would sound no better than what plays now, and the loaded file is no better than itself:
+            // the quick copy may have switched to the stored file before its alignment arrived.
             guard let file = lookup?.file,
+                  file != loadedFile,
                   FormatPolicy.delivery(contentType: file.contentType, suffix: file.suffix) == .raw else { return }
             let playable = try makeSource(for: file, songID: songID, at: 0)
-            betterFile = BetterFile(file: file, playable: playable)
+            betterFile = BetterFile(file: file, playable: playable, shift: shift)
             let item = EngineItem(
                 token: expected,
                 source: playable.source,
@@ -1107,9 +1117,13 @@ public final class PlaybackController: MediaCommandHandling {
     }
 
     /// Takes over the better file that is heard now.
+    ///
+    /// The engine reports its position in the better file right after; Now Playing is published with that
+    /// position, which differs from the last one by the shift.
     private func adoptBetterFile() {
         guard let better = betterFile else { return }
         betterFile = nil
+        loadedFile = better.file
         file = better.file
         currentDelivery = better.playable.delivery
         currentContentType = better.playable.contentType
@@ -1117,7 +1131,8 @@ public final class PlaybackController: MediaCommandHandling {
         sourceRevision = better.playable.revision
         rawFallbackUsed = false
         received = nil
-        publishNowPlaying()
+        adoptedFiles += 1
+        awaitsPositionPublish = true
         prepareNextIfNeeded()
     }
 
@@ -1214,6 +1229,8 @@ public final class PlaybackController: MediaCommandHandling {
         received = nil
         duration = song.duration
         file = nil
+        loadedFile = nil
+        awaitsPositionPublish = false
         cancelDeactivation()
         enqueueEngine { [engine = self.engine] in
             await engine.stop()
@@ -1269,6 +1286,7 @@ public final class PlaybackController: MediaCommandHandling {
     private func loadStored(file: StoredFile, token expected: Int, at start: TimeInterval) async {
         guard isCurrent(expected), let song = currentSong else { return }
         self.file = file
+        loadedFile = file
         do {
             let playable = try makeSource(for: file, songID: song.id, at: start)
             guard isCurrent(expected) else { playable.source.close(); return }
@@ -1295,6 +1313,7 @@ public final class PlaybackController: MediaCommandHandling {
     private func loadGrowing(token expected: Int) async {
         guard isCurrent(expected), let song = currentSong else { return }
         file = nil
+        loadedFile = nil
         do {
             let source = try makeLinearSource(
                 songID: song.id,
@@ -1584,6 +1603,10 @@ public final class PlaybackController: MediaCommandHandling {
             position = value
             positionDate = Date()
             received = receivedValue
+            if awaitsPositionPublish {
+                awaitsPositionPublish = false
+                publishNowPlaying()
+            }
             reporter.moved(token: token, position: value, duration: duration)
             if value > 0 {
                 skippedCount = 0
@@ -1747,6 +1770,7 @@ public final class PlaybackController: MediaCommandHandling {
         currentContentType = song.contentType
         limitsToStereo = song.limitsToStereo
         file = song.file
+        loadedFile = song.file
         currentAcquisitionRetry = false
         streamRetryAttempts = 0
         streamRetryPosition = 0
@@ -1902,7 +1926,9 @@ public final class PlaybackController: MediaCommandHandling {
                     self.onSongRead?(row)
                 }
                 if let file = lookup?.file {
-                    await self.loadStored(file: file, token: expected, at: self.position)
+                    // A better file that was on its way names the moment in the stored file this one is at.
+                    let shift = self.betterFile?.shift ?? 0
+                    await self.loadStored(file: file, token: expected, at: max(0, self.position + shift))
                 } else {
                     self.scheduleRecovery(error: streamingError, token: expected, target: .growingFromStart)
                 }
@@ -2011,14 +2037,18 @@ public final class PlaybackController: MediaCommandHandling {
                 target = max(0, end - 1)
             }
         }
+        let adoptedBefore = adoptedFiles
         let ok = await performEngine { [engine = self.engine] in
             await engine.seek(to: target, token: expected)
         }
         guard isCurrent(expected) else { return }
         if ok {
-            position = target
-            positionDate = Date()
-            publishNowPlaying()
+            // A seek can move the song over to its better file; that file reports its own position.
+            if adoptedFiles == adoptedBefore {
+                position = target
+                positionDate = Date()
+                publishNowPlaying()
+            }
             return
         }
         switch currentDelivery {
@@ -2031,7 +2061,7 @@ public final class PlaybackController: MediaCommandHandling {
                     await engine.seek(to: fallback, token: expected)
                 }
                 guard isCurrent(expected) else { return }
-                if retryOK {
+                if retryOK, adoptedFiles == adoptedBefore {
                     position = fallback
                     positionDate = Date()
                     publishNowPlaying()
@@ -2174,6 +2204,8 @@ public final class PlaybackController: MediaCommandHandling {
         currentSong = nil
         currentDelivery = nil
         currentContentType = nil
+        loadedFile = nil
+        awaitsPositionPublish = false
         phase = .idle
         position = 0
         positionDate = Date()

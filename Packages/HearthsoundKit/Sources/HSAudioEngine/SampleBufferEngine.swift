@@ -418,6 +418,7 @@ actor EngineCore {
               !failed else { return false }
         let item = segment.track.item
         let targetOffset = position - item.timeBase
+        refreshReplacement()
         if let better = takingOver {
             // The restart moves over to the better file at the same moment of the song, shifted by the alignment.
             let betterPosition = position + better.shift - better.track.item.timeBase
@@ -1016,11 +1017,23 @@ actor EngineCore {
     // MARK: - Replacing the heard file
 
     /// The better file that takes over at the next restart, with its shift.
+    ///
+    /// A replacement still waiting for its first audio does not take over; a restart starts it again beside
+    /// the restarted song.
     private var takingOver: (track: Track, shift: TimeInterval)? {
         if let queuedShift, segments.count > 1 {
             return (segments[1].track, queuedShift)
         }
-        return replacement.map { ($0.track, $0.shift) }
+        guard let replacement, Self.hasAudio(replacement.track) else { return nil }
+        return (replacement.track, replacement.shift)
+    }
+
+    /// Whether a track holds decoded audio.
+    private static func hasAudio(_ track: Track) -> Bool {
+        track.head.contains { event in
+            if case .chunk = event { return true }
+            return false
+        }
     }
 
     /// Drops a better file that has not taken over.
@@ -1072,47 +1085,11 @@ actor EngineCore {
         return true
     }
 
-    /// Collects decoded audio of the better file without waiting, and throws away what was passed already.
-    ///
-    /// - Parameter target: The source-relative position where the better file would take over.
-    /// - Returns: True when it can take over there.
-    private func replacementIsReady(at target: TimeInterval) -> Bool {
-        guard let track = replacement?.track else { return false }
-        while let pending = replacement {
-            if let rate = track.format?.sampleRate, rate > 0 {
-                var first = track.startOffset + Double(pending.skippedFrames) / rate
-                while case .chunk(let chunk)? = track.head.first,
-                      first + (Double(chunk.frameCount) - 0.5) / rate <= target {
-                    track.head.removeFirst()
-                    replacement?.skippedFrames += Int64(chunk.frameCount)
-                    first += Double(chunk.frameCount) / rate
-                }
-                let frames = track.head.reduce(0) { sum, event in
-                    if case .chunk(let chunk) = event { return sum + chunk.frameCount }
-                    return sum
-                }
-                let isReached = first <= target + 0.5 / rate
-                let available = first + Double(frames) / rate - max(first, target)
-                if available >= Self.joinLead {
-                    return isReached
-                }
-                if pending.isDecoded, isReached {
-                    if available > Self.joinFade * 2 {
-                        return true
-                    }
-                    // The heard file passed the end of the better one.
-                    dropReplacement()
-                    return false
-                }
-            }
-            if pending.isDecoded {
-                if track.head.count == 1 {
-                    // Nothing was decoded at all.
-                    dropReplacement()
-                }
-                return false
-            }
-            guard let event = track.queue.takePendingEvent() else { return false }
+    /// Reads what the better file has decoded so far without waiting, and drops it when it failed.
+    private func refreshReplacement() {
+        guard let pending = replacement else { return }
+        let track = pending.track
+        while let event = track.queue.takePendingEvent() {
             switch event {
             case .metadata(let metadata):
                 apply(metadata, to: track)
@@ -1122,9 +1099,44 @@ actor EngineCore {
             case .finished:
                 track.head.append(event)
                 replacement?.isDecoded = true
+                return
             case .failed, .cancelled:
                 dropReplacement()
+                return
             }
+        }
+    }
+
+    /// Collects decoded audio of the better file without waiting, and throws away what was passed already.
+    ///
+    /// - Parameter target: The source-relative position where the better file would take over.
+    /// - Returns: True when it can take over there.
+    private func replacementIsReady(at target: TimeInterval) -> Bool {
+        refreshReplacement()
+        guard let pending = replacement, let rate = pending.track.format?.sampleRate, rate > 0 else { return false }
+        let track = pending.track
+        var first = track.startOffset + Double(pending.skippedFrames) / rate
+        while case .chunk(let chunk)? = track.head.first,
+              first + (Double(chunk.frameCount) - 0.5) / rate <= target {
+            track.head.removeFirst()
+            replacement?.skippedFrames += Int64(chunk.frameCount)
+            first += Double(chunk.frameCount) / rate
+        }
+        let frames = track.head.reduce(0) { sum, event in
+            if case .chunk(let chunk) = event { return sum + chunk.frameCount }
+            return sum
+        }
+        let isReached = first <= target + 0.5 / rate
+        let available = first + Double(frames) / rate - max(first, target)
+        if available >= Self.joinLead {
+            return isReached
+        }
+        if pending.isDecoded, isReached {
+            if available > Self.joinFade * 2 {
+                return true
+            }
+            // The heard file passed the end of the better one.
+            dropReplacement()
         }
         return false
     }
@@ -1251,12 +1263,15 @@ actor EngineCore {
     /// `setNext` that arrives while the output flushes still finds the song loaded.
     private func restartDecoder(at targetOffset: TimeInterval, generation gen: Int) async {
         guard gen == generation, let heardSegment = segments.first else { return }
+        refreshReplacement()
         let heardItem = heardSegment.track.item
+        let heardPosition = heardItem.timeBase + targetOffset
         let better = takingOver
+        let waiting = better == nil ? replacement : nil
         let item = better?.track.item ?? heardItem
         var targetOffset = targetOffset
         if let better {
-            targetOffset = max(0, heardItem.timeBase + targetOffset + better.shift - item.timeBase)
+            targetOffset = max(0, heardPosition + better.shift - item.timeBase)
         }
         let pendingItem = queuedNextIndex.map { segments[$0].track.item } ?? next?.item
         generation += 1
@@ -1273,6 +1288,7 @@ actor EngineCore {
             better.track.drop(closesSource: false)
             heardItem.source.close()
         }
+        waiting?.track.drop(closesSource: false)
         replacement = nil
         queuedShift = nil
         started = false
@@ -1290,6 +1306,14 @@ actor EngineCore {
         timelineEnd = .zero
         if let pendingItem {
             next = makeTrack(item: pendingItem, startOffset: 0)
+        }
+        if let waiting {
+            // The better file keeps decoding beside the restarted song, from a second ahead of its new place.
+            let start = max(0, heardPosition + waiting.shift + 1 - waiting.track.item.timeBase)
+            replacement = Replacement(
+                track: makeTrack(item: waiting.track.item, startOffset: start),
+                shift: waiting.shift
+            )
         }
         await output.flush()
         guard newGen == generation else { return }

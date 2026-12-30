@@ -1353,6 +1353,8 @@ final class EngineTests: XCTestCase {
         let item = await startQuickCopy(opus, clock: clock, output: output, engine: engine, log: log)
         await advanceClock(clock, until: { await output.enqueued.contains { $0.pts > 0.2 } })
         await engine.replaceCurrent(with: betterItem(flac, token: item.token), shift: 0)
+        // Let the better file decode some audio, so the seek moves over to it.
+        try? await Task.sleep(for: .milliseconds(250))
         let ok = await engine.seek(to: 1.2, token: item.token)
         XCTAssertTrue(ok, "the seek was refused")
 
@@ -1450,5 +1452,134 @@ final class EngineTests: XCTestCase {
         XCTAssertTrue(buffers.allSatisfy { abs(rate($0) - 48_000) < 1 }, "a buffer came from the dropped better file")
         XCTAssertEqual(buffers.reduce(0.0) { $0 + $1.duration }, 3.0, accuracy: 0.02)
         await engine.stop()
+    }
+
+    /// A seek while a better file is still undecoded restarts the heard file and keeps the better file for later.
+    func testSeekWhileTheBetterFileIsUndecodedKeepsItForTheJoin() async throws {
+        let flac = try Fixtures.data("tone.flac")
+        let opus = try Fixtures.data("tone-opus.ogg")
+        let clock = ManualClock()
+        let output = FakePCMOutput(clock: clock, capacity: 1.0)
+        let engine = SampleBufferEngine(output: output, clock: clock)
+        let (log, collector) = startLog(for: engine)
+        defer { collector.cancel() }
+
+        let item = EngineItem(
+            token: 1,
+            source: DataByteSource(data: flac, isRandomAccess: true),
+            contentType: "audio/flac",
+            timeBase: 0
+        )
+        await engine.load(item, at: 0, playing: true)
+        let playing = await advanceClock(clock, until: { await log.count { $0.kind == .playing } >= 1 })
+        XCTAssertTrue(playing)
+        let gated = GatedSource(data: opus, initialLimit: 0, isRandomAccess: true)
+        await engine.replaceCurrent(
+            with: EngineItem(token: 1, source: gated, contentType: "audio/ogg", timeBase: 0),
+            shift: 0
+        )
+        let ok = await engine.seek(to: 0.3, token: 1)
+        XCTAssertTrue(ok, "the seek was refused while the better file had no audio")
+        let flushes = await output.flushCount
+        XCTAssertEqual(flushes, 2, "the seek did not restart the heard file")
+        gated.release(limit: opus.count)
+
+        let replaced = await advanceClock(clock, until: { await log.count { $0.kind == .replaced } >= 1 })
+        XCTAssertTrue(replaced, "the better file never took over after the seek")
+        let ended = await advanceClock(clock, until: { await log.count { $0.kind == .ended } >= 1 })
+        XCTAssertTrue(ended, "the song never ended")
+        let buffers = await output.enqueued
+        let restarted = buffers.filter { $0.afterFlush >= 2 }
+        assertContiguous(restarted, "across the seek and the later switch")
+        XCTAssertTrue(restarted.contains { abs(rate($0) - 48_000) < 1 }, "no buffer came from the better file")
+        XCTAssertTrue(restarted.prefix(4).allSatisfy { abs(rate($0) - 44_100) < 1 }, "the restarted file was not the heard one")
+        let replacedCount = await log.count { $0.kind == .replaced }
+        XCTAssertEqual(replacedCount, 1)
+        await engine.stop()
+    }
+
+    /// A seek does not switch to a better file that failed.
+    func testSeekDoesNotSwitchToAFailedBetterFile() async throws {
+        let flac = try Fixtures.data("tone.flac")
+        let clock = ManualClock()
+        let output = FakePCMOutput(clock: clock, capacity: 1.0)
+        let engine = SampleBufferEngine(output: output, clock: clock)
+        let (log, collector) = startLog(for: engine)
+        defer { collector.cancel() }
+
+        let item = EngineItem(
+            token: 1,
+            source: DataByteSource(data: flac, isRandomAccess: true),
+            contentType: "audio/flac",
+            timeBase: 0
+        )
+        await engine.load(item, at: 0, playing: true)
+        let playing = await advanceClock(clock, until: { await log.count { $0.kind == .playing } >= 1 })
+        XCTAssertTrue(playing)
+        let broken = EngineItem(
+            token: 1,
+            source: DataByteSource(data: Data([0x01, 0x02, 0x03, 0x04]), isRandomAccess: true),
+            contentType: "audio/flac",
+            timeBase: 0
+        )
+        await engine.replaceCurrent(with: broken, shift: 0)
+        try? await Task.sleep(for: .milliseconds(80))
+        let ok = await engine.seek(to: 0.3, token: 1)
+        XCTAssertTrue(ok, "the seek was refused")
+        let ended = await advanceClock(clock, until: { await log.count { $0.kind == .ended } >= 1 })
+        XCTAssertTrue(ended, "the song never ended")
+        let events = await log.all()
+        let replacedCount = events.filter { $0.kind == .replaced }.count
+        let failures = events.filter { event in
+            if case .failed = event.kind { return true }
+            return false
+        }
+        XCTAssertEqual(replacedCount, 0, "the failed better file was taken over")
+        XCTAssertTrue(failures.isEmpty, "the failed better file was reported: \(failures)")
+        let restarted = await output.enqueued.filter { $0.afterFlush >= 2 }
+        XCTAssertFalse(restarted.isEmpty)
+        for buffer in restarted {
+            XCTAssertLessThan(abs(rate(buffer) - 44_100), 1, "a buffer after the seek came from the failed file")
+        }
+        assertContiguous(restarted, "after the seek")
+        XCTAssertEqual(restarted.last.map { $0.pts + $0.duration } ?? 0, 2.7, accuracy: 0.03)
+        await engine.stop()
+    }
+
+    /// Slicing a chunk keeps the frames asked for, and a fade moves the gain from one end to the other.
+    func testChunkFramesAndFades() {
+        let source = [Float](arrayLiteral: 0, 1, 2, 3, 4, 5, 6, 7)
+        let data = source.withUnsafeBufferPointer { Data(buffer: $0) }
+        let chunk = PCMChunk(data: data, frameCount: 4, sampleRate: 1000, channels: 2)
+
+        let middle = chunk.frames(1..<3)
+        XCTAssertEqual(middle.frameCount, 2)
+        XCTAssertEqual(floats(of: middle), [2, 3, 4, 5])
+
+        let fadedOut = floats(of: chunk.faded(from: 0, length: 4, rising: false))
+        XCTAssertEqual(fadedOut[0], 0, accuracy: 1e-6)
+        XCTAssertEqual(fadedOut[1], 1, accuracy: 1e-6)
+        XCTAssertEqual(fadedOut[2], 2 * 0.75, accuracy: 1e-6)
+        XCTAssertEqual(fadedOut[4], 4 * 0.5, accuracy: 1e-6)
+        XCTAssertEqual(fadedOut[6], 6 * 0.25, accuracy: 1e-6)
+
+        let fadedIn = floats(of: chunk.faded(from: 1, length: 4, rising: true))
+        XCTAssertEqual(fadedIn[0], 0 * 0.25, accuracy: 1e-6)
+        XCTAssertEqual(fadedIn[2], 2 * 0.5, accuracy: 1e-6)
+        XCTAssertEqual(fadedIn[6], 6 * 1, accuracy: 1e-6)
+
+        let done = floats(of: chunk.faded(from: 4, length: 4, rising: true))
+        XCTAssertEqual(done, source)
+        let doneOut = floats(of: chunk.faded(from: 4, length: 4, rising: false))
+        XCTAssertEqual(doneOut, source)
+    }
+
+    /// Reads a chunk's interleaved float samples.
+    private func floats(of chunk: PCMChunk) -> [Float] {
+        chunk.data.withUnsafeBytes { raw in
+            (0..<chunk.frameCount * chunk.channels).map { index in
+                raw.loadUnaligned(fromByteOffset: index * MemoryLayout<Float>.size, as: Float.self)
+            }
+        }
     }
 }

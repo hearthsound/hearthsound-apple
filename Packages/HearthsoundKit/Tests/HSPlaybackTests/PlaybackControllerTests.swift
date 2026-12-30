@@ -1590,6 +1590,73 @@ struct PlaybackControllerTests {
         #expect(lookupsAfter == lookupsBefore, "another song's upgrade looked the current song up")
     }
 
+    /// The same stored file the song already plays is not loaded again with the unused alignment of its quick copy.
+    @MainActor
+    @Test func upgradeOfTheFileAlreadyLoadedIsIgnored() async throws {
+        let harness = try PlaybackHarness(handler: storedSongsHandler())
+        defer { harness.shutdown() }
+        let song = Song(id: "tr_1", title: "Stored", artists: [], duration: 120, availability: .local)
+        harness.controller.play([song], startingAt: 0)
+        await poll { harness.engine.loadRecords.count == 1 }
+        let load = try #require(harness.engine.loadRecords.first)
+        harness.engine.emit(.playing, token: load.item.token)
+        await poll { harness.controller.phase == .playing }
+        let lookupsBefore = harness.server.requests.filter { $0.path.hasSuffix("/rest/getSong") }.count
+
+        harness.controller.apply(.trackUpgraded(songID: "tr_1", shift: -0.25, contentType: "audio/flac"))
+        await poll {
+            harness.server.requests.filter { $0.path.hasSuffix("/rest/getSong") }.count > lookupsBefore
+        }
+        try? await Task.sleep(for: .milliseconds(80))
+        #expect(harness.engine.replaceCalls.isEmpty)
+        #expect(harness.controller.file?.quality?.format == "flac")
+    }
+
+    /// When a growing stream ends before its better file arrives, the stored file resumes at the shifted position.
+    @MainActor
+    @Test func earlyEndOfTheGrowingStreamResumesAtTheShiftedPosition() async throws {
+        let stored = Locked(false)
+        let harness = try PlaybackHarness { request in
+            if request.path.hasSuffix("/rest/getSong") {
+                let id = requestID(request) ?? ""
+                if id == "tr_1", stored.get() {
+                    return songResponse(id: id, contentType: "audio/flac", suffix: "flac", duration: 180)
+                }
+                return songResponse(id: id, contentType: "", suffix: "")
+            }
+            if request.path.hasSuffix("/rest/hsAcquire") {
+                return acquireResponse([
+                    #"{"id":"ac_g","targetId":"tr_1","state":"downloading","percent":10,"progressive":true}"#,
+                ])
+            }
+            if request.path.hasSuffix("/rest/stream") {
+                return audioResponse()
+            }
+            return envelope("")
+        }
+        defer { harness.shutdown() }
+        let song = Song(id: "tr_1", title: "Growing", artists: [], duration: 180, availability: .acquiring)
+        harness.controller.play([song], startingAt: 0)
+        await poll { harness.engine.loadRecords.count == 1 }
+        let load = try #require(harness.engine.loadRecords.first)
+        harness.engine.emit(.playing, token: load.item.token)
+        await poll { harness.controller.phase == .playing }
+        harness.engine.emit(.position(10, received: 30), token: load.item.token)
+        await poll { harness.controller.position == 10 }
+
+        stored.set(true)
+        harness.controller.apply(.trackUpgraded(songID: "tr_1", shift: -0.25, contentType: "audio/flac"))
+        await poll { harness.engine.replaceCalls.count == 1 }
+
+        // The quick copy ends early, before the better file took over.
+        harness.engine.emit(.ended, token: load.item.token)
+        await poll { harness.engine.loadRecords.count == 2 }
+        let reload = try #require(harness.engine.loadRecords.last)
+        #expect(reload.item.contentType == "audio/flac")
+        #expect(abs(reload.position - 9.75) < 0.001)
+        #expect(harness.controller.file?.quality?.format == "flac")
+    }
+
     /// An upgrade of the prepared next song withdraws it and prepares it again from the new file.
     @MainActor
     @Test func upgradeOfThePreparedNextSongPreparesItAgain() async throws {
