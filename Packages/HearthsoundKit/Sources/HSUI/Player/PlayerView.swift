@@ -1,0 +1,285 @@
+// SPDX-License-Identifier: MPL-2.0
+// PlayerView: the full-screen player with artwork, scrubber, controls, like, menu and AirPlay.
+import Foundation
+import HSDesign
+import HSModel
+import HSScreens
+import SwiftUI
+
+/// The full-screen player for the current queue song: the cover over its own
+/// blurred artwork, the song info, the scrubber, the controls and the bottom row.
+struct PlayerView: View {
+    /// The signed-in session.
+    let session: SessionModel
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var showDetails = false
+
+    /// The background and the layout for the current song.
+    var body: some View {
+        ZStack {
+            if let song = session.playback.currentQueueSong {
+                PlayerBackground(session: session, song: song)
+                if verticalSizeClass == .compact {
+                    landscapeLayout(song)
+                } else if dynamicTypeSize.isAccessibilitySize {
+                    accessibilityLayout(song)
+                } else {
+                    portraitLayout(song)
+                }
+            } else {
+                plainBackground
+            }
+        }
+    }
+
+    /// The plain system background shown when the queue is empty.
+    private var plainBackground: some View {
+        #if canImport(UIKit)
+        Color(uiColor: .systemBackground).ignoresSafeArea()
+        #else
+        Color(nsColor: .windowBackgroundColor).ignoresSafeArea()
+        #endif
+    }
+
+    /// The upright layout: header, cover, info and the controls at the bottom.
+    ///
+    /// - Parameter song: The current song.
+    /// - Returns: The layout.
+    private func portraitLayout(_ song: Song) -> some View {
+        GeometryReader { proxy in
+            let side = max(min(proxy.size.width - 72, proxy.size.height * 0.4), 120)
+            VStack(spacing: 0) {
+                header
+                Spacer(minLength: 8)
+                artwork(song, side: side)
+                Spacer(minLength: 8)
+                info(song)
+                Spacer(minLength: 12)
+                bottom(song)
+            }
+            .padding(.horizontal, 24)
+            .padding(.top, 4)
+            .padding(.bottom, 12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    /// The landscape layout: the cover on the left, the rest on the right.
+    ///
+    /// - Parameter song: The current song.
+    /// - Returns: The layout.
+    private func landscapeLayout(_ song: Song) -> some View {
+        GeometryReader { proxy in
+            let side = max(min(proxy.size.height - 48, proxy.size.width * 0.4), 100)
+            HStack(spacing: 24) {
+                artwork(song, side: side)
+                VStack(spacing: 10) {
+                    header
+                    info(song)
+                    Spacer(minLength: 0)
+                    bottom(song)
+                }
+            }
+            .padding(.horizontal, 24)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    /// The accessibility-size layout: everything stacked in a scroll view with a smaller cover.
+    ///
+    /// - Parameter song: The current song.
+    /// - Returns: The layout.
+    private func accessibilityLayout(_ song: Song) -> some View {
+        ScrollView {
+            VStack(spacing: 20) {
+                header
+                artwork(song, side: 200)
+                info(song)
+                bottom(song)
+            }
+            .padding(.horizontal, 24)
+            .padding(.top, 4)
+            .padding(.bottom, 24)
+        }
+    }
+
+    /// The top row with the close chevron.
+    private var header: some View {
+        HStack {
+            Button {
+                dismiss()
+            } label: {
+                Image(systemName: "chevron.down")
+                    .font(.title3.weight(.semibold))
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text("Close", bundle: #bundle))
+            .accessibilityIdentifier("player.close")
+            Spacer()
+        }
+    }
+
+    /// The cover, shrinking slightly while paused and dragging down to close.
+    ///
+    /// - Parameters:
+    ///   - song: The current song.
+    ///   - side: The side length in points.
+    /// - Returns: The artwork view.
+    private func artwork(_ song: Song, side: CGFloat) -> some View {
+        let isRequested = session.playback.isPlayRequested
+        return ArtworkView(
+            id: song.hasImage ? song.artworkID : nil,
+            symbol: "music.note",
+            loader: session.artwork,
+            pixelSize: 600,
+            side: side
+        )
+        .shadow(color: .black.opacity(0.25), radius: 20, y: 10)
+        .scaleEffect(isRequested ? 1 : 0.94)
+        .animation(.spring(duration: 0.35), value: isRequested)
+        .contentShape(Rectangle())
+        .gesture(dismissDrag)
+        .accessibilityIdentifier("player.artwork")
+    }
+
+    /// The title, artist or failed like, status, like button and More menu.
+    ///
+    /// - Parameter song: The current song.
+    /// - Returns: The info row.
+    private func info(_ song: Song) -> some View {
+        HStack(alignment: .center, spacing: 8) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(song.title)
+                    .font(.title3)
+                    .fontWeight(.semibold)
+                    .lineLimit(1)
+                    .accessibilityIdentifier("player.title")
+                if let failure = session.actions.failures[song.id] {
+                    Text(verbatim: failure.message)
+                        .font(.subheadline)
+                        .foregroundStyle(Color.hsFailed)
+                        .lineLimit(2)
+                } else {
+                    Text(song.artistLine)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                if let status = session.playback.statusText {
+                    Text(verbatim: status)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .accessibilityIdentifier("player.status")
+                }
+            }
+            Spacer(minLength: 8)
+            likeButton(song)
+            moreMenu(song)
+        }
+        .contentShape(Rectangle())
+        .gesture(dismissDrag)
+    }
+
+    /// The like toggle, filled red while liked.
+    ///
+    /// - Parameter song: The current song.
+    /// - Returns: The like button.
+    private func likeButton(_ song: Song) -> some View {
+        let isLiked = song.feedback.isLiked
+        return Button {
+            session.actions.toggleLike(id: song.id, feedback: song.feedback)
+        } label: {
+            Image(systemName: isLiked ? "heart.fill" : "heart")
+                .font(.title3)
+                .foregroundStyle(isLiked ? Color.red : Color.primary)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(isLiked ? "Remove Like" : "Like", bundle: #bundle))
+        .accessibilityIdentifier("player.like")
+    }
+
+    /// The More menu with the shared song actions.
+    ///
+    /// - Parameter song: The current song.
+    /// - Returns: The menu button.
+    private func moreMenu(_ song: Song) -> some View {
+        Menu {
+            SongMenu(
+                session: session,
+                id: song.id,
+                feedback: song.feedback,
+                inLibrary: song.inLibrary,
+                albumID: song.albumID,
+                artistID: song.artists.first?.id
+            )
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.title3)
+                .foregroundStyle(Color.primary)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel(Text("More", bundle: #bundle))
+        .accessibilityIdentifier("player.more")
+    }
+
+    /// The scrubber, the controls, the failure Details button and the bottom row.
+    ///
+    /// - Parameter song: The current song.
+    /// - Returns: The bottom section.
+    private func bottom(_ song: Song) -> some View {
+        VStack(spacing: 10) {
+            PlayerScrubber(session: session)
+            PlayerControls(session: session)
+            if let details = session.playback.failureDetailText {
+                Button {
+                    showDetails = true
+                } label: {
+                    Text("Details", bundle: #bundle)
+                        .font(.footnote)
+                }
+                .alert(Text("Could Not Play", bundle: #bundle), isPresented: $showDetails) {
+                    Button {
+                    } label: {
+                        Text("OK", bundle: #bundle)
+                    }
+                } message: {
+                    Text(verbatim: details)
+                }
+            }
+            actionsRow
+        }
+    }
+
+    /// The bottom row of the player: the AirPlay picker while no other action is placed there yet.
+    private var actionsRow: some View {
+        HStack(spacing: 0) {
+            Spacer(minLength: 0)
+            #if os(iOS)
+            AirPlayButton()
+                .frame(width: 44, height: 44)
+                .accessibilityIdentifier("player.airPlay")
+            #endif
+            Spacer(minLength: 0)
+        }
+    }
+
+    /// Closes the player when the view is pulled down far enough.
+    private var dismissDrag: some Gesture {
+        DragGesture(minimumDistance: 24)
+            .onEnded { value in
+                if value.translation.height > 100 {
+                    dismiss()
+                }
+            }
+    }
+}

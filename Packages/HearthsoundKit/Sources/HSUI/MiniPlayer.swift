@@ -6,20 +6,22 @@ import HSScreens
 import SwiftUI
 
 /// The persistent mini player shown in the tab bar accessory while the queue
-/// is not empty. Tapping the song opens the Now Playing sheet.
+/// is not empty. Tapping the song opens the full player.
 struct MiniPlayer: View {
     /// The signed-in session.
     let session: SessionModel
     /// The current queue song.
     let song: Song
+    /// The namespace linking the artwork to the player that zooms out of it.
+    let namespace: Namespace.ID
 
-    @State private var showPlayer = false
+    @Environment(Router.self) private var router
 
     /// The mini player row with open, play/pause and next buttons.
     var body: some View {
         HStack(spacing: 12) {
             Button {
-                showPlayer = true
+                router.showsPlayer = true
             } label: {
                 HStack(spacing: 12) {
                     ArtworkView(
@@ -29,6 +31,7 @@ struct MiniPlayer: View {
                         pixelSize: 300,
                         side: 44
                     )
+                    .matchedTransitionSource(id: "player", in: namespace)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(song.title)
                             .font(.subheadline)
@@ -70,9 +73,6 @@ struct MiniPlayer: View {
             .accessibilityLabel(Text("Next", bundle: #bundle))
         }
         .padding(.horizontal, 10)
-        .sheet(isPresented: $showPlayer) {
-            NowPlayingView(session: session)
-        }
     }
 
     /// The play or pause accessibility label for the current request state.

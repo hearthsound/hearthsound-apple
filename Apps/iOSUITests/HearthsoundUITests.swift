@@ -552,7 +552,7 @@ final class HearthsoundUITests: XCTestCase {
         return app.descendants(matching: .any).matching(predicate).firstMatch
     }
 
-    /// Opens the Now Playing sheet from the mini player.
+    /// Opens the full player from the mini player.
     private func openNowPlaying() {
         dismissKeyboard()
         let open = app.buttons["mini.open"]
@@ -560,7 +560,7 @@ final class HearthsoundUITests: XCTestCase {
         open.tap()
         XCTAssertTrue(
             app.staticTexts["player.elapsed"].waitForExistence(timeout: 10),
-            "Now Playing sheet did not open"
+            "full player did not open"
         )
     }
 
@@ -579,11 +579,11 @@ final class HearthsoundUITests: XCTestCase {
         }
     }
 
-    /// Dismisses the Now Playing sheet.
+    /// Dismisses the full player.
     private func dismissPlayer() {
-        let done = app.buttons["Done"]
-        if done.exists {
-            done.tap()
+        let close = app.buttons["player.close"]
+        if close.exists {
+            close.tap()
         }
         waitUntil(timeout: 5) { !self.app.staticTexts["player.elapsed"].exists }
     }

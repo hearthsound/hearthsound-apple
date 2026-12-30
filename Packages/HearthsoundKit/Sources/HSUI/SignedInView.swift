@@ -51,6 +51,8 @@ enum Route: Hashable {
 final class Router {
     /// The selected tab.
     var tab: AppTab = .home
+    /// Whether the full player is shown, over the tabs.
+    var showsPlayer = false
     /// The pushed routes of each tab.
     var paths: [AppTab: [Route]] = [:]
 
@@ -65,10 +67,11 @@ final class Router {
         )
     }
 
-    /// Pushes one route on the selected tab.
+    /// Pushes one route on the selected tab, closing the player first.
     ///
     /// - Parameter route: The route to push.
     func open(_ route: Route) {
+        showsPlayer = false
         paths[tab, default: []].append(route)
     }
 }
@@ -80,6 +83,8 @@ struct SignedInView: View {
     let session: SessionModel
 
     @State private var router = Router()
+    @Namespace private var playerNamespace
+    @State private var showsSignIn = false
 
     /// The tab view, or the update notice with the account button.
     var body: some View {
@@ -91,11 +96,46 @@ struct SignedInView: View {
             }
         }
         .environment(router)
-        .sheet(isPresented: reauthenticationPresented) {
+        .fullScreenCover(isPresented: playerShown, onDismiss: {
+            if session.reauthentication != nil {
+                showsSignIn = true
+            }
+        }) {
+            PlayerView(session: session)
+                .environment(router)
+                .navigationTransition(.zoom(sourceID: "player", in: playerNamespace))
+        }
+        .sheet(isPresented: signInPresented) {
             if let model = session.reauthentication {
                 NavigationStack {
                     SignInView(model: model, onCancel: session.cancelReauthentication)
                 }
+            }
+        }
+        .onChange(of: session.reauthentication != nil) { _, needsSignIn in
+            if needsSignIn {
+                if router.showsPlayer {
+                    router.showsPlayer = false
+                } else {
+                    showsSignIn = true
+                }
+            } else {
+                showsSignIn = false
+            }
+        }
+        .onChange(of: router.showsPlayer) { _, shown in
+            if !shown, session.reauthentication != nil {
+                showsSignIn = true
+            }
+        }
+        .onChange(of: session.requiresUpdate) { _, required in
+            if required {
+                router.showsPlayer = false
+            }
+        }
+        .onChange(of: session.playback.queue.items.isEmpty) { _, empty in
+            if empty {
+                router.showsPlayer = false
             }
         }
     }
@@ -133,7 +173,7 @@ struct SignedInView: View {
         }
         .tabViewBottomAccessory(isEnabled: !session.playback.queue.items.isEmpty) {
             if let song = session.playback.currentQueueSong {
-                MiniPlayer(session: session, song: song)
+                MiniPlayer(session: session, song: song, namespace: playerNamespace)
             }
         }
     }
@@ -200,13 +240,28 @@ struct SignedInView: View {
         }
     }
 
-    /// Whether the session opened re-authentication.
-    private var reauthenticationPresented: Binding<Bool> {
+    /// Whether the full player is shown, driven by the router so navigation can close it.
+    private var playerShown: Binding<Bool> {
         Binding(
-            get: { session.reauthentication != nil },
+            get: { router.showsPlayer },
+            set: { router.showsPlayer = $0 }
+        )
+    }
+
+    /// Whether the sign-in sheet is shown; dismissing it by hand cancels re-authentication.
+    private var signInPresented: Binding<Bool> {
+        Binding(
+            get: { showsSignIn },
             set: { presented in
-                if !presented, session.reauthentication != nil {
-                    session.cancelReauthentication()
+                if presented {
+                    showsSignIn = true
+                } else {
+                    if showsSignIn {
+                        showsSignIn = false
+                    }
+                    if session.reauthentication != nil {
+                        session.cancelReauthentication()
+                    }
                 }
             }
         )
