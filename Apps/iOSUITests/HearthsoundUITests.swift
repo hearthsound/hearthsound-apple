@@ -263,8 +263,8 @@ final class HearthsoundUITests: XCTestCase {
             waitUntil(timeout: 5) { (mostPlayedSwitch.value as? String) == "1" },
             "Most Played toggle did not turn on"
         )
-        let settingsBack = app.navigationBars.buttons["Settings"].firstMatch
-        XCTAssertTrue(settingsBack.waitForExistence(timeout: 5), "Settings back button missing")
+        let settingsBack = app.navigationBars["Customize Home"].buttons.firstMatch
+        XCTAssertTrue(settingsBack.waitForExistence(timeout: 5), "Customize Home back button missing")
         settingsBack.tap()
         let done = app.buttons["Done"].firstMatch
         XCTAssertTrue(done.waitForExistence(timeout: 5), "Done button missing")
