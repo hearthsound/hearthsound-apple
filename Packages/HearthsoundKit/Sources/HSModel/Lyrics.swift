@@ -58,4 +58,29 @@ public struct Lyrics: Hashable, Sendable {
         }
         return current
     }
+
+    /// The line that plays at a position while another line is shown.
+    ///
+    /// Reported positions arrive slightly late, so one just before the shown line's start keeps that line
+    /// instead of flickering back to the one before it.
+    ///
+    /// - Parameters:
+    ///   - position: The song position in seconds.
+    ///   - shown: The index of the line shown now.
+    /// - Returns: The index of the line to show.
+    public func lineIndex(at position: TimeInterval, showing shown: Int) -> Int {
+        let index = lineIndex(at: position)
+        if index < shown, lines.indices.contains(shown), let start = lines[shown].start, start - position < 0.3 {
+            return shown
+        }
+        return index
+    }
+
+    /// When the next line starts.
+    ///
+    /// - Parameter position: The song position in seconds.
+    /// - Returns: The first line start after the position, or nil after the last one and for plain lyrics.
+    public func nextStart(after position: TimeInterval) -> TimeInterval? {
+        lines.lazy.compactMap(\.start).first { $0 > position }
+    }
 }
