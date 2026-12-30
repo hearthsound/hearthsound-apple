@@ -22,6 +22,8 @@ struct PlayerView: View {
     private enum Panel {
         /// The large cover with the song info.
         case artwork
+        /// The lyrics.
+        case lyrics
         /// The queue.
         case queue
     }
@@ -62,16 +64,16 @@ struct PlayerView: View {
             let side = max(min(proxy.size.width - 72, proxy.size.height * 0.4), 120)
             VStack(spacing: 0) {
                 header
-                if panel == .queue {
-                    compactHeader(song)
-                        .padding(.top, 4)
-                    QueueList(session: session)
-                } else {
+                if panel == .artwork {
                     Spacer(minLength: 8)
                     artwork(song, side: side)
                     Spacer(minLength: 8)
                     info(song)
                     Spacer(minLength: 12)
+                } else {
+                    compactHeader(song)
+                        .padding(.top, 4)
+                    panelView(panel)
                 }
                 bottom(song)
             }
@@ -94,20 +96,20 @@ struct PlayerView: View {
         GeometryReader { proxy in
             let column = min(proxy.size.width * 0.42, 360)
             HStack(spacing: 24) {
-                if panel == .queue {
-                    QueueList(session: session)
-                } else {
+                if panel == .artwork {
                     artwork(song, side: max(min(proxy.size.height - 48, proxy.size.width * 0.4), 100),
                             draggable: !dynamicTypeSize.isAccessibilitySize)
+                } else {
+                    panelView(panel)
                 }
                 if dynamicTypeSize.isAccessibilitySize {
                     ScrollView {
                         VStack(spacing: 10) {
                             header
-                            if panel == .queue {
-                                compactHeader(song)
-                            } else {
+                            if panel == .artwork {
                                 info(song, draggable: false)
+                            } else {
+                                compactHeader(song)
                             }
                             bottom(song)
                         }
@@ -116,10 +118,10 @@ struct PlayerView: View {
                 } else {
                     VStack(spacing: 10) {
                         header
-                        if panel == .queue {
-                            compactHeader(song)
-                        } else {
+                        if panel == .artwork {
                             info(song)
+                        } else {
+                            compactHeader(song)
                         }
                         Spacer(minLength: 0)
                         bottom(song)
@@ -141,11 +143,11 @@ struct PlayerView: View {
     /// - Returns: The layout.
     @ViewBuilder
     private func accessibilityLayout(_ song: Song) -> some View {
-        if panel == .queue {
+        if panel != .artwork {
             VStack(spacing: 12) {
                 header
                 compactHeader(song)
-                QueueList(session: session)
+                panelView(panel)
                 bottom(song)
             }
             .padding(.horizontal, 24)
@@ -163,6 +165,22 @@ struct PlayerView: View {
                 .padding(.top, 4)
                 .padding(.bottom, 24)
             }
+        }
+    }
+
+    /// The panel shown in place of the cover: the lyrics or the queue.
+    ///
+    /// - Parameter panel: The panel to show.
+    /// - Returns: The panel view.
+    @ViewBuilder
+    private func panelView(_ panel: Panel) -> some View {
+        switch panel {
+        case .lyrics:
+            LyricsView(session: session)
+        case .queue:
+            QueueList(session: session)
+        case .artwork:
+            EmptyView()
         }
     }
 
@@ -364,7 +382,7 @@ struct PlayerView: View {
         }
     }
 
-    /// The bottom row of the player: the AirPlay picker centered and the queue toggle on the trailing edge.
+    /// The bottom row of the player: the AirPlay picker centered, the lyrics toggle leading and the queue toggle trailing.
     private var actionsRow: some View {
         ZStack {
             #if os(iOS)
@@ -373,6 +391,18 @@ struct PlayerView: View {
                 .accessibilityIdentifier("player.airPlay")
             #endif
             HStack(spacing: 0) {
+                Button {
+                    panel = panel == .lyrics ? .artwork : .lyrics
+                } label: {
+                    Image(systemName: "quote.bubble")
+                        .font(.body)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(panel == .lyrics ? Color.hsRunning : Color.primary)
+                .accessibilityLabel(Text("Lyrics", bundle: #bundle))
+                .accessibilityIdentifier("player.lyrics")
                 Spacer(minLength: 0)
                 Button {
                     panel = panel == .queue ? .artwork : .queue
