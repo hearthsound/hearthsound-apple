@@ -47,52 +47,58 @@ struct NowPlayingView: View {
 
     /// The scrollable player for one song.
     private func playerContent(_ song: Song) -> some View {
-        ScrollView {
-            VStack(spacing: 16) {
-                ArtworkView(
-                    id: song.hasImage ? song.artworkID : nil,
-                    symbol: "music.note",
-                    loader: session.artwork,
-                    pixelSize: 600,
-                    side: 280
-                )
-                VStack(spacing: 4) {
-                    Text(song.title)
-                        .font(.title2)
-                        .fontWeight(.semibold)
-                        .multilineTextAlignment(.center)
-                        .accessibilityIdentifier("player.title")
-                    Text(song.artistLine)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                    if let status = session.playback.statusText {
-                        Text(status)
-                            .font(.footnote)
+        GeometryReader { proxy in
+            ScrollView {
+                VStack(spacing: 20) {
+                    ArtworkView(
+                        id: song.hasImage ? song.artworkID : nil,
+                        symbol: "music.note",
+                        loader: session.artwork,
+                        pixelSize: 600,
+                        side: 280
+                    )
+                    VStack(spacing: 4) {
+                        Text(song.title)
+                            .font(.title2)
+                            .fontWeight(.semibold)
+                            .multilineTextAlignment(.center)
+                            .accessibilityIdentifier("player.title")
+                        Text(song.artistLine)
+                            .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
-                            .accessibilityIdentifier("player.status")
-                    }
-                }
-                scrubber
-                controls
-                if let details = session.playback.failureDetailText {
-                    Button {
-                        showDetails = true
-                    } label: {
-                        Text("Details", bundle: #bundle)
-                    }
-                    .alert(Text("Could Not Play", bundle: #bundle), isPresented: $showDetails) {
-                        Button {
-                        } label: {
-                            Text("OK", bundle: #bundle)
+                        if let status = session.playback.statusText {
+                            Text(status)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
+                                .accessibilityIdentifier("player.status")
                         }
-                    } message: {
-                        Text(verbatim: details)
+                    }
+                    Spacer(minLength: 24)
+                    scrubber
+                    controls
+                    if let details = session.playback.failureDetailText {
+                        Button {
+                            showDetails = true
+                        } label: {
+                            Text("Details", bundle: #bundle)
+                        }
+                        .alert(Text("Could Not Play", bundle: #bundle), isPresented: $showDetails) {
+                            Button {
+                            } label: {
+                                Text("OK", bundle: #bundle)
+                            }
+                        } message: {
+                            Text(verbatim: details)
+                        }
                     }
                 }
+                .padding(.horizontal, 24)
+                .padding(.top, 16)
+                .padding(.bottom, 24)
+                .frame(minHeight: proxy.size.height, alignment: .top)
             }
-            .padding()
         }
     }
 
@@ -142,6 +148,8 @@ struct NowPlayingView: View {
             } label: {
                 Image(systemName: "backward.fill")
                     .font(.title2)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(Text("Previous", bundle: #bundle))
@@ -153,6 +161,8 @@ struct NowPlayingView: View {
             } label: {
                 Image(systemName: "forward.fill")
                     .font(.title2)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(Text("Next", bundle: #bundle))
@@ -177,6 +187,8 @@ struct NowPlayingView: View {
             } label: {
                 Image(systemName: "play.fill")
                     .font(.title)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(Text("Play", bundle: #bundle))
@@ -187,6 +199,8 @@ struct NowPlayingView: View {
             } label: {
                 Image(systemName: session.playback.isPlayRequested ? "pause.fill" : "play.fill")
                     .font(.title)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(Text(playPauseLabel))

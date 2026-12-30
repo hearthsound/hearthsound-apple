@@ -69,7 +69,7 @@ struct MiniPlayer: View {
             .buttonStyle(.plain)
             .accessibilityLabel(Text("Next", bundle: #bundle))
         }
-        .padding(.horizontal, 4)
+        .padding(.horizontal, 10)
         .sheet(isPresented: $showPlayer) {
             NowPlayingView(session: session)
         }
