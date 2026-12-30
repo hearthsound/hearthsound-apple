@@ -100,11 +100,7 @@ struct PageHeader<Cover: View>: View {
                 HStack(spacing: 12) {
                     AccentButton(Text("Play", bundle: #bundle), systemImage: "play.fill", action: onPlay)
                     Button(action: onShuffle) {
-                        Label {
-                            Text("Shuffle", bundle: #bundle)
-                        } icon: {
-                            Image(systemName: "shuffle")
-                        }
+                        ShuffleLabel()
                     }
                     .buttonStyle(.bordered)
                 }
@@ -120,6 +116,22 @@ struct PageHeader<Cover: View>: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.top, 8)
+    }
+}
+
+/// The label inside the Shuffle button of a page header, which dims when the
+/// header's buttons are disabled.
+private struct ShuffleLabel: View {
+    @Environment(\.isEnabled) private var isEnabled
+
+    /// The shuffle symbol with its text, in primary or secondary color.
+    var body: some View {
+        Label {
+            Text("Shuffle", bundle: #bundle)
+        } icon: {
+            Image(systemName: "shuffle")
+        }
+        .foregroundStyle(isEnabled ? Color.primary : Color.secondary)
     }
 }
 
