@@ -231,6 +231,7 @@ package final class SessionModel {
         startTask = Task { [weak self] in
             guard let self else { return }
             await self.startEventConsumer()
+            guard !Task.isCancelled else { return }
             await events.start()
         }
         playback.drainPendingPlays()
