@@ -24,6 +24,8 @@ struct SyncedLyricsView: View {
     @State private var returnTask: Task<Void, Never>?
     /// The tapped line, until playback reports it or the time runs out.
     @State private var awaitedSeek: (line: Int, until: Date)?
+    /// The number of glides so far.
+    @State private var glides = 0
 
     /// The scrolling lines with room above the first and below the last, so each of them can reach the centre.
     var body: some View {
@@ -52,6 +54,9 @@ struct SyncedLyricsView: View {
                     LyricsClock(playback: playback, lyrics: lyrics) { position in
                         follow(position, proxy: proxy)
                     }
+                    #if os(iOS)
+                    GlideFrameRate(glides: glides)
+                    #endif
                 }
                 .onScrollPhaseChange { oldPhase, newPhase in
                     scrollPhaseChanged(from: oldPhase, to: newPhase, proxy: proxy)
@@ -100,9 +105,18 @@ struct SyncedLyricsView: View {
         }
     }
 
-    /// The one movement that slides the lines and changes their size and strength together.
-    private var glide: Animation? {
-        reduceMotion ? nil : .smooth(duration: 0.55)
+    /// Applies changes in the one movement that slides the lines and changes their size and strength together.
+    ///
+    /// With Reduce Motion the changes apply at once.
+    ///
+    /// - Parameter changes: What the glide moves.
+    private func glide(_ changes: () -> Void) {
+        guard !reduceMotion else {
+            changes()
+            return
+        }
+        glides += 1
+        withAnimation(.smooth(duration: 0.55), changes)
     }
 
     /// Makes the line at a position the current one and, unless the listener is browsing, centres it.
@@ -118,7 +132,7 @@ struct SyncedLyricsView: View {
             awaitedSeek = nil
         }
         guard index != current else { return }
-        withAnimation(glide) {
+        glide {
             current = index
             if !isBrowsing {
                 proxy.scrollTo(index, anchor: .center)
@@ -139,7 +153,7 @@ struct SyncedLyricsView: View {
         let index = lyrics.lineIndex(at: start)
         awaitedSeek = (index, Date().addingTimeInterval(1.5))
         playback.seek(to: start)
-        withAnimation(glide) {
+        glide {
             current = index
             proxy.scrollTo(index, anchor: .center)
         }
@@ -181,7 +195,9 @@ struct SyncedLyricsView: View {
     ///   - animated: Whether the lines glide there.
     private func centre(_ proxy: ScrollViewProxy, animated: Bool) {
         guard !isBrowsing else { return }
-        withAnimation(animated ? glide : nil) {
+        if animated {
+            glide { proxy.scrollTo(current, anchor: .center) }
+        } else {
             proxy.scrollTo(current, anchor: .center)
         }
     }
