@@ -38,6 +38,7 @@ struct QueueList: View {
                         ForEach(played) { entry in
                             row(entry, at: .played)
                                 .id(entry.id)
+                                .listRowBackground(Color.clear)
                         }
                     } header: {
                         Text("Played", bundle: #bundle)
@@ -47,6 +48,7 @@ struct QueueList: View {
                     Section {
                         row(currentEntry, at: .current)
                             .id(currentEntry.id)
+                            .listRowBackground(Color.clear)
                     } header: {
                         Text("Now Playing", bundle: #bundle)
                     }
@@ -70,6 +72,8 @@ struct QueueList: View {
                                 }
                         }
                         .reorderable()
+                        // The reorderable rows draw their own default background; this clears it so the player shows through.
+                        .listRowBackground(Color.clear)
                     }
                 } header: {
                     upcomingHeader(upcoming)
