@@ -1,3 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
-// Base.xcconfig: settings shared by every build; Local.xcconfig adds the signing team.
+// Base.xcconfig: settings shared by every build; Local.xcconfig adds the signing team and may override the rest.
+
+// Test server addresses for the HearthsoundUI and HearthsoundContract schemes. $() keeps // from starting a comment.
+HS_TEST_URL = http:/$()/127.0.0.1:4399
+HS_TEST_PROXY_URL = https:/$()/127.0.0.1:4443
+
 #include? "Local.xcconfig"
