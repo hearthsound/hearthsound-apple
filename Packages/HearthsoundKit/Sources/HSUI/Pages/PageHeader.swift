@@ -119,9 +119,8 @@ struct PageHeader<Cover: View>: View {
     }
 }
 
-/// The label inside the Shuffle button of a page header, which dims when the
-/// header's buttons are disabled.
-private struct ShuffleLabel: View {
+/// The label inside a Shuffle button, which dims when the button is disabled.
+struct ShuffleLabel: View {
     @Environment(\.isEnabled) private var isEnabled
 
     /// The shuffle symbol with its text, in primary or secondary color.

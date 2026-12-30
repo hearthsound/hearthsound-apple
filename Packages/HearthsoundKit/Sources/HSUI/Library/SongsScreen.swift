@@ -162,11 +162,7 @@ private struct SongsOrderView: View {
                     Button {
                         Task { _ = await session.play(.library(order), shuffled: true) }
                     } label: {
-                        Label {
-                            Text("Shuffle", bundle: #bundle)
-                        } icon: {
-                            Image(systemName: "shuffle")
-                        }
+                        ShuffleLabel()
                     }
                     .buttonStyle(.bordered)
                 }
