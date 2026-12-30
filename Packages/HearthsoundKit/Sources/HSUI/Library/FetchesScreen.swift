@@ -28,6 +28,7 @@ struct FetchesScreen: View {
             }
         }
         .navigationTitle(Text("Fetches", bundle: #bundle))
+        .navigationBarTitleDisplayMode(.large)
         .sessionChrome(session)
         .connectionStatus(session)
         .task {

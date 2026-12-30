@@ -35,9 +35,8 @@ struct HomeScreen: View {
                 contentView
             }
         }
-        .navigationTitle(Text("Home", bundle: #bundle))
+        .tabRootTitle(Text("Home", bundle: #bundle), session: session)
         .sessionChrome(session)
-        .connectionStatus(session)
     }
 
     /// The sections to draw: content with items, or pending placeholders.

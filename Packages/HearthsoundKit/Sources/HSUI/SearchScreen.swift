@@ -15,13 +15,12 @@ struct SearchScreen: View {
     var body: some View {
         content
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .navigationTitle(Text("Search", bundle: #bundle))
+            .tabRootTitle(Text("Search", bundle: #bundle), session: session)
             .searchable(
                 text: queryBinding,
                 prompt: Text("Songs, Albums and Artists", bundle: #bundle)
             )
             .sessionChrome(session)
-            .connectionStatus(session)
     }
 
     /// The search field's binding into the search model.

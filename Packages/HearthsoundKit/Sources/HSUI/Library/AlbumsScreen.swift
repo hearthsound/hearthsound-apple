@@ -20,6 +20,7 @@ struct AlbumsScreen: View {
         AlbumsOrderView(session: session, order: combinedOrder)
             .id(combinedOrder)
             .navigationTitle(Text("Albums", bundle: #bundle))
+            .navigationBarTitleDisplayMode(.large)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     sortMenu

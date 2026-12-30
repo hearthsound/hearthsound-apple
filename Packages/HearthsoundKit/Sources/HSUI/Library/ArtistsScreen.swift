@@ -18,6 +18,7 @@ struct ArtistsScreen: View {
         ArtistsOrderView(session: session, sort: sort)
             .id(sort)
             .navigationTitle(Text("Artists", bundle: #bundle))
+            .navigationBarTitleDisplayMode(.large)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     sortMenu

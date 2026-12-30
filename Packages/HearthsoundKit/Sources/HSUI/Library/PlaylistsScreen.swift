@@ -61,6 +61,7 @@ struct PlaylistsScreen: View {
             }
         }
         .navigationTitle(Text("Playlists", bundle: #bundle))
+        .navigationBarTitleDisplayMode(.large)
         .connectionStatus(session)
     }
 

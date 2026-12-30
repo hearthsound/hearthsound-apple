@@ -284,12 +284,14 @@ private struct ConnectionChrome: ViewModifier {
 
     /// The content with the status subtitle.
     func body(content: Content) -> some View {
-        content.navigationSubtitle(subtitle)
+        content.navigationSubtitle(session.connectionStatusText)
     }
+}
 
-    /// The subtitle text, or an empty value while online.
-    private var subtitle: String {
-        switch session.connectionStatus {
+/// The connection status in words, or an empty string while online.
+fileprivate extension SessionModel {
+    var connectionStatusText: String {
+        switch connectionStatus {
         case .online:
             return ""
         case .offline:
@@ -297,6 +299,54 @@ private struct ConnectionChrome: ViewModifier {
         case .unreachable:
             return String(localized: "Server Not Reachable", bundle: #bundle)
         }
+    }
+}
+
+/// Puts a large leading title in a tab root's bar and removes the system title
+/// so it never shrinks to a centered copy on scroll.
+private struct TabRootTitle: ViewModifier {
+    let title: Text
+    let session: SessionModel
+
+    /// The content with the leading heading.
+    func body(content: Content) -> some View {
+        content
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar(removing: .title)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    TabRootHeading(title: title, status: session.connectionStatusText)
+                }
+                .sharedBackgroundVisibility(.hidden)
+            }
+    }
+}
+
+/// The large bold title of a tab root, with the connection status beside it.
+private struct TabRootHeading: View {
+    let title: Text
+    let status: String
+
+    /// The heading.
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            title
+                .font(.largeTitle)
+                .fontWeight(.bold)
+                .lineLimit(1)
+            if !status.isEmpty {
+                Text(verbatim: status)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+        .fixedSize()
+        .dynamicTypeSize(...DynamicTypeSize.xLarge)
+        .accessibilityShowsLargeContentViewer()
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
     }
 }
 
@@ -316,5 +366,16 @@ extension View {
     /// - Returns: The view with the status subtitle.
     func connectionStatus(_ session: SessionModel) -> some View {
         modifier(ConnectionChrome(session: session))
+    }
+
+    /// Puts a large leading title in a tab root's bar, with the connection
+    /// status beside it.
+    ///
+    /// - Parameters:
+    ///   - title: The tab's title.
+    ///   - session: The signed-in session.
+    /// - Returns: The view with the leading title.
+    func tabRootTitle(_ title: Text, session: SessionModel) -> some View {
+        modifier(TabRootTitle(title: title, session: session))
     }
 }

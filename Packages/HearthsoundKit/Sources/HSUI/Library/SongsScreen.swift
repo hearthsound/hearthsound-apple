@@ -20,6 +20,7 @@ struct SongsScreen: View {
         SongsOrderView(session: session, order: order)
             .id(order)
             .navigationTitle(Text("Songs", bundle: #bundle))
+            .navigationBarTitleDisplayMode(.large)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     sortMenu

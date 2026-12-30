@@ -84,6 +84,7 @@ struct LikedScreen: View {
             }
         }
         .navigationTitle(Text("Liked", bundle: #bundle))
+        .navigationBarTitleDisplayMode(.large)
         .connectionStatus(session)
     }
 
@@ -194,6 +195,7 @@ struct LikedAlbumsScreen: View {
             }
         }
         .navigationTitle(Text("Liked Albums", bundle: #bundle))
+        .navigationBarTitleDisplayMode(.large)
         .connectionStatus(session)
     }
 }
@@ -243,6 +245,7 @@ struct LikedArtistsScreen: View {
             }
         }
         .navigationTitle(Text("Liked Artists", bundle: #bundle))
+        .navigationBarTitleDisplayMode(.large)
         .connectionStatus(session)
     }
 }

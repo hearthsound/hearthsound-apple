@@ -67,8 +67,7 @@ struct LibraryScreen: View {
             }
         }
         .listStyle(.plain)
-        .navigationTitle(Text("Library", bundle: #bundle))
+        .tabRootTitle(Text("Library", bundle: #bundle), session: session)
         .sessionChrome(session)
-        .connectionStatus(session)
     }
 }
