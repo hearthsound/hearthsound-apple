@@ -46,6 +46,7 @@ private struct HomeAlbumList: View {
         self.session = session
         self.section = section
         _part = State(initialValue: LibraryPart<HomeShelf>(
+            refreshOnEveryAppear: section != .randomAlbums,
             stream: { [library = session.library] in
                 library.page(HomeShelf.self, key: .homeList(section))
             },
@@ -57,7 +58,7 @@ private struct HomeAlbumList: View {
 
     /// The grid, or the empty state.
     var body: some View {
-        PartView(session: session, part: part) { shelf in
+        PartView(session: session, part: part, followsChanges: section != .randomAlbums) { shelf in
             let albums = shelf.items.compactMap { item -> Album? in
                 if case .album(let album) = item { return album }
                 return nil
@@ -270,15 +271,30 @@ private struct HomeSongList: View {
         self.session = session
         self.collection = collection
         self.title = title
+        let drawsAtRandom: Bool
+        if case .random = collection {
+            drawsAtRandom = true
+        } else {
+            drawsAtRandom = false
+        }
         _part = State(initialValue: LibraryPart<SongList>(
+            refreshOnEveryAppear: !drawsAtRandom,
             stream: { [library = session.library] in library.songList(in: collection) },
             refresh: { [sync = session.sync] in await sync.refresh(.songs(collection)) }
         ))
     }
 
+    /// Whether the list draws a new random result on every refresh.
+    private var drawsAtRandom: Bool {
+        if case .random = collection {
+            return true
+        }
+        return false
+    }
+
     /// The list, or the empty state.
     var body: some View {
-        PartView(session: session, part: part) { list in
+        PartView(session: session, part: part, followsChanges: !drawsAtRandom) { list in
             if list.songs.isEmpty {
                 ContentUnavailableView {
                     Label {

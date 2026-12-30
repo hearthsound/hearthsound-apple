@@ -9,7 +9,9 @@ import Observation
 ///
 /// A screen follows its part while it is shown: the part consumes the stored
 /// value stream, refreshes once, and re-reads a page the server reported
-/// incomplete every 10 seconds, at most 12 times.
+/// incomplete every 10 seconds, at most 12 times. A list that draws a new
+/// random result on every refresh can ask to refresh only the first time it is
+/// followed.
 @MainActor
 @Observable
 package final class LibraryPart<Value: Sendable> {
@@ -33,12 +35,22 @@ package final class LibraryPart<Value: Sendable> {
         return .loading
     }
 
+    /// The error of the last refresh, or nil when the last one succeeded.
+    ///
+    /// A content phase keeps showing the stored value while this is set, so a
+    /// screen can refresh again when the connection returns.
+    package var refreshError: HSError? {
+        error
+    }
+
     private let clock: any HSTiming
     private let isComplete: (Value) -> Bool
+    private let refreshOnEveryAppear: Bool
     private let updates: @MainActor () -> AsyncStream<Value?>
     private let performRefresh: @MainActor () async -> HSError?
     private var latest: Value?
     private var error: HSError?
+    private var hasRefreshed = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
 
     /// Creates a library part.
@@ -47,16 +59,20 @@ package final class LibraryPart<Value: Sendable> {
     ///   - clock: The clock used to space re-reads of an incomplete page.
     ///   - isComplete: Reports whether a value carries the whole page; a false
     ///     value is read again every 10 seconds, at most 12 times.
+    ///   - refreshOnEveryAppear: Whether each follow refreshes the value; false
+    ///     refreshes only the first time, for lists a refresh redraws at random.
     ///   - stream: Produces the stream of stored values.
     ///   - refresh: Refreshes the value from the server and returns its error.
     package init(
         clock: any HSTiming = SystemTiming(),
         isComplete: @escaping (Value) -> Bool = { _ in true },
+        refreshOnEveryAppear: Bool = true,
         stream: @escaping @MainActor () -> AsyncStream<Value?>,
         refresh: @escaping @MainActor () async -> HSError?
     ) {
         self.clock = clock
         self.isComplete = isComplete
+        self.refreshOnEveryAppear = refreshOnEveryAppear
         self.updates = stream
         self.performRefresh = refresh
     }
@@ -84,20 +100,24 @@ package final class LibraryPart<Value: Sendable> {
     /// Refreshes the value from the server and records the result.
     ///
     /// A cancelled refresh leaves the phase unchanged.
-    package func refresh() async {
+    ///
+    /// - Returns: True when the refresh finished with an answer.
+    @discardableResult
+    package func refresh() async -> Bool {
         let result = await performRefresh()
-        guard let result else {
-            error = nil
-            return
-        }
-        if result == .cancelled { return }
+        if result == .cancelled { return false }
         error = result
+        return true
     }
 
     /// Refreshes once, then re-reads an incomplete page every 10 seconds, at
     /// most 12 times.
     private func pollLoop() async {
-        await refresh()
+        if !hasRefreshed || refreshOnEveryAppear {
+            if await refresh() {
+                hasRefreshed = true
+            }
+        }
         var polls = 0
         while !Task.isCancelled {
             guard let value = latest else {

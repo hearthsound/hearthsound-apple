@@ -37,6 +37,7 @@ struct LibraryPartTests {
             if case .content("A") = part.phase { return true }
             return false
         }
+        #expect(part.refreshError == .server(status: 500))
 
         // Not found wins over a stored value.
         result.set(.notFound)
@@ -51,6 +52,7 @@ struct LibraryPartTests {
         if case .content("A") = part.phase {} else {
             Issue.record("expected content, got \(part.phase)")
         }
+        #expect(part.refreshError == nil)
 
         // A cancelled refresh is ignored.
         result.set(.cancelled)
@@ -228,5 +230,50 @@ struct LibraryPartTests {
         try? await Task.sleep(for: .milliseconds(40))
         #expect(refreshes.get() == 1)
         #expect(clock.pendingDeadlineSeconds.isEmpty)
+    }
+
+    /// A part asked to refresh only on first appear refreshes once across
+    /// follows, while a normal part refreshes on every follow.
+    @MainActor
+    @Test func firstAppearOptionRefreshesOnce() async throws {
+        let (stream, continuation) = AsyncStream<String?>.makeStream()
+        continuation.yield("full")
+        let refreshes = Locked(0)
+        let once = LibraryPart<String>(
+            refreshOnEveryAppear: false,
+            stream: { stream },
+            refresh: {
+                refreshes.update { $0 += 1 }
+                return nil
+            }
+        )
+        let first = Task { await once.follow() }
+        await poll { refreshes.get() == 1 }
+        first.cancel()
+        try? await Task.sleep(for: .milliseconds(40))
+        let second = Task { await once.follow() }
+        try? await Task.sleep(for: .milliseconds(60))
+        #expect(refreshes.get() == 1)
+        second.cancel()
+        continuation.finish()
+
+        let (everyStream, everyContinuation) = AsyncStream<String?>.makeStream()
+        everyContinuation.yield("full")
+        let everyRefreshes = Locked(0)
+        let every = LibraryPart<String>(
+            stream: { everyStream },
+            refresh: {
+                everyRefreshes.update { $0 += 1 }
+                return nil
+            }
+        )
+        let third = Task { await every.follow() }
+        await poll { everyRefreshes.get() == 1 }
+        third.cancel()
+        try? await Task.sleep(for: .milliseconds(40))
+        let fourth = Task { await every.follow() }
+        await poll { everyRefreshes.get() == 2 }
+        fourth.cancel()
+        everyContinuation.finish()
     }
 }

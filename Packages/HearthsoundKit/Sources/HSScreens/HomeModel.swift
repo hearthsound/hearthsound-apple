@@ -169,15 +169,17 @@ package final class HomeModel {
         }
     }
 
-    /// The full refresh: every shown section except the ones `refreshAll`
-    /// covers, and the random ones when asked.
+    /// The full refresh: every shown section, and the random ones when asked
+    /// or when their last refresh failed.
+    ///
+    /// Pull to refresh, Try Again and the first load all run this, so the
+    /// recent, playlist and liked-song shelves are refreshed and their errors
+    /// recorded here too.
     private func runRefresh(includingRandom: Bool) async {
         let sections = layout.shownSections.filter { section in
             switch section {
-            case .recentlyPlayed, .generatedPlaylists, .likedSongs:
-                return false
             case .randomAlbums, .randomSongs:
-                return includingRandom
+                return includingRandom || failed.contains(section)
             default:
                 return true
             }
