@@ -192,9 +192,9 @@ struct EventStreamTests {
         #expect(first.path == "/api/v1/events")
         #expect(first.header("authorization") == "Bearer k")
         #expect(first.header("accept") == "text/event-stream")
-        #expect(first.header("last-event-id") == nil)
+        #expect(first.header("last-event-id") == "18446744073709551615")
         let second = harness.server.requests[1]
-        #expect(second.header("last-event-id") == "7")
+        #expect(second.header("last-event-id") == "6")
 
         clock.advance(by: .seconds(120))
         try? await Task.sleep(for: .milliseconds(30))
@@ -236,7 +236,7 @@ struct EventStreamTests {
         clock.advance(by: .seconds(1.01))
         await poll { log.all.contains(.unauthorized) }
         #expect(harness.server.requests.count == 2)
-        #expect(harness.server.requests[1].header("last-event-id") == "3")
+        #expect(harness.server.requests[1].header("last-event-id") == "2")
 
         await harness.shutdown()
     }
@@ -266,8 +266,49 @@ struct EventStreamTests {
         clock.advance(by: .seconds(1.01))
         await poll { signals.all.contains(.unauthorized) }
         #expect(harness.server.requests.count == 2)
-        #expect(harness.server.requests[1].header("last-event-id") == "9")
+        #expect(harness.server.requests[1].header("last-event-id") == "8")
 
+        await harness.shutdown()
+    }
+
+    /// Checks the frames the server sends at once are not taken for news: the
+    /// lost notice on a first connection, and the last event on a reconnect.
+    @Test func openingFramesAreSkipped() async throws {
+        func availability(_ id: Int) -> Data {
+            sseFrame(
+                id: "\(id)",
+                event: "track.availability",
+                data: #"{"id":\#(id),"at":1,"type":"track.availability","data":{"trackId":"tr_\#(id)","availability":"local"}}"#
+            )
+        }
+        let lost = sseFrame(
+            event: "system.notice",
+            data: #"{"at":2,"type":"system.notice","data":{"level":"warn","message":"Events were lost.","code":"events-lost"}}"#
+        )
+        let counter = Counter()
+        let bodies = [lost + availability(7), availability(7) + availability(8), lost]
+        let harness = Harness { _ in
+            let call = counter.next()
+            guard call <= bodies.count else { return StubResponse.data(Data(), status: 401) }
+            return StubResponse.data(bodies[call - 1], status: 200, headers: ["Content-Type": "text/event-stream"])
+        }
+        await harness.start()
+        let log = harness.signals
+        for connection in 1...bodies.count {
+            await poll { log.all.filter { $0 == .disconnected }.count == connection }
+            await waitForDeadline(harness.clock, after: 1)
+            harness.clock.advance(by: .seconds(1.01))
+        }
+        await poll { log.all.contains(.unauthorized) }
+
+        #expect(harness.server.requests.map { $0.header("last-event-id") } == ["18446744073709551615", "6", "7", "7"])
+        #expect(log.all == [
+            .connected, .resync, .event(.trackAvailability(songID: "tr_7", availability: .local)), .disconnected,
+            .connected, .event(.trackAvailability(songID: "tr_8", availability: .local)), .disconnected,
+            // Lost events on a reconnect are news.
+            .connected, .event(.notice(level: "warn", message: "Events were lost.", code: "events-lost")), .resync, .disconnected,
+            .unauthorized,
+        ])
         await harness.shutdown()
     }
 

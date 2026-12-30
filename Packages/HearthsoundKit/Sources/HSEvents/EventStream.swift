@@ -95,6 +95,12 @@ private final class WakeChannel: @unchecked Sendable {
 /// `signals()` returns one consumer's stream. Call `start()` to connect;
 /// `stop()` ends the connection and keeps the last event id for the next
 /// start. A 401 answer yields `unauthorized` and leaves the stream stopped.
+///
+/// `URLSession` reports a response only with its first data, and a quiet server
+/// sends nothing for 15 seconds. So every request asks for something the server
+/// answers at once: an impossible event id brings the `events-lost` notice, and
+/// the id before the last one brings the last event again. That first frame
+/// carries no news and is skipped.
 package actor EventStream {
     /// How long a connection may receive no byte before the watchdog drops it.
     private static let watchdogTimeout: TimeInterval = 40
@@ -199,13 +205,13 @@ package actor EventStream {
             let token = connectionToken
             var parser = SSEParser()
             var outcome = RunOutcome.reconnect
+            let resumeID = lastEventID
+            var isFirstFrame = true
 
             do {
                 var request = connection.native("/events")
                 request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-                if let lastEventID {
-                    request.setValue(lastEventID, forHTTPHeaderField: "Last-Event-ID")
-                }
+                request.setValue(Self.requestedID(after: resumeID), forHTTPHeaderField: "Last-Event-ID")
                 let stream = try await http.stream(for: request)
                 guard running, !Task.isCancelled, id == runID else {
                     stream.cancel()
@@ -219,7 +225,7 @@ package actor EventStream {
                 } else if (200..<300).contains(stream.response.statusCode) {
                     armWatchdog(token: token)
                     yieldSignal(.connected)
-                    if lastEventID == nil {
+                    if resumeID == nil {
                         yieldSignal(.resync)
                     }
                     for try await chunk in stream.chunks {
@@ -228,7 +234,10 @@ package actor EventStream {
                         attempt = 0
                         armWatchdog(token: token)
                         for frame in parser.feed(chunk) {
-                            process(frame: frame)
+                            if !(isFirstFrame && isOpening(frame, after: resumeID)) {
+                                process(frame: frame)
+                            }
+                            isFirstFrame = false
                         }
                     }
                     outcome = .reconnect
@@ -267,6 +276,22 @@ package actor EventStream {
         }
 
         finishRun(id: id)
+    }
+
+    /// The `Last-Event-ID` that makes the server send a frame at once.
+    ///
+    /// - Parameter resumeID: The id of the last event received, when there is one.
+    /// - Returns: The id before it, or one no server ever reaches.
+    private static func requestedID(after resumeID: String?) -> String {
+        guard let last = resumeID.flatMap({ UInt64($0) }) else { return String(UInt64.max) }
+        return String(last > 0 ? last - 1 : 0)
+    }
+
+    /// Whether a connection's first frame is the one `requestedID(after:)` asked for.
+    private func isOpening(_ frame: SSEFrame, after resumeID: String?) -> Bool {
+        if let resumeID { return frame.id == resumeID }
+        if case .notice(_, _, "events-lost") = ServerEvent.decode(frame: frame) { return true }
+        return false
     }
 
     /// Processes one SSE frame, updating the resume id first.
