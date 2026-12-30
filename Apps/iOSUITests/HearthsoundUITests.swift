@@ -469,6 +469,17 @@ final class HearthsoundUITests: XCTestCase {
         let deadline = Date().addingTimeInterval(40)
         while Date() < deadline {
             dismissSystemPromptIfNeeded()
+            if tabButton("Home").exists && app.textFields["signin.username"].exists {
+                // A saved account the server no longer accepts shows the Sign
+                // In sheet over the tabs: back out, sign out and connect anew.
+                let cancel = app.buttons["Cancel"].firstMatch
+                if cancel.exists {
+                    cancel.tap()
+                    Thread.sleep(forTimeInterval: 0.5)
+                    signOut()
+                    continue
+                }
+            }
             if tabButton("Home").exists {
                 return
             }
