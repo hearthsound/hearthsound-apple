@@ -308,16 +308,16 @@ struct FetchesModelTests {
         let model = harness.model
         await model.refresh()
         model.rowAppeared("ac_1")
-        await poll { model.lookups["tr_1"] != nil }
-        #expect(model.lookups["tr_1"] == .known(title: "Title tr_1", artist: "Artist tr_1", artworkID: "al_1"))
-        #expect(model.lookups["tr_2"] == nil)
+        await poll { model.lookup(for: "tr_1") != nil }
+        #expect(model.lookup(for: "tr_1") == .known(title: "Title tr_1", artist: "Artist tr_1", artworkID: "al_1"))
+        #expect(model.lookup(for: "tr_2") == nil)
         #expect(harness.requests("/rest/getSong").count == 1, "rows off screen were looked up")
         model.rowAppeared("ac_1")
         model.rowAppeared("ac_2")
         model.rowAppeared("ac_3")
-        await poll { model.lookups["tr_2"] != nil && model.lookups["tr_bad"] != nil }
-        #expect(model.lookups["tr_2"] == .known(title: "Title tr_2", artist: "Artist tr_2", artworkID: "al_1"))
-        #expect(model.lookups["tr_bad"] == .unknown)
+        await poll { model.lookup(for: "tr_2") != nil && model.lookup(for: "tr_bad") != nil }
+        #expect(model.lookup(for: "tr_2") == .known(title: "Title tr_2", artist: "Artist tr_2", artworkID: "al_1"))
+        #expect(model.lookup(for: "tr_bad") == .unknown)
         #expect(harness.requests("/rest/getSong").count == 3)
         model.rowAppeared("ac_1")
         model.rowAppeared("ac_3")
@@ -353,7 +353,7 @@ struct FetchesModelTests {
         for index in 1...6 {
             model.rowAppeared("ac_\(index)")
         }
-        await poll { model.lookups.count == 6 }
+        await poll { (1...6).allSatisfy { model.lookup(for: "tr_\($0)") != nil } }
         #expect(most.get() == 4, "the lookups ran \(most.get()) at a time")
         #expect(harness.requests("/rest/getSong").count == 6)
     }
@@ -376,8 +376,8 @@ struct FetchesModelTests {
         await model.refresh()
         #expect(model.rows[0].status == .waitingForSource)
         model.rowAppeared("ac_1")
-        await poll { model.lookups["al_1"] != nil }
-        #expect(model.lookups["al_1"] == .known(title: "Sample Album 1", artist: "Sample Artist", artworkID: "al_1"))
+        await poll { model.lookup(for: "al_1") != nil }
+        #expect(model.lookup(for: "al_1") == .known(title: "Sample Album 1", artist: "Sample Artist", artworkID: "al_1"))
         #expect(harness.server.requests.contains { $0.path == "/api/v1/albums/al_1" })
         #expect(harness.requests("/rest/getSong").isEmpty)
     }
@@ -404,15 +404,15 @@ struct FetchesModelTests {
         await model.refresh()
         model.rowAppeared("ac_1")
         await poll { unauthorized == 1 }
-        #expect(model.lookups["tr_1"] == nil)
+        #expect(model.lookup(for: "tr_1") == nil)
         try? await Task.sleep(for: .milliseconds(80))
         #expect(harness.requests("/rest/getSong").count == 1, "a refused lookup was tried again without a new key")
 
         refuse.set(false)
         let connection = ServerConnection(address: harness.server.baseURL, apiKey: "k2", clientName: "c")
         model.update(native: NativeAPI(connection: connection, http: harness.client), rest: RestClient(connection: connection, http: harness.client))
-        await poll { model.lookups["tr_1"] != nil }
-        #expect(model.lookups["tr_1"] == .known(title: "Title tr_1", artist: "Artist tr_1", artworkID: "al_1"))
+        await poll { model.lookup(for: "tr_1") != nil }
+        #expect(model.lookup(for: "tr_1") == .known(title: "Title tr_1", artist: "Artist tr_1", artworkID: "al_1"))
         #expect(harness.requests("/rest/getSong").count == 2)
     }
 
@@ -565,14 +565,205 @@ struct FetchesModelTests {
         let model = harness.model
         await model.refresh()
         model.rowAppeared("ac_1")
-        await poll { model.lookups["tr_1"] != nil }
+        await poll { model.lookup(for: "tr_1") != nil }
         model.stop()
         #expect(model.rows.isEmpty)
-        #expect(model.lookups.isEmpty)
+        #expect(model.lookup(for: "tr_1") == nil)
         #expect(model.count == 0)
         #expect(!model.hasLoaded)
         let reads = harness.requests("/rest/hsGetAcquisitions").count
         await model.refresh()
         #expect(harness.requests("/rest/hsGetAcquisitions").count == reads)
+    }
+
+    /// A lookup that failed for now shows an unknown name and is read again once the list read succeeds, while a
+    /// song the server says is gone stays unknown.
+    @Test func failedLookupIsRetriedAfterAListRead() async throws {
+        let fail = Locked(true)
+        let harness = FetchesHarness { request in
+            if request.path.hasSuffix("/rest/hsGetAcquisitions") {
+                return acquisitionsAnswer([
+                    rowJSON("ac_1", target: "tr_1"),
+                    rowJSON("ac_2", target: "tr_gone"),
+                ])
+            }
+            if request.path.hasSuffix("/rest/getSong") {
+                let id = request.formValues.first { $0.name == "id" }?.value ?? ""
+                if id == "tr_gone" {
+                    return StubResponse(status: 404)
+                }
+                if fail.get() {
+                    return StubResponse(status: 500)
+                }
+                return songAnswer(id)
+            }
+            return restEnvelope("")
+        }
+        defer { harness.shutdown() }
+        let model = harness.model
+        await model.refresh()
+        model.rowAppeared("ac_1")
+        model.rowAppeared("ac_2")
+        await poll { model.lookup(for: "tr_1") == .unknown && model.lookup(for: "tr_gone") == .unknown }
+        #expect(harness.requests("/rest/getSong").count == 2)
+        try? await Task.sleep(for: .milliseconds(60))
+        #expect(harness.requests("/rest/getSong").count == 2, "a failed lookup was asked again without a new read")
+
+        fail.set(false)
+        await model.refresh()
+        await poll { model.lookup(for: "tr_1") == .known(title: "Title tr_1", artist: "Artist tr_1", artworkID: "al_1") }
+        #expect(model.lookup(for: "tr_gone") == .unknown)
+        let goneReads = harness.requests("/rest/getSong").filter {
+            $0.formValues.first { $0.name == "id" }?.value == "tr_gone"
+        }
+        #expect(goneReads.count == 1, "a song the server says is gone was read again")
+    }
+
+    /// A list answer read before an event or a cancel answer never undoes it.
+    @Test func olderListAnswerNeverUndoesEventsOrCancel() async throws {
+        let answer = Locked<[String]>([rowJSON("ac_1", target: "tr_1", extra: "\"percent\":90")])
+        let holdList = Locked(false)
+        let listGate = DispatchSemaphore(value: 0)
+        let cancelGate = DispatchSemaphore(value: 0)
+        let harness = FetchesHarness { request in
+            if request.path.hasSuffix("/rest/hsGetAcquisitions") {
+                if holdList.get() {
+                    listGate.wait()
+                }
+                return acquisitionsAnswer(answer.get())
+            }
+            if request.path.hasSuffix("/rest/hsCancelAcquisition") {
+                cancelGate.wait()
+                return restEnvelope("")
+            }
+            return restEnvelope("")
+        }
+        defer {
+            listGate.signal()
+            cancelGate.signal()
+            harness.shutdown()
+        }
+        let model = harness.model
+        await model.refresh()
+        #expect(model.rows.map(\.id) == ["ac_1"])
+
+        // The read is in flight and still sees ac_1 downloading; meanwhile ac_1 completes.
+        holdList.set(true)
+        let read = Task { await model.refresh() }
+        await poll { harness.requests("/rest/hsGetAcquisitions").count == 2 }
+        model.apply(.acquisitionUpdated(Acquisition(id: "ac_1", targetID: "tr_1", state: .completed)))
+        holdList.set(false)
+        listGate.signal()
+        await read.value
+        #expect(model.rows[0].status == .done, "an older answer undid a seen end")
+        #expect(model.count == 0)
+
+        // A late unfinished event never undoes the end either.
+        model.apply(.acquisitionUpdated(Acquisition(id: "ac_1", targetID: "tr_1", state: .downloading, percent: 90)))
+        #expect(model.rows[0].status == .done)
+
+        // A new acquisition arrives by event while a read that lacks it is in flight.
+        answer.set([
+            rowJSON("ac_1", target: "tr_1", extra: "\"percent\":90"),
+            rowJSON("ac_2", target: "tr_2", extra: "\"percent\":90"),
+        ])
+        holdList.set(true)
+        let second = Task { await model.refresh() }
+        await poll { harness.requests("/rest/hsGetAcquisitions").count == 3 }
+        model.apply(.acquisitionUpdated(Acquisition(id: "ac_9", targetID: "tr_9", state: .queued)))
+        holdList.set(false)
+        listGate.signal()
+        await second.value
+        #expect(model.rows.map(\.id) == ["ac_1", "ac_2", "ac_9"], "an older answer dropped a new row")
+
+        // While a cancel is in flight, a read that no longer has the row keeps it until the answer arrives.
+        answer.set([])
+        let cancel = Task { await model.cancel("ac_2") }
+        await poll { model.rows.first { $0.id == "ac_2" }?.cancel == .cancelling }
+        await model.refresh()
+        #expect(model.rows.first { $0.id == "ac_2" }?.status == .cancelling, "a cancelling row disappeared")
+        cancelGate.signal()
+        await cancel.value
+        #expect(model.rows.first { $0.id == "ac_2" }?.status == .cancelled)
+    }
+
+    /// Leaving the screen while a read runs does not turn the read into a failure.
+    @Test func cancelledCallerDoesNotFailTheRead() async throws {
+        let gate = DispatchSemaphore(value: 0)
+        let gated = Locked(false)
+        let harness = FetchesHarness { request in
+            if request.path.hasSuffix("/rest/hsGetAcquisitions") {
+                if !gated.get() {
+                    gated.set(true)
+                    gate.wait()
+                }
+                return acquisitionsAnswer([rowJSON("ac_1", target: "tr_1")])
+            }
+            return restEnvelope("")
+        }
+        defer {
+            gate.signal()
+            harness.shutdown()
+        }
+        let model = harness.model
+        let read = Task { await model.refresh() }
+        await poll { harness.requests("/rest/hsGetAcquisitions").count == 1 }
+        read.cancel()
+        gate.signal()
+        await read.value
+        await poll { !model.rows.isEmpty }
+        #expect(model.error == nil)
+        #expect(!model.isLoading)
+        #expect(model.rows.map(\.id) == ["ac_1"])
+    }
+
+    /// The next page asks from no later than the active rows the list gave, so rows dropped on the server do not
+    /// make it skip unseen ones, and a refresh reads every page the list showed before.
+    @Test func nextPageOffsetAndMultiPageReload() async throws {
+        let firstPage = (0..<500).map { rowJSON("ac_\($0)", target: "tr_\($0)") }
+        let secondPage = (500..<1000).map { rowJSON("ac_\($0)", target: "tr_\($0)") }
+        let tailPage = [rowJSON("ac_1000", target: "tr_1000")]
+        let harness = FetchesHarness { request in
+            guard request.path.hasSuffix("/rest/hsGetAcquisitions") else { return restEnvelope("") }
+            let offset = Int(request.formValues.first { $0.name == "offset" }?.value ?? "0") ?? 0
+            switch offset {
+            case 0:
+                return acquisitionsAnswer(firstPage)
+            case 500:
+                return acquisitionsAnswer(secondPage)
+            default:
+                return acquisitionsAnswer(tailPage)
+            }
+        }
+        defer { harness.shutdown() }
+        let model = harness.model
+        await model.refresh()
+        await model.loadNextPage()
+        #expect(model.rows.count == 1000)
+        #expect(!model.isComplete)
+
+        // Twenty of the first page ended: the next page asks from the active rows so nothing unseen is skipped.
+        for index in 0..<20 {
+            model.apply(.acquisitionUpdated(Acquisition(id: "ac_\(index)", targetID: "tr_\(index)", state: .completed)))
+        }
+        await model.loadNextPage()
+        let offsets = harness.requests("/rest/hsGetAcquisitions").map {
+            $0.formValues.first { $0.name == "offset" }?.value
+        }
+        #expect(offsets == ["0", "500", "980"], "offsets: \(offsets)")
+        #expect(model.rows.contains { $0.id == "ac_1000" })
+        #expect(model.rows.count == 1001)
+        #expect(model.isComplete)
+
+        // A refresh reads the three pages the list held again instead of cutting it back to one.
+        let before = harness.requests("/rest/hsGetAcquisitions").count
+        await model.refresh()
+        let fresh = harness.requests("/rest/hsGetAcquisitions").dropFirst(before).map {
+            $0.formValues.first { $0.name == "offset" }?.value
+        }
+        #expect(fresh == ["0", "500", "1000"], "refresh offsets: \(fresh)")
+        #expect(model.rows.count == 1001)
+        #expect(model.isComplete)
+        #expect(model.hasLoaded)
     }
 }

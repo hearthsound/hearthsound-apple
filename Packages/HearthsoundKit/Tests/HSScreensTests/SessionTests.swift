@@ -942,6 +942,7 @@ struct SessionTests {
         #expect(session.showsFetches)
         session.start()
         await poll { session.fetches.rows.count == 1 && session.fetches.count == 1 }
+        await poll { harness.server.requests.filter { $0.path == "/rest/hsGetAcquisitions" }.count >= 2 }
         #expect(session.fetches.rows[0].id == "ac_1")
         #expect(session.fetches.rows[0].status == .downloading(percent: 40))
         let reads = harness.server.requests.filter { $0.path == "/rest/hsGetAcquisitions" }.count
