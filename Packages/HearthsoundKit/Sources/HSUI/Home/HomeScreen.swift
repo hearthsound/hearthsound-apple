@@ -212,18 +212,18 @@ private struct ShelfCards: View {
     }
 }
 
-/// A redacted shelf drawn while a section's first refresh runs.
+/// A shelf drawn while a section's first refresh runs: the shelf title, which
+/// is known, above placeholder cards.
 private struct HomeShelfPlaceholder: View {
     let section: HomeSection
 
     /// The placeholder shelf.
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(verbatim: HomeText.title(section))
-                .font(.title3)
-                .fontWeight(.semibold)
-                .padding(.horizontal)
-                .redacted(reason: .placeholder)
+            ShelfHeader(
+                title: HomeText.title(section),
+                route: HomeText.route(section)
+            )
             if section.kind == .song {
                 VStack(spacing: 12) {
                     ForEach(0..<5, id: \.self) { _ in
