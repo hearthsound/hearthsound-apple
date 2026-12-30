@@ -57,8 +57,12 @@ struct PlaybackControllerTests {
         #expect(!harness.controller.isPlayRequested)
         #expect(harness.media.lastState?.phase == .paused)
 
+        let resumedAt = Date()
         harness.controller.play()
         await poll { harness.controller.phase == .playing }
+        // The pause is not counted as time the song moved on.
+        #expect(harness.controller.position == 12)
+        #expect(harness.controller.positionDate >= resumedAt)
         await poll { harness.engine.playCount == 1 }
         #expect(harness.controller.isPlayRequested)
         #expect(harness.session.activateCount == 1)

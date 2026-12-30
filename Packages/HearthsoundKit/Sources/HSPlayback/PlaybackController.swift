@@ -2198,6 +2198,10 @@ public final class PlaybackController: MediaCommandHandling {
     /// Assigns a phase and publishes the change when it differs.
     private func setPhase(_ newPhase: Phase) {
         if phase != newPhase {
+            if newPhase == .playing {
+                // The position stood still until now.
+                positionDate = Date()
+            }
             phase = newPhase
             publishNowPlaying()
         }
