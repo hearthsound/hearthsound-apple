@@ -9,6 +9,9 @@ package enum ServerEvent: Sendable, Hashable {
     case acquisitionUpdated(Acquisition)
     /// A track's availability changed.
     case trackAvailability(songID: String, availability: Availability)
+    /// A better file replaced a track's file. A moment of the song at `position` in the old file is at
+    /// `position + shift` seconds in the new one.
+    case trackUpgraded(songID: String, shift: TimeInterval, contentType: String?)
     /// A playlist was created, edited or deleted.
     case playlistChanged(id: String)
     /// The caller's library changed.
@@ -66,6 +69,17 @@ package enum ServerEvent: Sendable, Hashable {
             return .trackAvailability(
                 songID: trackID,
                 availability: Availability(rawValue: availability)
+            )
+        case "track.upgraded":
+            guard let envelope = try? decoder.decode(PayloadEnvelope<TrackUpgradedPayload>.self, from: data) else {
+                return nil
+            }
+            let payload = envelope.data
+            guard let trackID = payload.trackId else { return nil }
+            return .trackUpgraded(
+                songID: trackID,
+                shift: Double(payload.alignOffsetMs ?? 0) / 1000,
+                contentType: payload.contentType
             )
         case "playlist.changed":
             guard let envelope = try? decoder.decode(PayloadEnvelope<PlaylistChangedPayload>.self, from: data) else {
@@ -127,6 +141,13 @@ private struct AcquisitionPayload: Decodable {
     let fastStart: Bool?
     let progressive: Bool?
     let parkReason: String?
+}
+
+/// The payload of `track.upgraded`; the offset is missing when the files line up or it is unknown.
+private struct TrackUpgradedPayload: Decodable {
+    let trackId: String?
+    let alignOffsetMs: Int64?
+    let contentType: String?
 }
 
 /// The payload of `track.availability`.

@@ -51,6 +51,31 @@ struct ServerEventTests {
         #expect(ServerEvent.decode(frame: incomplete) == nil)
     }
 
+    /// Checks a track upgrade event carries its song id, shift and new type, and that a
+    /// missing alignment is no shift.
+    @Test func trackUpgradedDecodes() {
+        let frame = SSEFrame(
+            id: "10",
+            event: "track.upgraded",
+            data: #"{"id":10,"at":"2026-01-01T00:00:00Z","type":"track.upgraded","data":{"trackId":"tr_01","quality":"lossless","alignOffsetMs":-250,"contentType":"audio/flac","futureField":1}}"#
+        )
+        #expect(ServerEvent.decode(frame: frame) == .trackUpgraded(songID: "tr_01", shift: -0.25, contentType: "audio/flac"))
+
+        let noOffset = SSEFrame(
+            id: "11",
+            event: "track.upgraded",
+            data: #"{"id":11,"at":"2026-01-01T00:00:00Z","type":"track.upgraded","data":{"trackId":"tr_02","quality":"lossless"}}"#
+        )
+        #expect(ServerEvent.decode(frame: noOffset) == .trackUpgraded(songID: "tr_02", shift: 0, contentType: nil))
+
+        let missing = SSEFrame(
+            id: "12",
+            event: "track.upgraded",
+            data: #"{"id":12,"at":"2026-01-01T00:00:00Z","type":"track.upgraded","data":{"quality":"lossless"}}"#
+        )
+        #expect(ServerEvent.decode(frame: missing) == nil)
+    }
+
     /// Checks a type this app does not know stays an unknown event.
     @Test func unknownTypeStaysOther() {
         let frame = SSEFrame(
