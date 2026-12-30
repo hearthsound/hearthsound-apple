@@ -14,6 +14,7 @@ struct LyricsView: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var following = true
+    @State private var skipFollowScroll = false
     @State private var holdTask: Task<Void, Never>?
 
     /// The panel for the lyrics model's state.
@@ -86,15 +87,22 @@ struct LyricsView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         ForEach(lyrics.lines) { line in
-                            lineView(line, isCurrent: line.id == index)
+                            lineView(line, isCurrent: line.id == index, proxy: proxy)
                         }
                     }
                     .padding(.vertical, 8)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .onScrollPhaseChange { _, phase, _ in
-                    if phase == .tracking || phase == .interacting || phase == .decelerating {
-                        pauseFollowing()
+                    switch phase {
+                    case .tracking, .interacting, .decelerating:
+                        stopFollowing()
+                    case .idle:
+                        startHold()
+                    case .animating:
+                        break
+                    @unknown default:
+                        break
                     }
                 }
                 .onChange(of: index) { _, newIndex in
@@ -103,9 +111,10 @@ struct LyricsView: View {
                     }
                 }
                 .onChange(of: following) { _, isFollowing in
-                    if isFollowing {
+                    if isFollowing, !skipFollowScroll {
                         scroll(to: index, proxy: proxy)
                     }
+                    skipFollowScroll = false
                 }
                 .onAppear {
                     proxy.scrollTo(index, anchor: .center)
@@ -118,14 +127,25 @@ struct LyricsView: View {
         }
     }
 
+    /// Whether the listener may seek to a line: not while the song resolves, waits or failed.
+    private var canSeek: Bool {
+        switch session.playback.phase {
+        case .resolving, .waiting, .failed:
+            return false
+        default:
+            return true
+        }
+    }
+
     /// One synced line: a tap seeks to it; an empty line is a short gap.
     ///
     /// - Parameters:
     ///   - line: The line.
     ///   - isCurrent: Whether the line plays now.
+    ///   - proxy: The scroll proxy, to show the tapped line at once.
     /// - Returns: The line view.
     @ViewBuilder
-    private func lineView(_ line: LyricsLine, isCurrent: Bool) -> some View {
+    private func lineView(_ line: LyricsLine, isCurrent: Bool, proxy: ScrollViewProxy) -> some View {
         if line.text.isEmpty {
             Text(verbatim: " ")
                 .font(.title2.weight(.bold))
@@ -135,7 +155,11 @@ struct LyricsView: View {
         } else {
             Button {
                 session.playback.seek(to: line.start ?? 0)
+                if !following {
+                    skipFollowScroll = true
+                }
                 resumeFollowing()
+                scroll(to: line.id, proxy: proxy)
             } label: {
                 Text(verbatim: line.text)
                     .font(.title2.weight(.bold))
@@ -145,6 +169,7 @@ struct LyricsView: View {
                     .padding(.vertical, 2)
             }
             .buttonStyle(.plain)
+            .disabled(!canSeek)
             .id(line.id)
             .accessibilityIdentifier("lyrics.line.\(line.id)")
         }
@@ -189,9 +214,16 @@ struct LyricsView: View {
         return verses
     }
 
-    /// Stops following the song after the listener scrolls by hand, and follows again four seconds later.
-    private func pauseFollowing() {
+    /// Stops following the song while the listener scrolls by hand.
+    private func stopFollowing() {
+        holdTask?.cancel()
+        holdTask = nil
         following = false
+    }
+
+    /// Starts following again four seconds after the listener stopped scrolling.
+    private func startHold() {
+        guard !following else { return }
         holdTask?.cancel()
         holdTask = Task {
             try? await Task.sleep(for: .seconds(4))

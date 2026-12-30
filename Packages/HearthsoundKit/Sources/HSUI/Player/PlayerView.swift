@@ -177,6 +177,7 @@ struct PlayerView: View {
         switch panel {
         case .lyrics:
             LyricsView(session: session)
+                .id(session.playback.queue.currentEntry?.id)
         case .queue:
             QueueList(session: session)
         case .artwork:

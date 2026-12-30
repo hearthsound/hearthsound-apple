@@ -268,15 +268,16 @@ package struct RestClient: Sendable {
         if entry.synced == true {
             let lines = rows.enumerated().map { index, row in
                 let start = TimeInterval(row.start ?? 0) / 1000 - offset
-                return LyricsLine(id: index, text: row.value ?? "", start: max(0, start), opensVerse: false)
+                let text = (row.value ?? "").trimmingCharacters(in: .whitespaces)
+                return LyricsLine(id: index, text: text, start: max(0, start), opensVerse: false)
             }
             return Lyrics(isSynced: true, lines: lines)
         }
         var lines: [LyricsLine] = []
         var opensVerse = false
         for row in rows {
-            let text = row.value ?? ""
-            if text.trimmingCharacters(in: .whitespaces).isEmpty {
+            let text = (row.value ?? "").trimmingCharacters(in: .whitespaces)
+            if text.isEmpty {
                 opensVerse = true
                 continue
             }

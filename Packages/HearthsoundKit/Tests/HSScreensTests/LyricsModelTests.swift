@@ -167,6 +167,53 @@ struct LyricsModelTests {
         #expect(reads("tr_1") == 1)
     }
 
+    /// A song without lyrics is remembered, so going back to it asks nothing again.
+    @Test func noLyricsIsRemembered() async throws {
+        let server = StubServer { request in
+            guard request.path.hasSuffix("/rest/getLyricsBySongId") else {
+                return restEnvelope("")
+            }
+            let id = request.formValues.first { $0.name == "id" }?.value ?? ""
+            if id == "tr_none" {
+                return restEnvelope("\"lyricsList\":{\"structuredLyrics\":[]}")
+            }
+            return oneLineEnvelope(id)
+        }
+        defer { server.stop() }
+        let client = HTTPClient(log: HSLog { _, _ in })
+        defer { client.invalidate() }
+        let rest = RestClient(
+            connection: ServerConnection(address: server.baseURL, apiKey: "k", clientName: "c"),
+            http: client
+        )
+        let model = LyricsModel(rest: rest)
+        let reads = { (id: String) in
+            server.requests.filter {
+                $0.path.hasSuffix("/rest/getLyricsBySongId")
+                    && $0.formValues.first { $0.name == "id" }?.value == id
+            }.count
+        }
+
+        model.moved(current: "tr_none", ahead: nil)
+        await poll {
+            if case .none = model.state { return true }
+            return false
+        }
+        #expect(reads("tr_none") == 1)
+
+        model.moved(current: "tr_1", ahead: nil)
+        await poll {
+            if case .lyrics = model.state { return true }
+            return false
+        }
+        model.moved(current: "tr_none", ahead: nil)
+        if case .none = model.state {} else {
+            Issue.record("the remembered no-lyrics answer was not shown")
+        }
+        try? await Task.sleep(for: .milliseconds(60))
+        #expect(reads("tr_none") == 1)
+    }
+
     /// Forgetting a song rereads the current one while what is shown stays until the answer arrives.
     @Test func forgetReadsTheCurrentSongAgain() async throws {
         let changed = Locked(false)
@@ -211,6 +258,95 @@ struct LyricsModelTests {
                 return lyrics.lines.first?.text == "New lyrics of tr_1"
             }
             return false
+        }
+    }
+
+    /// Lyrics on screen stay when reading them again fails.
+    @Test func shownLyricsStayWhenTheRereadFails() async throws {
+        let fail = Locked(false)
+        let server = StubServer { request in
+            guard request.path.hasSuffix("/rest/getLyricsBySongId") else {
+                return restEnvelope("")
+            }
+            if fail.get() {
+                return json(#"{"subsonic-response":{"status":"failed","error":{"code":0,"message":"boom"}}}"#)
+            }
+            let id = request.formValues.first { $0.name == "id" }?.value ?? ""
+            return oneLineEnvelope(id)
+        }
+        defer { server.stop() }
+        let client = HTTPClient(log: HSLog { _, _ in })
+        defer { client.invalidate() }
+        let rest = RestClient(
+            connection: ServerConnection(address: server.baseURL, apiKey: "k", clientName: "c"),
+            http: client
+        )
+        let model = LyricsModel(rest: rest)
+        model.moved(current: "tr_1", ahead: nil)
+        await poll {
+            if case .lyrics = model.state { return true }
+            return false
+        }
+
+        fail.set(true)
+        model.forget(songID: "tr_1")
+        await poll {
+            server.requests.filter { $0.path.hasSuffix("/rest/getLyricsBySongId") }.count >= 2
+        }
+        try? await Task.sleep(for: .milliseconds(80))
+        if case .lyrics(let lyrics) = model.state {
+            #expect(lyrics.lines.first?.text == "Lyrics of tr_1")
+        } else {
+            Issue.record("the shown lyrics were replaced by a failure")
+        }
+    }
+
+    /// Forgetting a song while its first read is still running starts a fresh read and ignores the old answer.
+    @Test func forgetIgnoresAnOlderReadInFlight() async throws {
+        let changed = Locked(false)
+        let server = StubServer { request in
+            guard request.path.hasSuffix("/rest/getLyricsBySongId") else {
+                return restEnvelope("")
+            }
+            let id = request.formValues.first { $0.name == "id" }?.value ?? ""
+            let text = changed.get() ? "New lyrics of \(id)" : "Old lyrics of \(id)"
+            let body = "{\"subsonic-response\":{\"status\":\"ok\",\"lyricsList\":{\"structuredLyrics\":[{\"synced\":true,\"line\":[{\"start\":0,\"value\":\"\(text)\"}]}]}}}"
+            if changed.get() {
+                return json(body)
+            }
+            return StubResponse(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: .chunks([.init(Data(body.utf8), delay: .milliseconds(250))])
+            )
+        }
+        defer { server.stop() }
+        let client = HTTPClient(log: HSLog { _, _ in })
+        defer { client.invalidate() }
+        let rest = RestClient(
+            connection: ServerConnection(address: server.baseURL, apiKey: "k", clientName: "c"),
+            http: client
+        )
+        let model = LyricsModel(rest: rest)
+        model.moved(current: "tr_1", ahead: nil)
+        await poll {
+            server.requests.contains { $0.path.hasSuffix("/rest/getLyricsBySongId") }
+        }
+
+        changed.set(true)
+        model.forget(songID: "tr_1")
+        await poll {
+            if case .lyrics(let lyrics) = model.state {
+                return lyrics.lines.first?.text == "New lyrics of tr_1"
+            }
+            return false
+        }
+        // The older, slower answer must not replace the new one.
+        try? await Task.sleep(for: .milliseconds(400))
+        if case .lyrics(let lyrics) = model.state {
+            #expect(lyrics.lines.first?.text == "New lyrics of tr_1")
+        } else {
+            Issue.record("the new lyrics were lost")
         }
     }
 }

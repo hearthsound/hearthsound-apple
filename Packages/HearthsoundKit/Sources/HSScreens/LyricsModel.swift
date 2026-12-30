@@ -23,6 +23,14 @@ package final class LyricsModel {
     /// How many answers are remembered.
     private static let cacheLimit = 20
 
+    /// One lyrics request, shared by every waiter until it finishes.
+    private struct PendingRequest {
+        /// The request's sequence number, so an old request never clears a newer one.
+        let sequence: Int
+        /// The task resolving to the lyrics (nil for none) or the error.
+        let task: Task<Result<Lyrics?, HSError>, Never>
+    }
+
     /// What is remembered for one song.
     private enum Cached {
         /// The song's lyrics.
@@ -49,7 +57,8 @@ package final class LyricsModel {
     private var aheadID: String?
     private var cache: [String: Cached] = [:]
     private var rememberOrder: [String] = []
-    private var requests: [String: Task<Result<Lyrics?, HSError>, Never>] = [:]
+    private var requests: [String: PendingRequest] = [:]
+    private var requestSequence = 0
     private var displayTask: Task<Void, Never>?
     private var aheadTask: Task<Void, Never>?
 
@@ -106,12 +115,14 @@ package final class LyricsModel {
 
     /// Forgets one song's answer because its stored file changed, and reads the current song again.
     ///
-    /// What is shown stays until the new answer arrives.
+    /// What is shown stays until the new answer arrives, and an older request that is still
+    /// running is not shared or kept.
     ///
     /// - Parameter id: The song's client id.
     package func forget(songID id: String) {
         cache[id] = nil
         rememberOrder.removeAll { $0 == id }
+        requests[id] = nil
         if currentID == id {
             let request = requestLyrics(for: id)
             displayTask?.cancel()
@@ -122,6 +133,8 @@ package final class LyricsModel {
             }
         }
         if aheadID == id {
+            aheadTask?.cancel()
+            aheadTask = nil
             loadAhead(id, excluding: currentID)
         }
     }
@@ -132,8 +145,8 @@ package final class LyricsModel {
         displayTask = nil
         aheadTask?.cancel()
         aheadTask = nil
-        for task in requests.values {
-            task.cancel()
+        for request in requests.values {
+            request.task.cancel()
         }
         requests.removeAll()
         cache.removeAll()
@@ -198,6 +211,8 @@ package final class LyricsModel {
                 onUnauthorized?()
             }
             guard currentID == id else { return }
+            // Lyrics already on screen stay when reading them again fails.
+            if case .lyrics = state { return }
             state = .failed(error)
         }
     }
@@ -208,8 +223,10 @@ package final class LyricsModel {
     /// - Returns: A task resolving to the lyrics (nil for none) or the error.
     private func requestLyrics(for id: String) -> Task<Result<Lyrics?, HSError>, Never> {
         if let existing = requests[id] {
-            return existing
+            return existing.task
         }
+        requestSequence += 1
+        let sequence = requestSequence
         let rest = self.rest
         let task = Task { [weak self] in
             let result: Result<Lyrics?, HSError>
@@ -220,10 +237,12 @@ package final class LyricsModel {
             } catch {
                 result = .failure(.server(status: 0))
             }
-            self?.requests[id] = nil
+            if let self, self.requests[id]?.sequence == sequence {
+                self.requests[id] = nil
+            }
             return result
         }
-        requests[id] = task
+        requests[id] = PendingRequest(sequence: sequence, task: task)
         return task
     }
 
@@ -239,6 +258,6 @@ package final class LyricsModel {
         }
         rememberOrder.removeAll { $0 == id }
         rememberOrder.append(id)
-        cache[id] = lyrics.map(Cached.lyrics) ?? .none
+        cache[id] = lyrics.map(Cached.lyrics) ?? Cached.none
     }
 }

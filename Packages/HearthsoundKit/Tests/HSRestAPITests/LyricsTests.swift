@@ -108,6 +108,33 @@ struct LyricsRestTests {
         #expect(lyrics.lines.map(\.opensVerse) == [false, true])
     }
 
+    /// Lines with surrounding spaces are trimmed, as LRC files often write them.
+    @Test func linesAreTrimmed() async throws {
+        let body = """
+        {"subsonic-response":{"status":"ok","lyricsList":{"structuredLyrics":[{"synced":true,"line":[{"start":0,"value":" First synced line "},{"start":3000,"value":" Second synced line"}]},{"synced":false,"line":[{"value":" A plain line "},{"value":"  "},{"value":" Another plain line"}]}]}}}
+        """
+        let (rest, server, client) = lyricsClient(body)
+        defer {
+            server.stop()
+            client.invalidate()
+        }
+        let lyrics = try #require(try await rest.lyrics(id: "tr_1"))
+        #expect(lyrics.isSynced)
+        #expect(lyrics.lines.map(\.text) == ["First synced line", "Second synced line"])
+
+        let plainBody = """
+        {"subsonic-response":{"status":"ok","lyricsList":{"structuredLyrics":[{"synced":false,"line":[{"value":" A plain line "},{"value":"  "},{"value":" Another plain line"}]}]}}}
+        """
+        let (rest2, server2, client2) = lyricsClient(plainBody)
+        defer {
+            server2.stop()
+            client2.invalidate()
+        }
+        let plain = try #require(try await rest2.lyrics(id: "tr_1"))
+        #expect(plain.lines.map(\.text) == ["A plain line", "Another plain line"])
+        #expect(plain.lines.map(\.opensVerse) == [false, true])
+    }
+
     /// An empty list and error 70 (unknown song) are no lyrics.
     @Test func emptyListAndUnknownSongAreNil() async throws {
         let empty = #"{"subsonic-response":{"status":"ok","lyricsList":{"structuredLyrics":[]}}}"#
