@@ -237,6 +237,55 @@ package struct RestClient: Sendable {
         return SongLookup(song: song, file: file)
     }
 
+    /// Reads the lyrics of a song.
+    ///
+    /// The first synced document with lines wins, otherwise the first document with lines.
+    /// A song without lyrics, or an unknown song (error 70), has nil.
+    ///
+    /// - Parameter id: The song's client id (`tr_...`).
+    /// - Returns: The lyrics, or nil when the song has none.
+    package func lyrics(id: String) async throws -> Lyrics? {
+        let body: SubsonicBody
+        do {
+            body = try await send(connection.rest("getLyricsBySongId", [("id", id)]))
+        } catch let error as HSError where error == .notFound {
+            return nil
+        }
+        let entries = (body.lyricsList?.structuredLyrics ?? []).filter { !($0.line ?? []).isEmpty }
+        guard let entry = entries.first(where: { $0.synced == true }) ?? entries.first else {
+            return nil
+        }
+        return Self.lyrics(from: entry)
+    }
+
+    /// Builds the lyrics from one structured document of `getLyricsBySongId`.
+    ///
+    /// - Parameter entry: The document.
+    /// - Returns: The lyrics.
+    private static func lyrics(from entry: StructuredLyricsRow) -> Lyrics {
+        let offset = TimeInterval(entry.offset ?? 0) / 1000
+        let rows = entry.line ?? []
+        if entry.synced == true {
+            let lines = rows.enumerated().map { index, row in
+                let start = TimeInterval(row.start ?? 0) / 1000 - offset
+                return LyricsLine(id: index, text: row.value ?? "", start: max(0, start), opensVerse: false)
+            }
+            return Lyrics(isSynced: true, lines: lines)
+        }
+        var lines: [LyricsLine] = []
+        var opensVerse = false
+        for row in rows {
+            let text = row.value ?? ""
+            if text.trimmingCharacters(in: .whitespaces).isEmpty {
+                opensVerse = true
+                continue
+            }
+            lines.append(LyricsLine(id: lines.count, text: text, start: nil, opensVerse: opensVerse))
+            opensVerse = false
+        }
+        return Lyrics(isSynced: false, lines: lines)
+    }
+
     /// Reads the server's availability for the given ids.
     ///
     /// - Parameter ids: Track or album client ids.
@@ -850,6 +899,7 @@ private struct SubsonicBody: Decodable {
     let serverVersion: String?
     let error: SubsonicErrorBody?
     let song: ChildRow?
+    let lyricsList: LyricsContainer?
     let availabilities: AvailabilityContainer?
     let acquisitions: AcquisitionContainer?
     let serverInfo: ServerInfoPayload?
@@ -878,6 +928,24 @@ private struct SubsonicQuality: Decodable {
     let sampleRate: Int?
     let bitDepth: Int?
     let lossless: Bool?
+}
+
+/// The `lyricsList` member of `getLyricsBySongId`.
+private struct LyricsContainer: Decodable {
+    let structuredLyrics: [StructuredLyricsRow]?
+}
+
+/// One structured lyrics document of `getLyricsBySongId`.
+private struct StructuredLyricsRow: Decodable {
+    let synced: Bool?
+    let offset: Int?
+    let line: [LyricsLineRow]?
+}
+
+/// One line of a structured lyrics document.
+private struct LyricsLineRow: Decodable {
+    let start: Int?
+    let value: String?
 }
 
 /// The `availabilities` member of `hsGetAvailability`.

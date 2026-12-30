@@ -62,6 +62,8 @@ package final class SessionModel {
     package let actions: LibraryActions
     /// The Home shelves, layout and refreshes.
     package let home: HomeModel
+    /// The lyrics of the current song.
+    package let lyrics: LyricsModel
     /// A counter bumped after every debounced library change refresh.
     package private(set) var libraryRevision = 0
     /// A counter per entity id, bumped when the indexer stores more about it.
@@ -181,6 +183,14 @@ package final class SessionModel {
         self.events = EventStream(connection: connection, http: http, clock: clock, log: log)
         let home = HomeModel(store: library, sync: sync, clock: clock)
         self.home = home
+        let lyrics = LyricsModel(rest: rest)
+        self.lyrics = lyrics
+        lyrics.onUnauthorized = { [weak self] in
+            self?.openReauthentication()
+        }
+        playback.onQueueMoved = { [weak self] current, next in
+            self?.lyrics.moved(current: current?.id, ahead: next?.id)
+        }
 
         sync.onLibraryChanged = { [weak self] in
             guard let self else { return }
@@ -456,6 +466,7 @@ package final class SessionModel {
         reauthentication?.cancel()
         reauthentication = nil
         playback.shutdown()
+        lyrics.stop()
         sync.stop()
         home.stop()
         library.erase()
@@ -524,6 +535,7 @@ package final class SessionModel {
             startRefresh()
             sync.refreshAll()
             playback.drainPendingPlays()
+            lyrics.reconnected()
             Task { [weak self] in
                 await self?.home.refresh(includingRandom: false)
             }
@@ -545,6 +557,9 @@ package final class SessionModel {
                 list.value?.apply(event)
             }
             sync.apply(event)
+            if case .trackAvailability(let songID, let availability) = event, availability.isStored {
+                lyrics.forget(songID: songID)
+            }
             if case .entityUpdated(let id, let kind) = event, kind == "album" || kind == "artist" {
                 entityRevisions[id, default: 0] += 1
                 home.entityUpdated()
@@ -705,6 +720,7 @@ package final class SessionModel {
         rest = newRest
         sync.update(native: newNative, rest: newRest)
         actions.update(rest: newRest)
+        lyrics.updateRest(newRest)
         playback.updateConnection(newConnection)
         search.update(native: newNative, canAcquire: user.canAcquire)
         artwork = ArtworkLoader(

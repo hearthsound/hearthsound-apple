@@ -120,6 +120,8 @@ public final class PlaybackController: MediaCommandHandling {
     public private(set) var phase: Phase = .idle
     /// The current song position in seconds.
     public private(set) var position: TimeInterval = 0
+    /// When the position was last set, so the elapsed time can be followed between position events.
+    public private(set) var positionDate = Date()
     /// The current song's duration in seconds, when known.
     public private(set) var duration: TimeInterval?
     /// The received extent of a growing stream in seconds, when known.
@@ -1113,6 +1115,7 @@ public final class PlaybackController: MediaCommandHandling {
         streamRetryPosition = 0
         rawFallbackUsed = false
         position = 0
+        positionDate = Date()
         received = nil
         duration = song.duration
         file = nil
@@ -1330,6 +1333,7 @@ public final class PlaybackController: MediaCommandHandling {
         currentDelivery = delivery
         currentContentType = contentType
         position = timeBase + songPosition
+        positionDate = Date()
         cancelDeactivation()
         phase = playing ? .buffering : .paused
         publishNowPlaying()
@@ -1483,6 +1487,7 @@ public final class PlaybackController: MediaCommandHandling {
             scheduleDeactivation()
         case .position(let value, let receivedValue):
             position = value
+            positionDate = Date()
             received = receivedValue
             reporter.moved(token: token, position: value, duration: duration)
             if value > 0 {
@@ -1650,6 +1655,7 @@ public final class PlaybackController: MediaCommandHandling {
         rawFallbackUsed = false
         sourceRevision = connectionRevision
         position = 0
+        positionDate = Date()
         received = nil
         duration = song.song.duration
         if isPlayRequested {
@@ -1912,6 +1918,7 @@ public final class PlaybackController: MediaCommandHandling {
         guard isCurrent(expected) else { return }
         if ok {
             position = target
+            positionDate = Date()
             publishNowPlaying()
             return
         }
@@ -1927,6 +1934,7 @@ public final class PlaybackController: MediaCommandHandling {
                 guard isCurrent(expected) else { return }
                 if retryOK {
                     position = fallback
+                    positionDate = Date()
                     publishNowPlaying()
                 }
             }
@@ -2069,6 +2077,7 @@ public final class PlaybackController: MediaCommandHandling {
         currentContentType = nil
         phase = .idle
         position = 0
+        positionDate = Date()
         received = nil
         isPlayRequested = false
         publishNowPlaying()
