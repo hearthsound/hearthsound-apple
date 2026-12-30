@@ -48,7 +48,7 @@ enum HomeScene: String, PreviewScene {
 }
 
 #Preview("Customize Home") {
-    PreviewSession(chrome: .none, server: .silent, fill: Samples.filledHome) { session in
+    PreviewSession(server: .silent, fill: Samples.filledHome) { session in
         CustomizeHomeView(model: session.home)
     }
 }

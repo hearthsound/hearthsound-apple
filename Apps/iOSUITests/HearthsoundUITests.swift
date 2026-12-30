@@ -238,14 +238,15 @@ final class HearthsoundUITests: XCTestCase {
             "liked song did not show under Liked"
         )
 
-        // Switch on Most Played in Customize Home; it stays on after relaunch.
+        // Switch on Most Played in Customize Home, inside Settings; it stays on after relaunch.
         homeTab.tap()
         let homeBack = app.navigationBars.buttons.firstMatch
         if homeBack.waitForExistence(timeout: 5) {
             homeBack.tap()
         }
-        let customize = app.buttons["Customize Home"].firstMatch
-        XCTAssertTrue(scrollTo(customize, maxSwipes: 14), "Customize Home button missing")
+        accountButton.tap()
+        let customize = app.buttons["account.customizeHome"].firstMatch
+        XCTAssertTrue(customize.waitForExistence(timeout: 10), "Customize Home row missing")
         customize.tap()
         let mostPlayedSwitch = app.switches["Most Played"].firstMatch
         XCTAssertTrue(mostPlayedSwitch.waitForExistence(timeout: 10), "Most Played toggle missing")
@@ -262,6 +263,9 @@ final class HearthsoundUITests: XCTestCase {
             waitUntil(timeout: 5) { (mostPlayedSwitch.value as? String) == "1" },
             "Most Played toggle did not turn on"
         )
+        let settingsBack = app.navigationBars.buttons["Settings"].firstMatch
+        XCTAssertTrue(settingsBack.waitForExistence(timeout: 5), "Settings back button missing")
+        settingsBack.tap()
         let done = app.buttons["Done"].firstMatch
         XCTAssertTrue(done.waitForExistence(timeout: 5), "Done button missing")
         done.tap()
@@ -369,6 +373,57 @@ final class HearthsoundUITests: XCTestCase {
         )
         attach("16-mini-player-restored")
         signOut()
+    }
+
+    /// Tapping one album on an artist page opens only that album.
+    func testArtistAlbumOpensOnce() throws {
+        continueAfterFailure = false
+        guard let serverURL = environment("HS_URL"), !serverURL.isEmpty else {
+            XCTFail("HS_URL is not set")
+            return
+        }
+        let user = environment("HS_USER") ?? "admin"
+        let password = environment("HS_PASSWORD") ?? ""
+
+        app.launch()
+        ensureSignedIn(serverURL: serverURL, user: user, password: password)
+
+        search("Blue Band 2")
+        let artist = app.buttons.matching(
+            NSPredicate(format: "label BEGINSWITH 'Blue Band 2,'")
+        ).firstMatch
+        XCTAssertTrue(artist.waitForExistence(timeout: 15), "Blue Band 2 card missing")
+        artist.tap()
+
+        let album = app.buttons.matching(
+            NSPredicate(format: "label BEGINSWITH 'Grove Album 7'")
+        ).firstMatch
+        XCTAssertTrue(scrollTo(album, maxSwipes: 8), "Grove Album 7 card missing")
+        var drags = 0
+        while !album.isHittable && drags < 6 {
+            app.swipeUp(velocity: .fast)
+            drags += 1
+        }
+        XCTAssertTrue(album.isHittable, "Grove Album 7 card stayed off screen")
+        album.tap()
+
+        let albumBar = app.navigationBars["Album"]
+        XCTAssertTrue(albumBar.waitForExistence(timeout: 10), "album page did not open")
+        XCTAssertTrue(
+            app.staticTexts["Grove Album 7"].waitForExistence(timeout: 10),
+            "wrong album opened"
+        )
+        let back = albumBar.buttons["Artist"].firstMatch
+        XCTAssertTrue(back.exists, "album back button missing")
+        back.tap()
+        XCTAssertTrue(
+            app.navigationBars["Artist"].waitForExistence(timeout: 10),
+            "did not return to the artist page"
+        )
+        XCTAssertFalse(
+            app.navigationBars["Album"].exists,
+            "an album page still shows after going back"
+        )
     }
 
     // MARK: - Steps

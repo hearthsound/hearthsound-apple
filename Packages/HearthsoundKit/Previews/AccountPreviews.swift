@@ -22,7 +22,7 @@ enum AccountScene: String, PreviewScene {
     }
 }
 
-#Preview("Account", arguments: AccountScene.allCases) { scene in
+#Preview("Settings", arguments: AccountScene.allCases) { scene in
     PreviewSession(chrome: .none, server: .silent, prepare: { session, _ in
         await scene.prepare(session)
     }) { session in

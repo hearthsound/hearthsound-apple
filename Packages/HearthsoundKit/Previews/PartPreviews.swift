@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-// PartPreviews: the shared song rows in every state, the album, artist and playlist cards, and the design buttons.
+// PartPreviews: the shared song rows in every state, the album, artist and playlist cards, mosaics, the fetch progress
+// ring and the design buttons.
 import Foundation
 import HSDesign
 import HSEvents
@@ -184,6 +185,61 @@ private let rowsServer = PreviewServer.answering { request in
             }
             .padding()
         }
+    }
+}
+
+#Preview("Mosaics") {
+    PreviewSession(
+        chrome: .none,
+        server: .answering { _ in SampleServer.notFoundAnswer }
+    ) { session in
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                LazyVGrid(
+                    columns: [
+                        GridItem(.fixed(160), spacing: 16),
+                        GridItem(.fixed(160), spacing: 16),
+                    ],
+                    alignment: .leading,
+                    spacing: 16
+                ) {
+                    ForEach(0...4, id: \.self) { count in
+                        MosaicView(
+                            covers: Array(["al_1", "al_2", "al_3", "al_4"].prefix(count)),
+                            loader: session.artwork,
+                            pixelSize: 300,
+                            side: 160
+                        )
+                    }
+                }
+                HStack(alignment: .top, spacing: 16) {
+                    MosaicView(
+                        covers: ["al_missing", "al_1", "al_2", "al_3", "al_4"],
+                        loader: session.artwork,
+                        pixelSize: 300,
+                        side: 160
+                    )
+                    MosaicView(
+                        covers: ["al_1", "al_2", "al_3", "al_4"],
+                        loader: session.artwork,
+                        pixelSize: 300,
+                        side: 44
+                    )
+                }
+            }
+            .padding()
+        }
+    }
+}
+
+#Preview("Fetch Progress") {
+    PreviewSession(chrome: .none, server: .silent) { _ in
+        HStack(spacing: 16) {
+            ForEach([0, 42, 78, 100], id: \.self) { percent in
+                FetchProgressRing(percent: percent)
+            }
+        }
+        .padding()
     }
 }
 
