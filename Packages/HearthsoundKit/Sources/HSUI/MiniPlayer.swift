@@ -29,7 +29,7 @@ struct MiniPlayer: View {
                         symbol: "music.note",
                         loader: session.artwork,
                         pixelSize: 300,
-                        side: 44
+                        side: 32
                     )
                     .matchedTransitionSource(id: "player", in: namespace)
                     VStack(alignment: .leading, spacing: 2) {
@@ -55,24 +55,33 @@ struct MiniPlayer: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("mini.open")
 
-            Button {
-                session.playback.togglePlayPause()
-            } label: {
-                Image(systemName: session.playback.isPlayRequested ? "pause.fill" : "play.fill")
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(Text(playPauseLabel))
-            .accessibilityIdentifier("mini.playPause")
+            HStack(spacing: 0) {
+                Button {
+                    session.playback.togglePlayPause()
+                } label: {
+                    Image(systemName: session.playback.isPlayRequested ? "pause.fill" : "play.fill")
+                        .font(.title2)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(playPauseLabel))
+                .accessibilityIdentifier("mini.playPause")
 
-            Button {
-                session.playback.next()
-            } label: {
-                Image(systemName: "forward.fill")
+                Button {
+                    session.playback.next()
+                } label: {
+                    Image(systemName: "forward.fill")
+                        .font(.body)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text("Next", bundle: #bundle))
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(Text("Next", bundle: #bundle))
         }
-        .padding(.horizontal, 10)
+        .padding(.leading, 10)
+        .padding(.trailing, 4)
     }
 
     /// The play or pause accessibility label for the current request state.
