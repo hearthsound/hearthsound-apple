@@ -38,6 +38,7 @@ package final class SearchListModel {
     private let loadPage: @MainActor (String?) async throws -> SearchPage
     private var cursor: String?
     private var seen = Set<String>()
+    private var loadTask: Task<Void, Never>?
 
     /// Creates a paged list.
     ///
@@ -64,13 +65,31 @@ package final class SearchListModel {
     /// last attempt failed.
     package func loadNextIfNeeded() async {
         guard !isLoading, !isComplete, !failed else { return }
-        await load()
+        await runLoad()
     }
 
     /// Asks for the failed page again, keeping what is loaded.
     package func retry() async {
         failed = false
-        await load()
+        await runLoad()
+    }
+
+    /// Starts one load, or waits for the one already running.
+    ///
+    /// The load runs in a task the model owns, so a row that scrolls away and
+    /// cancels its own task does not cancel the page.
+    private func runLoad() async {
+        if let loadTask {
+            await loadTask.value
+            return
+        }
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.load()
+        }
+        loadTask = task
+        await task.value
+        loadTask = nil
     }
 
     /// Updates loaded rows from an optimistic change.
@@ -153,6 +172,10 @@ package final class SearchListModel {
             } else {
                 isComplete = true
             }
+        } catch let error as HSError where error == .cancelled {
+            // A cancelled request leaves the list as it was.
+        } catch is CancellationError {
+            // A cancelled request leaves the list as it was.
         } catch {
             failed = true
         }

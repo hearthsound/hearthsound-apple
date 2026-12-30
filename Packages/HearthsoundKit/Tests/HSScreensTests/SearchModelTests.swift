@@ -428,4 +428,56 @@ struct SearchListModelTests {
         model.apply(ServerEvent.trackAvailability(songID: "tr_1", availability: .local))
         #expect(model.songs[0].availability == .local)
     }
+
+    /// A cancelled page request leaves the list as it was instead of showing
+    /// a failure.
+    @MainActor
+    @Test func cancelledRequestIsNotAFailure() async {
+        let attempts = Locked(0)
+        let model = SearchListModel(kind: .tracks, query: "song") { _ in
+            let attempt = attempts.update { count -> Int in
+                count += 1
+                return count
+            }
+            if attempt == 1 {
+                throw HSError.cancelled
+            }
+            return SearchPage(
+                songs: [song("tr_1")],
+                albums: [],
+                artists: [],
+                scores: [:],
+                nextCursor: nil,
+                incomplete: false
+            )
+        }
+        await model.loadNextIfNeeded()
+        #expect(!model.failed)
+        #expect(model.songs.isEmpty)
+        await model.loadNextIfNeeded()
+        #expect(model.songs.map(\.id) == ["tr_1"])
+    }
+
+    /// A page load finishes even when the row that started it scrolls away
+    /// and cancels its task.
+    @MainActor
+    @Test func scrollingAwayDoesNotCancelThePage() async {
+        let model = SearchListModel(kind: .tracks, query: "song") { _ in
+            try await Task.sleep(for: .milliseconds(150))
+            return SearchPage(
+                songs: [song("tr_1")],
+                albums: [],
+                artists: [],
+                scores: [:],
+                nextCursor: nil,
+                incomplete: false
+            )
+        }
+        let caller = Task { await model.loadNextIfNeeded() }
+        await poll { model.isLoading }
+        caller.cancel()
+        await caller.value
+        #expect(model.songs.map(\.id) == ["tr_1"])
+        #expect(!model.failed)
+    }
 }
