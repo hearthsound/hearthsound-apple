@@ -520,6 +520,7 @@ public final class PlaybackController: MediaCommandHandling {
             guard generation == pickGeneration else { return .replaced }
             return failedLookup(.unreachable, songID: target.id)
         }
+        guard index(ofEntry: entry.id) != nil else { return .replaced }
         return beginPendingPick(plan: plan, songID: target.id, retry: retry)
     }
 
@@ -759,6 +760,7 @@ public final class PlaybackController: MediaCommandHandling {
         let insertAt = before.flatMap { target in remaining.firstIndex { $0.id == target } } ?? remaining.count
         var reordered = remaining
         reordered.insert(contentsOf: moving, at: insertAt)
+        guard reordered != upcoming else { return }
         queue.entries = Array(queue.entries[...current]) + reordered
         if let order = unshuffled {
             var restored = order.filter { !movingIDs.contains($0.id) }
@@ -794,8 +796,9 @@ public final class PlaybackController: MediaCommandHandling {
     /// - Parameter id: The entry's id.
     public func jump(to id: Int) {
         guard let index = index(ofEntry: id) else { return }
-        dropPendingPick()
+        pickGeneration += 1
         jumpToQueueIndex(index, readyMode: nil)
+        dropPendingPick()
     }
 
     /// Reports a changed queue, drops a pick whose entry left, withdraws a prepared song that no longer follows,

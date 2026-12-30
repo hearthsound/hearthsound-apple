@@ -82,44 +82,49 @@ struct PlayerView: View {
         }
     }
 
-    /// The landscape layout: the cover on the left, the rest on the right.
+    /// The landscape layout: a column on the left and the rest on the right.
     ///
-    /// With accessibility text sizes the right column scrolls, so the answers fit.
+    /// The left column holds the cover, or the queue when it is open; the right holds the header, the song
+    /// info and the controls. With accessibility text sizes the right column scrolls, so the answers fit.
     ///
     /// - Parameter song: The current song.
     /// - Returns: The layout.
+    @ViewBuilder
     private func landscapeLayout(_ song: Song) -> some View {
         GeometryReader { proxy in
-            let side = max(min(proxy.size.height - 48, proxy.size.width * 0.4), 100)
-            let draggable = !dynamicTypeSize.isAccessibilitySize
+            let column = min(proxy.size.width * 0.42, 360)
             HStack(spacing: 24) {
-                artwork(song, side: side, draggable: draggable)
+                if panel == .queue {
+                    QueueList(session: session)
+                } else {
+                    artwork(song, side: max(min(proxy.size.height - 48, proxy.size.width * 0.4), 100),
+                            draggable: !dynamicTypeSize.isAccessibilitySize)
+                }
                 if dynamicTypeSize.isAccessibilitySize {
                     ScrollView {
                         VStack(spacing: 10) {
                             header
                             if panel == .queue {
                                 compactHeader(song)
-                                QueueList(session: session)
-                                    .frame(minHeight: 220)
                             } else {
                                 info(song, draggable: false)
                             }
                             bottom(song)
                         }
                     }
+                    .frame(width: panel == .queue ? column : nil)
                 } else {
                     VStack(spacing: 10) {
                         header
                         if panel == .queue {
                             compactHeader(song)
-                            QueueList(session: session)
                         } else {
                             info(song)
-                            Spacer(minLength: 0)
                         }
+                        Spacer(minLength: 0)
                         bottom(song)
                     }
+                    .frame(width: panel == .queue ? column : nil)
                 }
             }
             .padding(.horizontal, 24)
@@ -179,10 +184,23 @@ struct PlayerView: View {
                     .font(.headline)
                     .lineLimit(1)
                     .accessibilityIdentifier("player.title")
-                Text(song.artistLine)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                if let failure = session.actions.failures[song.id] {
+                    Text(verbatim: failure.message)
+                        .font(.subheadline)
+                        .foregroundStyle(Color.hsFailed)
+                        .lineLimit(1)
+                } else if let status = session.playback.statusText {
+                    Text(verbatim: status)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .accessibilityIdentifier("player.status")
+                } else {
+                    Text(song.artistLine)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
             }
             Spacer(minLength: 8)
             likeButton(song)

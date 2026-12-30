@@ -78,7 +78,14 @@ struct QueueList: View {
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .onScrollPhaseChange { _, phase, _ in
-                isScrolling = phase.isScrolling
+                switch phase {
+                case .tracking, .interacting, .decelerating:
+                    isScrolling = true
+                case .idle, .animating:
+                    isScrolling = false
+                @unknown default:
+                    isScrolling = false
+                }
             }
             .reorderContainer(for: PlaybackController.QueueEntry.self) { difference in
                 let before: Int?
@@ -96,6 +103,11 @@ struct QueueList: View {
             .onChange(of: currentEntry?.id) { _, id in
                 if !isScrolling {
                     scroll(to: id, proxy: proxy, animated: true)
+                }
+            }
+            .onChange(of: playback.queue.currentIndex) { _, _ in
+                if !isScrolling {
+                    scroll(to: playback.queue.currentEntry?.id, proxy: proxy, animated: true)
                 }
             }
         }
@@ -131,6 +143,8 @@ struct QueueList: View {
                 } label: {
                     Text("Clear", bundle: #bundle)
                         .textCase(nil)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .accessibilityIdentifier("queue.clear")
             }

@@ -39,6 +39,26 @@ private func lookupCount(_ harness: PlaybackHarness, of id: String) -> Int {
     }.count
 }
 
+/// A `getSong` answer that arrives after a pause, with a stored flac or without a file.
+///
+/// - Parameters:
+///   - id: The song's client id.
+///   - stored: Whether the answer reports a stored file.
+/// - Returns: The delayed stub answer.
+private func slowSongResponse(id: String, stored: Bool) -> StubResponse {
+    let file = stored
+        ? "\"contentType\":\"audio/flac\",\"suffix\":\"flac\",\"size\":12345,\"hearthsound\":{\"availability\":\"local\",\"inLibrary\":true,\"quality\":{\"format\":\"flac\",\"bitrateKbps\":900,\"sampleRate\":44100,\"bitDepth\":16,\"lossless\":true}}"
+        : "\"contentType\":\"\",\"suffix\":\"\",\"size\":0,\"hearthsound\":{\"availability\":\"remote\",\"inLibrary\":false}"
+    let body = """
+    {"subsonic-response":{"status":"ok","song":{"id":"\(id)","title":"Song","duration":120,\(file)}}}
+    """
+    return StubResponse(
+        status: 200,
+        headers: ["Content-Type": "application/json"],
+        body: .chunks([.init(Data(body.utf8), delay: .milliseconds(300))])
+    )
+}
+
 /// The queue editing operations: Play Next, Play Last, remove, move, clear and jump.
 @Suite("Queue edits")
 struct QueueEditsTests {
@@ -220,22 +240,29 @@ struct QueueEditsTests {
             harness.controller.queue.entries.first { $0.song.id == song }?.id
         }
 
-        // Move d before c: it lands after the current entry a in the remembered order.
+        // A move that changes nothing leaves the remembered order alone.
         harness.controller.moveUpcoming([try #require(id("d"))], before: try #require(id("c")))
         #expect(harness.controller.queue.songs.map(\.id) == ["a", "d", "c", "b"])
         harness.controller.setShuffle(false)
-        #expect(harness.controller.queue.songs.map(\.id) == ["a", "d", "b", "c"])
+        #expect(harness.controller.queue.songs.map(\.id) == ["a", "b", "c", "d"])
+
+        // Move c before d while shuffled: c lands after the current entry a in the remembered order.
+        harness.controller.setShuffle(true)
+        #expect(harness.controller.queue.songs.map(\.id) == ["a", "d", "c", "b"])
+        harness.controller.moveUpcoming([try #require(id("c"))], before: try #require(id("d")))
+        #expect(harness.controller.queue.songs.map(\.id) == ["a", "c", "d", "b"])
+        harness.controller.setShuffle(false)
+        #expect(harness.controller.queue.songs.map(\.id) == ["a", "c", "b", "d"])
         #expect(harness.controller.queue.currentIndex == 0)
 
-        // Back in shuffle the remembered order is shuffled around a again.
+        // Back in shuffle the remembered order is shuffled around a again; moving d before c keeps
+        // its new neighbour in the remembered order.
         harness.controller.setShuffle(true)
-        #expect(harness.controller.queue.songs.map(\.id) == ["a", "c", "b", "d"])
-        // Moving c to the end puts it after d in the remembered order too.
-        let cID = try #require(id("c"))
-        harness.controller.moveUpcoming([cID], before: nil)
-        #expect(harness.controller.queue.songs.map(\.id) == ["a", "b", "d", "c"])
+        #expect(harness.controller.queue.songs.map(\.id) == ["a", "d", "b", "c"])
+        harness.controller.moveUpcoming([try #require(id("c"))], before: try #require(id("d")))
+        #expect(harness.controller.queue.songs.map(\.id) == ["a", "c", "d", "b"])
         harness.controller.setShuffle(false)
-        #expect(harness.controller.queue.songs.map(\.id) == ["a", "d", "c", "b"])
+        #expect(harness.controller.queue.songs.map(\.id) == ["a", "c", "b", "d"])
     }
 
     /// Clear removes everything after the current entry, in both orders, and the current song keeps playing.
@@ -352,5 +379,135 @@ struct QueueEditsTests {
         #expect(harness.controller.queue.songs.map(\.id) == ["tr_1", "tr_2", "tr_3", "tr_4"])
         try? await Task.sleep(for: .milliseconds(60))
         #expect(harness.engine.nextCalls.count == callsAfter)
+    }
+
+    /// A slow pick lookup that lands after a jump does not replace the jumped-to song.
+    @MainActor
+    @Test func jumpDuringSlowPickWins() async throws {
+        let harness = try PlaybackHarness { request in
+            if request.path.hasSuffix("/rest/getSong") {
+                let id = requestID(request) ?? ""
+                return id == "tr_2" ? slowSongResponse(id: id, stored: true) : songResponse(id: id, contentType: "audio/flac", suffix: "flac")
+            }
+            if request.path.hasSuffix("/rest/stream") {
+                return audioResponse()
+            }
+            return envelope("")
+        }
+        defer { harness.shutdown() }
+        let songs = [queueSong("tr_1"), queueSong("tr_2"), queueSong("tr_3")]
+        harness.controller.play([songs[0], songs[2]], startingAt: 0)
+        await poll { harness.engine.loadRecords.count == 1 }
+        let first = try #require(harness.engine.loadRecords.first)
+        harness.engine.emit(.playing, token: first.item.token)
+        await poll { harness.controller.phase == .playing }
+
+        // The car picks a new queue at tr_2; the lookup is slow.
+        let pickTask = Task {
+            await harness.controller.pick([queueSong("tr_2"), queueSong("tr_3")], startingAt: 0, shuffled: false, source: nil)
+        }
+        await poll {
+            harness.server.requests.contains { $0.path.hasSuffix("/rest/getSong") && requestID($0) == "tr_2" }
+        }
+        let cID = try #require(harness.controller.queue.entries.last).id
+        harness.controller.jump(to: cID)
+        let outcome = await pickTask.value
+        #expect(outcome == .replaced)
+        #expect(harness.controller.queue.current?.id == "tr_3")
+        try? await Task.sleep(for: .milliseconds(500))
+        #expect(harness.controller.queue.songs.map(\.id) == ["tr_1", "tr_3"])
+        #expect(harness.controller.queue.current?.id == "tr_3")
+        #expect(harness.engine.loadRecords.count == 2)
+    }
+
+    /// Jumping to the song a waiting pick is fetching does not abandon its download.
+    @MainActor
+    @Test func jumpToFetchedSongKeepsItsAcquisition() async throws {
+        let harness = try PlaybackHarness { request in
+            if request.path.hasSuffix("/rest/getSong") {
+                let id = requestID(request) ?? ""
+                if id == "tr_2" {
+                    return songResponse(id: id, contentType: "", suffix: "")
+                }
+                return songResponse(id: id, contentType: "audio/flac", suffix: "flac")
+            }
+            if request.path.hasSuffix("/rest/hsAcquire") {
+                return acquireResponse([
+                    #"{"id":"ac_2","targetId":"tr_2","state":"downloading","percent":10,"progressive":true}"#,
+                ])
+            }
+            if request.path.hasSuffix("/rest/stream") {
+                return audioResponse()
+            }
+            return envelope("")
+        }
+        defer { harness.shutdown() }
+        let songs = [queueSong("tr_1"), queueSong("tr_2")]
+        harness.controller.play(songs, startingAt: 0)
+        await poll { harness.engine.loadRecords.count == 1 }
+        let first = try #require(harness.engine.loadRecords.first)
+        harness.engine.emit(.playing, token: first.item.token)
+        await poll { harness.controller.phase == .playing }
+
+        // The car taps the remote song in the queue: the server starts fetching it.
+        let outcome = await harness.controller.pick(queueIndex: 1)
+        #expect(outcome == .fetching)
+        await poll {
+            if case .waiting(let acquisition) = harness.controller.pendingPick?.state {
+                return acquisition.id == "ac_2"
+            }
+            return false
+        }
+        let id2 = try #require(harness.controller.queue.entries.last).id
+
+        // The listener taps the same song in the phone's queue.
+        harness.controller.jump(to: id2)
+        try? await Task.sleep(for: .milliseconds(120))
+        #expect(harness.controller.pendingPick == nil)
+        #expect(!harness.server.requests.contains { $0.path.hasSuffix("/rest/hsAbandonAcquisition") })
+        #expect(harness.controller.queue.current?.id == "tr_2")
+    }
+
+    /// A pick of an entry removed while its lookup runs starts nothing.
+    @MainActor
+    @Test func removedEntryDuringPickLookupStartsNothing() async throws {
+        let harness = try PlaybackHarness { request in
+            if request.path.hasSuffix("/rest/getSong") {
+                let id = requestID(request) ?? ""
+                if id == "tr_2" {
+                    return slowSongResponse(id: id, stored: false)
+                }
+                return songResponse(id: id, contentType: "audio/flac", suffix: "flac")
+            }
+            if request.path.hasSuffix("/rest/hsAcquire") {
+                return acquireResponse([
+                    #"{"id":"ac_2","targetId":"tr_2","state":"searching"}"#,
+                ])
+            }
+            if request.path.hasSuffix("/rest/stream") {
+                return audioResponse()
+            }
+            return envelope("")
+        }
+        defer { harness.shutdown() }
+        let songs = [queueSong("tr_1"), queueSong("tr_2"), queueSong("tr_3")]
+        harness.controller.play(songs, startingAt: 0)
+        await poll { harness.engine.loadRecords.count == 1 }
+        let first = try #require(harness.engine.loadRecords.first)
+        harness.engine.emit(.playing, token: first.item.token)
+        await poll { harness.controller.phase == .playing }
+        let id2 = harness.controller.queue.entries[1].id
+
+        let pickTask = Task { await harness.controller.pick(queueIndex: 1) }
+        await poll {
+            harness.server.requests.contains { $0.path.hasSuffix("/rest/getSong") && requestID($0) == "tr_2" }
+        }
+        harness.controller.removeUpcoming([id2])
+        #expect(harness.controller.queue.songs.map(\.id) == ["tr_1", "tr_3"])
+        let outcome = await pickTask.value
+        #expect(outcome == .replaced)
+        try? await Task.sleep(for: .milliseconds(120))
+        #expect(harness.controller.pendingPick == nil)
+        #expect(!harness.server.requests.contains { $0.path.hasSuffix("/rest/hsAcquire") })
     }
 }
