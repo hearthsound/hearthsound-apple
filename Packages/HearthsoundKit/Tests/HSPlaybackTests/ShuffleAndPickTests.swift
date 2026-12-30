@@ -66,15 +66,15 @@ struct ShuffleAndPickTests {
         harness.controller.setShuffle(true)
         #expect(harness.controller.isShuffled)
         // The current entry (original index 2) stays first; the rest reverses.
-        #expect(harness.controller.queue.items.map(\.id) == ["tr_1", "tr_3", "tr_2", "tr_1"])
-        #expect(harness.controller.queue.items.map(\.title) == ["First Again", "Song tr_3", "Song tr_2", "First"])
+        #expect(harness.controller.queue.songs.map(\.id) == ["tr_1", "tr_3", "tr_2", "tr_1"])
+        #expect(harness.controller.queue.songs.map(\.title) == ["First Again", "Song tr_3", "Song tr_2", "First"])
         #expect(harness.controller.queue.currentIndex == 0)
         #expect(harness.engine.loadRecords.count == 1)
 
         // Turning shuffle off restores the order with the same entry playing.
         harness.controller.setShuffle(false)
         #expect(!harness.controller.isShuffled)
-        #expect(harness.controller.queue.items.map(\.title) == ["First", "Song tr_2", "First Again", "Song tr_3"])
+        #expect(harness.controller.queue.songs.map(\.title) == ["First", "Song tr_2", "First Again", "Song tr_3"])
         #expect(harness.controller.queue.currentIndex == 2)
         #expect(harness.engine.loadRecords.count == 1)
         #expect(harness.media.lastState?.song.title == "First Again")
@@ -119,7 +119,7 @@ struct ShuffleAndPickTests {
         harness.controller.setRepeatMode(.all)
         harness.controller.play(songs, startingAt: 0, shuffled: true)
         // Shuffled once: current first, the rest reversed.
-        #expect(harness.controller.queue.items.map(\.id) == ["tr_1", "tr_3", "tr_2"])
+        #expect(harness.controller.queue.songs.map(\.id) == ["tr_1", "tr_3", "tr_2"])
         await poll { harness.engine.loadRecords.count == 1 }
         var token = try #require(harness.engine.loadRecords.last).item.token
         harness.engine.emit(.playing, token: token)
@@ -138,7 +138,7 @@ struct ShuffleAndPickTests {
         harness.engine.emit(.ended, token: token)
         await poll { harness.engine.loadRecords.count == 4 }
         #expect(harness.controller.queue.currentIndex == 0)
-        #expect(harness.controller.queue.items.map(\.id) == ["tr_3", "tr_2", "tr_1"])
+        #expect(harness.controller.queue.songs.map(\.id) == ["tr_3", "tr_2", "tr_1"])
         let wrappedToken = try #require(harness.engine.loadRecords.last).item.token
         harness.engine.emit(.playing, token: wrappedToken)
         await poll { harness.controller.phase == .playing }
@@ -261,7 +261,7 @@ struct ShuffleAndPickTests {
         #expect(harness.controller.pendingPick?.songID == "tr_3")
         // The current song keeps playing and was never stopped.
         #expect(harness.controller.phase == .playing)
-        #expect(harness.controller.queue.items.map(\.id) == ["tr_1"])
+        #expect(harness.controller.queue.songs.map(\.id) == ["tr_1"])
         #expect(harness.engine.stopCount == stopsBefore)
         #expect(harness.media.lastState?.song.id == "tr_1")
         #expect(picked.get().isEmpty)
@@ -275,7 +275,7 @@ struct ShuffleAndPickTests {
         )))
         await poll { harness.engine.loadRecords.count == 2 }
         #expect(harness.controller.pendingPick == nil)
-        #expect(harness.controller.queue.items.map(\.id) == ["tr_1", "tr_3"])
+        #expect(harness.controller.queue.songs.map(\.id) == ["tr_1", "tr_3"])
         #expect(harness.controller.queue.currentIndex == 1)
         #expect(picked.get() == [.album("al_1")])
     }
@@ -330,7 +330,7 @@ struct ShuffleAndPickTests {
             return false
         }
         #expect(harness.controller.phase == .playing)
-        #expect(harness.controller.queue.items.map(\.id) == ["tr_1"])
+        #expect(harness.controller.queue.songs.map(\.id) == ["tr_1"])
         #expect(harness.media.lastState?.song.id == "tr_1")
 
         // Picking the same song again asks the server for a retry.
@@ -363,7 +363,7 @@ struct ShuffleAndPickTests {
         #expect(outcome == .failed(.acquisition(reason: .permissionDenied, detail: nil)))
         #expect(harness.controller.pendingPick?.isFailed == true)
         #expect(harness.controller.phase == .playing)
-        #expect(harness.controller.queue.items.map(\.id) == ["tr_1"])
+        #expect(harness.controller.queue.songs.map(\.id) == ["tr_1"])
     }
 
     /// Checks a newer pick drops the pending one and an unfinished pick returns replaced.
@@ -429,7 +429,7 @@ struct ShuffleAndPickTests {
             return false
         }
         #expect(harness.controller.pendingPick?.songID == "tr_4")
-        #expect(harness.controller.queue.items.map(\.id) == ["tr_1"])
+        #expect(harness.controller.queue.songs.map(\.id) == ["tr_1"])
         #expect(picked.get().isEmpty)
 
         // A newer pick of another song drops the waiting one.
@@ -450,7 +450,7 @@ struct ShuffleAndPickTests {
             harness.server.requests.contains { $0.path.hasSuffix("/rest/hsAbandonAcquisition") }
         }
         #expect(harness.controller.phase == .playing)
-        #expect(harness.controller.queue.items.map(\.id) == ["tr_1"])
+        #expect(harness.controller.queue.songs.map(\.id) == ["tr_1"])
     }
 
     /// Checks the end of the queue starts a waiting pick at once and asks for
@@ -500,7 +500,7 @@ struct ShuffleAndPickTests {
             }
             return false
         }
-        #expect(harness.controller.queue.items.map(\.id) == ["tr_3"])
+        #expect(harness.controller.queue.songs.map(\.id) == ["tr_3"])
         #expect(harness.controller.queue.currentIndex == 0)
         #expect(harness.controller.pendingPick == nil)
 
@@ -560,7 +560,7 @@ struct ShuffleAndPickTests {
             }
             return false
         }
-        #expect(harness.controller.queue.items.map(\.id) == ["tr_3"])
+        #expect(harness.controller.queue.songs.map(\.id) == ["tr_3"])
         #expect(harness.controller.queue.currentIndex == 0)
         #expect(harness.controller.pendingPick == nil)
 
@@ -627,7 +627,7 @@ struct ShuffleAndPickTests {
             }
             return false
         }
-        #expect(harness.controller.queue.items.map(\.id) == ["tr_3"])
+        #expect(harness.controller.queue.songs.map(\.id) == ["tr_3"])
         #expect(harness.controller.pendingPick == nil)
     }
 
@@ -682,7 +682,7 @@ struct ShuffleAndPickTests {
 
         harness.controller.next()
         await poll { harness.controller.phase == .paused }
-        #expect(harness.controller.queue.items.map(\.id) == ["tr_1"])
+        #expect(harness.controller.queue.songs.map(\.id) == ["tr_1"])
         #expect(harness.controller.pendingPick?.songID == "tr_3")
     }
 
@@ -751,7 +751,7 @@ struct ShuffleAndPickTests {
             state: .completed
         )))
         await poll { harness.engine.loadRecords.count == 2 }
-        #expect(harness.controller.queue.items.map(\.id) == ["tr_3"])
+        #expect(harness.controller.queue.songs.map(\.id) == ["tr_3"])
         #expect(harness.controller.queue.currentIndex == 0)
         #expect(harness.controller.pendingPick == nil)
         #expect(picked.get() == [.playlist("pl_1")])
@@ -893,7 +893,7 @@ struct ShuffleAndPickTests {
         let songs = [song("tr_1"), song("tr_2"), song("tr_3")]
         harness.controller.play(songs, startingAt: 0, shuffled: true)
         // Shuffled once: tr_1 first, the rest reversed.
-        #expect(harness.controller.queue.items.map(\.id) == ["tr_1", "tr_3", "tr_2"])
+        #expect(harness.controller.queue.songs.map(\.id) == ["tr_1", "tr_3", "tr_2"])
         await poll { harness.engine.loadRecords.count == 1 }
         let token = try #require(harness.engine.loadRecords.first).item.token
         harness.engine.emit(.playing, token: token)
@@ -904,7 +904,7 @@ struct ShuffleAndPickTests {
         #expect(stored == .started)
         await poll { harness.engine.loadRecords.count == 2 }
         #expect(harness.controller.queue.currentIndex == 2)
-        #expect(harness.controller.queue.items[2].id == "tr_2")
+        #expect(harness.controller.queue.entries[2].song.id == "tr_2")
         let secondToken = try #require(harness.engine.loadRecords.last).item.token
         harness.engine.emit(.playing, token: secondToken)
         await poll { harness.controller.phase == .playing }
@@ -921,7 +921,7 @@ struct ShuffleAndPickTests {
 
         // Shuffling off while it fetches keeps the pick on tr_3.
         harness.controller.setShuffle(false)
-        #expect(harness.controller.queue.items.map(\.id) == ["tr_1", "tr_2", "tr_3"])
+        #expect(harness.controller.queue.songs.map(\.id) == ["tr_1", "tr_2", "tr_3"])
         #expect(harness.controller.queue.currentIndex == 1)
         storedTarget.set(true)
         harness.controller.apply(.acquisitionUpdated(Acquisition(
@@ -931,7 +931,7 @@ struct ShuffleAndPickTests {
         )))
         await poll { harness.engine.loadRecords.count == 3 }
         #expect(harness.controller.queue.currentIndex == 2)
-        #expect(harness.controller.queue.items[2].id == "tr_3")
+        #expect(harness.controller.queue.entries[2].song.id == "tr_3")
         #expect(harness.controller.pendingPick == nil)
     }
 
@@ -945,20 +945,20 @@ struct ShuffleAndPickTests {
         let duplicate = Song(id: "tr_3", title: "Remote Again", availability: .remote)
         harness.controller.play([remote, song("tr_1"), duplicate], startingAt: 1, shuffled: true)
         // Shuffled once: the current song tr_1 first, the rest reversed.
-        #expect(harness.controller.queue.items.map(\.title) == ["Song tr_1", "Remote Again", "Remote"])
+        #expect(harness.controller.queue.songs.map(\.title) == ["Song tr_1", "Remote Again", "Remote"])
         await poll { harness.engine.loadRecords.count == 1 }
         let token = try #require(harness.engine.loadRecords.first).item.token
         harness.engine.emit(.playing, token: token)
         await poll { harness.controller.phase == .playing }
 
         harness.controller.apply(.trackAvailability(songID: "tr_3", availability: .local))
-        #expect(harness.controller.queue.items.map(\.availability) == [.local, .local, .local])
-        #expect(harness.controller.queue.items.map(\.title) == ["Song tr_1", "Remote Again", "Remote"])
+        #expect(harness.controller.queue.songs.map(\.availability) == [.local, .local, .local])
+        #expect(harness.controller.queue.songs.map(\.title) == ["Song tr_1", "Remote Again", "Remote"])
 
         // Turning shuffle off restores the original order with both copies updated.
         harness.controller.setShuffle(false)
-        #expect(harness.controller.queue.items.map(\.title) == ["Remote", "Song tr_1", "Remote Again"])
-        #expect(harness.controller.queue.items.map(\.availability) == [.local, .local, .local])
+        #expect(harness.controller.queue.songs.map(\.title) == ["Remote", "Song tr_1", "Remote Again"])
+        #expect(harness.controller.queue.songs.map(\.availability) == [.local, .local, .local])
         #expect(harness.controller.queue.currentIndex == 1)
     }
 
@@ -1009,7 +1009,7 @@ struct ShuffleAndPickTests {
             state: .completed
         )))
         await poll { harness.engine.loadRecords.count == 2 }
-        #expect(harness.controller.queue.items.map(\.id) == ["tr_3", "tr_4"])
-        #expect(harness.controller.queue.items.map(\.availability) == [.remote, .cached])
+        #expect(harness.controller.queue.songs.map(\.id) == ["tr_3", "tr_4"])
+        #expect(harness.controller.queue.songs.map(\.availability) == [.remote, .cached])
     }
 }

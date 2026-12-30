@@ -44,17 +44,60 @@ public final class PlaybackController: MediaCommandHandling {
         case playback(HSError)
     }
 
+    /// One entry in the queue, with an id that is never reused so the same song can appear twice.
+    public struct QueueEntry: Identifiable, Sendable, Equatable {
+        /// The entry's id, unique in the queue and never reused.
+        public let id: Int
+        /// The song the entry plays.
+        public var song: Song
+
+        /// Creates a queue entry.
+        ///
+        /// - Parameters:
+        ///   - id: The entry's id.
+        ///   - song: The song the entry plays.
+        public init(id: Int, song: Song) {
+            self.id = id
+            self.song = song
+        }
+    }
+
     /// The queue of songs and the current index.
     public struct Queue: Sendable, Equatable {
-        /// The songs in order.
-        public var items: [Song]
-        /// The index of the current song, when there is one.
+        /// The entries in order.
+        public var entries: [QueueEntry]
+        /// The index of the current entry, when there is one.
         public var currentIndex: Int?
 
         /// Creates a queue.
-        public init(items: [Song] = [], currentIndex: Int? = nil) {
-            self.items = items
+        ///
+        /// - Parameters:
+        ///   - entries: The entries in order.
+        ///   - currentIndex: The index of the current entry, when there is one.
+        public init(entries: [QueueEntry] = [], currentIndex: Int? = nil) {
+            self.entries = entries
             self.currentIndex = currentIndex
+        }
+
+        /// The songs in order.
+        public var songs: [Song] {
+            entries.map(\.song)
+        }
+
+        /// The entry that plays, or nil when none does.
+        public var currentEntry: QueueEntry? {
+            guard let currentIndex, entries.indices.contains(currentIndex) else { return nil }
+            return entries[currentIndex]
+        }
+
+        /// The song that plays, or nil when none does.
+        public var current: Song? {
+            currentEntry?.song
+        }
+
+        /// Whether the queue holds no entries.
+        public var isEmpty: Bool {
+            entries.isEmpty
         }
     }
 
@@ -100,6 +143,8 @@ public final class PlaybackController: MediaCommandHandling {
 
     /// Called when the server's description of a song was read, for the current song or the prepared next song.
     package var onSongRead: ((Song) -> Void)?
+    /// Called when the current song or the song after it changes, with both songs.
+    package var onQueueMoved: ((_ current: Song?, _ next: Song?) -> Void)?
     /// Called when the server rejects the API key during playback work.
     package var onUnauthorized: (() -> Void)?
     /// Called when a picked queue starts, with where it came from.
@@ -117,8 +162,8 @@ public final class PlaybackController: MediaCommandHandling {
     private struct PreparedSong {
         /// The token the prepared item carries in the engine.
         let token: Int
-        /// The queue index of the song.
-        let index: Int
+        /// The id of the queue entry the song was prepared for.
+        let entryID: Int
         /// The song the item plays.
         let song: Song
         /// The stored file the source was built from.
@@ -164,14 +209,15 @@ public final class PlaybackController: MediaCommandHandling {
 
     /// Where a pending pick starts when its song is playable.
     private enum PendingPlan {
-        /// Jump to this position in the unshuffled queue.
-        case queue(originalIndex: Int)
+        /// Jump to this queue entry.
+        case queue(entryID: Int)
         /// Start a new queue at this position in the given songs.
         case newQueue(songs: [Song], originalIndex: Int, shuffled: Bool, source: PlaySource?)
     }
 
-    private var original: [Song] = []
-    private var order: [Int] = []
+    /// The order shuffle replaced while it is on; nil without shuffle.
+    private var unshuffled: [QueueEntry]?
+    private var nextEntryID = 0
     private var pendingPlan: PendingPlan?
     private var pickGeneration = 0
     private var startReadyMode: AcquisitionService.Mode?
@@ -193,10 +239,10 @@ public final class PlaybackController: MediaCommandHandling {
     private var sessionActive = false
     private var wasPlayingBeforeInterruption = false
     private var prepared: PreparedSong?
-    private var preparingIndex: Int?
+    private var preparingEntryID: Int?
     private var prepareTask: Task<Void, Never>?
     private var withdrawnToken: Int?
-    private var refusedPreparation: Int?
+    private var refusedEntryID: Int?
     private var engineChain: Task<Void, Never>?
     private var resolveTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
@@ -332,14 +378,15 @@ public final class PlaybackController: MediaCommandHandling {
             savePlayerSettings()
         }
         let index = min(max(startingAt, 0), songs.count - 1)
-        original = songs
+        let entries = makeEntries(songs)
         if shuffled ?? isShuffled {
-            let rest = songs.indices.filter { $0 != index }
-            order = [index] + shuffleOrder(Array(rest))
-            queue = Queue(items: order.map { original[$0] }, currentIndex: 0)
+            unshuffled = entries
+            let rest = entries.indices.filter { $0 != index }
+            let shuffledRest = shuffleOrder(Array(rest)).map { entries[$0] }
+            queue = Queue(entries: [entries[index]] + shuffledRest, currentIndex: 0)
         } else {
-            order = Array(songs.indices)
-            queue = Queue(items: songs, currentIndex: index)
+            unshuffled = nil
+            queue = Queue(entries: entries, currentIndex: index)
         }
         origin = .picked
         skippedCount = 0
@@ -364,8 +411,7 @@ public final class PlaybackController: MediaCommandHandling {
         reshuffleQueue()
         savePlayerSettings()
         publishNowPlaying()
-        reportQueue()
-        upcomingChanged()
+        queueChanged()
     }
 
     /// Changes what plays at the end of a song.
@@ -434,18 +480,19 @@ public final class PlaybackController: MediaCommandHandling {
 
     /// Picks one song already in the queue and jumps to it.
     ///
-    /// The pick is remembered by the song's index in the unshuffled queue, so
-    /// shuffling while it is fetched does not change which song was picked.
+    /// The pick is remembered by the queue entry's id, so shuffling or
+    /// editing the queue while it is fetched does not change which song was
+    /// picked.
     ///
     /// - Parameter queueIndex: The song's index in the current queue order.
     /// - Returns: What happened to the pick.
     package func pick(queueIndex: Int) async -> PickOutcome {
-        guard queue.items.indices.contains(queueIndex), order.indices.contains(queueIndex) else {
+        guard queue.entries.indices.contains(queueIndex) else {
             return .failed(.playback(.notFound))
         }
-        let originalIndex = order[queueIndex]
-        let target = queue.items[queueIndex]
-        let plan = PendingPlan.queue(originalIndex: originalIndex)
+        let entry = queue.entries[queueIndex]
+        let target = entry.song
+        let plan = PendingPlan.queue(entryID: entry.id)
         if retargetWaitingPick(songID: target.id, plan: plan) {
             return .fetching
         }
@@ -462,9 +509,7 @@ public final class PlaybackController: MediaCommandHandling {
             let lookup = try await rest.song(id: target.id)
             guard generation == pickGeneration else { return .replaced }
             if lookup?.file != nil || phase == .idle {
-                guard let index = order.firstIndex(of: originalIndex),
-                      queue.items.indices.contains(index)
-                else { return .replaced }
+                guard let index = index(ofEntry: entry.id) else { return .replaced }
                 jumpToQueueIndex(index, readyMode: nil)
                 return .started
             }
@@ -572,10 +617,8 @@ public final class PlaybackController: MediaCommandHandling {
         pendingPlan = nil
         pendingAcquisition.clear()
         switch plan {
-        case .queue(let originalIndex):
-            guard let index = order.firstIndex(of: originalIndex),
-                  queue.items.indices.contains(index)
-            else { return }
+        case .queue(let entryID):
+            guard let index = index(ofEntry: entryID) else { return }
             jumpToQueueIndex(index, readyMode: mode)
         case .newQueue(let songs, let originalIndex, let shuffled, let source):
             startQueue(songs, startingAt: originalIndex, shuffled: shuffled, source: source, readyMode: mode)
@@ -593,7 +636,7 @@ public final class PlaybackController: MediaCommandHandling {
 
     /// Jumps to a song in the current queue and starts it.
     private func jumpToQueueIndex(_ index: Int, readyMode: AcquisitionService.Mode?) {
-        guard queue.items.indices.contains(index) else { return }
+        guard queue.entries.indices.contains(index) else { return }
         queue.currentIndex = index
         origin = .picked
         skippedCount = 0
@@ -603,21 +646,179 @@ public final class PlaybackController: MediaCommandHandling {
 
     /// Reorders the current queue for the current shuffle setting.
     private func reshuffleQueue() {
-        guard !original.isEmpty, order.count == original.count else { return }
-        let currentOriginal: Int? = {
-            guard let index = queue.currentIndex, order.indices.contains(index) else { return nil }
-            return order[index]
-        }()
-        if isShuffled {
-            let rest = original.indices.filter { $0 != currentOriginal }
-            order = (currentOriginal.map { [$0] } ?? []) + shuffleOrder(Array(rest))
-            queue.items = order.map { original[$0] }
-            queue.currentIndex = currentOriginal == nil ? nil : 0
-        } else {
-            order = Array(original.indices)
-            queue.items = original
-            queue.currentIndex = currentOriginal
+        guard !queue.entries.isEmpty else {
+            unshuffled = nil
+            return
         }
+        if isShuffled {
+            let current = queue.currentEntry
+            unshuffled = queue.entries
+            let rest = queue.entries.filter { $0.id != current?.id }
+            let shuffledRest = shuffleOrder(Array(rest.indices)).map { rest[$0] }
+            queue = Queue(
+                entries: (current.map { [$0] } ?? []) + shuffledRest,
+                currentIndex: current == nil ? nil : 0
+            )
+        } else {
+            let currentID = queue.currentEntry?.id
+            let restored = unshuffled ?? queue.entries
+            unshuffled = nil
+            let index: Int?
+            if let currentID {
+                if let found = restored.firstIndex(where: { $0.id == currentID }) {
+                    index = found
+                } else {
+                    index = min(max(queue.currentIndex ?? 0, 0), max(restored.count - 1, 0))
+                }
+            } else {
+                index = nil
+            }
+            queue = Queue(entries: restored, currentIndex: index)
+        }
+    }
+
+    // MARK: - Queue editing
+
+    /// Inserts songs right after the current entry, or starts them when nothing is queued.
+    ///
+    /// With shuffle on they join both the shuffled order and the order shuffle replaced.
+    ///
+    /// - Parameter songs: The songs to insert, in order.
+    public func playNext(_ songs: [Song]) {
+        guard !songs.isEmpty else { return }
+        guard let index = queue.currentIndex, queue.entries.indices.contains(index) else {
+            play(songs, startingAt: 0)
+            return
+        }
+        let added = makeEntries(songs)
+        queue.entries.insert(contentsOf: added, at: index + 1)
+        if let order = unshuffled {
+            let currentID = queue.entries[index].id
+            let at = order.firstIndex { $0.id == currentID }.map { $0 + 1 } ?? order.count
+            var updated = order
+            updated.insert(contentsOf: added, at: min(at, updated.count))
+            unshuffled = updated
+        }
+        queueChanged()
+    }
+
+    /// Appends songs to the end of the queue, or starts them when nothing is queued.
+    ///
+    /// - Parameter songs: The songs to append, in order.
+    public func playLast(_ songs: [Song]) {
+        guard !songs.isEmpty else { return }
+        if queue.entries.isEmpty {
+            play(songs, startingAt: 0)
+            return
+        }
+        let added = makeEntries(songs)
+        queue.entries.append(contentsOf: added)
+        if let order = unshuffled {
+            unshuffled = order + added
+        }
+        queueChanged()
+    }
+
+    /// Removes entries after the current one. Entries that are not after the current one are ignored.
+    ///
+    /// - Parameter ids: The ids of the entries to remove.
+    public func removeUpcoming(_ ids: [Int]) {
+        guard let current = queue.currentIndex, queue.entries.indices.contains(current) else { return }
+        let wanted = Set(ids)
+        let removed = Set(
+            queue.entries.indices
+                .filter { $0 > current && wanted.contains(queue.entries[$0].id) }
+                .map { queue.entries[$0].id }
+        )
+        guard !removed.isEmpty else { return }
+        queue.entries.removeAll { removed.contains($0.id) }
+        if let order = unshuffled {
+            unshuffled = order.filter { !removed.contains($0.id) }
+        }
+        queueChanged()
+    }
+
+    /// Moves upcoming entries together, keeping the current entry where it is.
+    ///
+    /// Entries that are not after the current one are ignored. In the order shuffle replaced, each moved
+    /// entry goes after the entry it now stands behind.
+    ///
+    /// - Parameters:
+    ///   - ids: The ids of the entries to move, in their current order.
+    ///   - before: The id of the upcoming entry they go before, or nil for the end of the queue.
+    public func moveUpcoming(_ ids: [Int], before: Int?) {
+        guard let current = queue.currentIndex, queue.entries.indices.contains(current) else { return }
+        let movingIDs = Set(ids)
+        let upcoming = Array(queue.entries[(current + 1)...])
+        let moving = upcoming.filter { movingIDs.contains($0.id) }
+        guard !moving.isEmpty else { return }
+        if let before {
+            guard !movingIDs.contains(before), upcoming.contains(where: { $0.id == before }) else { return }
+        }
+        let remaining = upcoming.filter { !movingIDs.contains($0.id) }
+        let insertAt = before.flatMap { target in remaining.firstIndex { $0.id == target } } ?? remaining.count
+        var reordered = remaining
+        reordered.insert(contentsOf: moving, at: insertAt)
+        queue.entries = Array(queue.entries[...current]) + reordered
+        if let order = unshuffled {
+            var restored = order.filter { !movingIDs.contains($0.id) }
+            for offset in reordered.indices where movingIDs.contains(reordered[offset].id) {
+                let entry = reordered[offset]
+                let predecessorID = offset > 0 ? reordered[offset - 1].id : queue.entries[current].id
+                if let at = restored.firstIndex(where: { $0.id == predecessorID }) {
+                    restored.insert(entry, at: at + 1)
+                } else {
+                    restored.append(entry)
+                }
+            }
+            unshuffled = restored
+        }
+        queueChanged()
+    }
+
+    /// Removes every entry after the current one; the current song keeps playing.
+    public func clearUpcoming() {
+        guard let current = queue.currentIndex, queue.entries.indices.contains(current),
+              current + 1 < queue.entries.count
+        else { return }
+        let removed = Set(queue.entries[(current + 1)...].map(\.id))
+        queue.entries = Array(queue.entries[...current])
+        if let order = unshuffled {
+            unshuffled = order.filter { !removed.contains($0.id) }
+        }
+        queueChanged()
+    }
+
+    /// Jumps to one entry of the queue and starts it at once.
+    ///
+    /// - Parameter id: The entry's id.
+    public func jump(to id: Int) {
+        guard let index = index(ofEntry: id) else { return }
+        dropPendingPick()
+        jumpToQueueIndex(index, readyMode: nil)
+    }
+
+    /// Reports a changed queue, drops a pick whose entry left, withdraws a prepared song that no longer follows,
+    /// prepares the next song and tells the listener what plays.
+    private func queueChanged() {
+        if case .queue(let entryID) = pendingPlan, index(ofEntry: entryID) == nil {
+            dropPendingPick()
+        }
+        let upcomingID = upcomingEntry?.id
+        if let song = prepared, song.entryID != upcomingID {
+            withdrawPrepared()
+        }
+        if let preparing = preparingEntryID, preparing != upcomingID {
+            prepareTask?.cancel()
+            prepareTask = nil
+            preparingEntryID = nil
+        }
+        if let refused = refusedEntryID, refused != upcomingID {
+            refusedEntryID = nil
+        }
+        prepareNextIfNeeded()
+        reportQueue()
+        notifyQueueMoved()
     }
 
     /// Saves the shuffle and repeat choices to the library store.
@@ -636,7 +837,7 @@ public final class PlaybackController: MediaCommandHandling {
 
     /// Resumes, retries or starts the current song.
     public func play() {
-        guard let index = queue.currentIndex, queue.items.indices.contains(index) else {
+        guard queue.currentIndex != nil, !queue.isEmpty else {
             return
         }
         switch phase {
@@ -686,11 +887,11 @@ public final class PlaybackController: MediaCommandHandling {
 
     /// Moves to the next song, or pauses at the end of the queue.
     public func next() {
-        guard !queue.items.isEmpty else { return }
+        guard !queue.entries.isEmpty else { return }
         origin = .advanced
         let current = queue.currentIndex ?? -1
         let nextIndex = current + 1
-        if nextIndex < queue.items.count {
+        if nextIndex < queue.entries.count {
             queue.currentIndex = nextIndex
             isPlayRequested = true
             startCurrentSong(acquisitionRetry: false)
@@ -710,22 +911,21 @@ public final class PlaybackController: MediaCommandHandling {
 
     /// Restarts the queue at its first song, reshuffling when shuffle is on.
     private func wrapToStart() {
-        guard !queue.items.isEmpty else { return }
+        guard !queue.entries.isEmpty else { return }
         if isShuffled {
-            order = shuffleOrder(Array(original.indices))
-            queue.items = order.map { original[$0] }
+            let pool = unshuffled ?? queue.entries
+            let reordered = shuffleOrder(Array(pool.indices)).map { pool[$0] }
+            queue = Queue(entries: reordered, currentIndex: 0)
         } else {
-            order = Array(original.indices)
-            queue.items = original
+            queue.currentIndex = 0
         }
-        queue.currentIndex = 0
         isPlayRequested = true
         startCurrentSong(acquisitionRetry: false)
     }
 
     /// Restarts the current song after three seconds, or moves to the previous one.
     public func previous() {
-        guard let index = queue.currentIndex, queue.items.indices.contains(index) else {
+        guard let index = queue.currentIndex, queue.entries.indices.contains(index) else {
             return
         }
         origin = .picked
@@ -753,7 +953,7 @@ public final class PlaybackController: MediaCommandHandling {
 
     /// Retries the current song, ignoring a failed acquisition's cooldown.
     public func retry() {
-        guard let index = queue.currentIndex, queue.items.indices.contains(index) else {
+        guard queue.currentEntry != nil else {
             return
         }
         origin = .picked
@@ -794,8 +994,8 @@ public final class PlaybackController: MediaCommandHandling {
         dropPendingPick()
         pickGeneration += 1
         queue = Queue()
-        original = []
-        order = []
+        unshuffled = nil
+        notifyQueueMoved()
         media.commands = nil
     }
 
@@ -817,27 +1017,9 @@ public final class PlaybackController: MediaCommandHandling {
     ///   - songID: The song's client id.
     private func updateAvailability(_ availability: Availability, songID: String) {
         let matches: (Song) -> Bool = { $0.id == songID && $0.availability != availability }
-        if original.contains(where: matches) {
-            for index in original.indices where matches(original[index]) {
-                original[index] = original[index].withAvailability(availability)
-            }
-        }
-        if queue.items.contains(where: matches) {
-            var items = queue.items
-            for index in items.indices where matches(items[index]) {
-                items[index] = items[index].withAvailability(availability)
-            }
-            queue.items = items
-        }
-        if case .newQueue(var songs, let originalIndex, let shuffled, let source) = pendingPlan,
-           songs.contains(where: matches) {
-            for index in songs.indices where matches(songs[index]) {
-                songs[index] = songs[index].withAvailability(availability)
-            }
-            pendingPlan = .newQueue(songs: songs, originalIndex: originalIndex, shuffled: shuffled, source: source)
-        }
+        mapSongs(matches) { $0.withAvailability(availability) }
         if availability.isStored {
-            refusedPreparation = nil
+            refusedEntryID = nil
             prepareNextIfNeeded()
             if let song = currentSong, song.id == songID, currentDelivery != nil,
                currentDelivery != .growing {
@@ -850,23 +1032,31 @@ public final class PlaybackController: MediaCommandHandling {
     ///
     /// - Parameter change: The change to apply.
     package func apply(_ change: EntityChange) {
-        let matches: (Song) -> Bool = { $0.id == change.id }
-        if original.contains(where: matches) {
-            for index in original.indices where matches(original[index]) {
-                original[index] = original[index].applying(change)
+        mapSongs({ $0.id == change.id }) { $0.applying(change) }
+    }
+
+    /// Applies a change to every copy of the matching songs in the queue, the shuffle order and a waiting pick.
+    ///
+    /// - Parameters:
+    ///   - matches: Whether a song is one of the copies.
+    ///   - transform: The change to apply to each copy.
+    private func mapSongs(_ matches: (Song) -> Bool, _ transform: (Song) -> Song) {
+        if queue.entries.contains(where: { matches($0.song) }) {
+            for index in queue.entries.indices where matches(queue.entries[index].song) {
+                queue.entries[index].song = transform(queue.entries[index].song)
             }
         }
-        if queue.items.contains(where: matches) {
-            var items = queue.items
-            for index in items.indices where matches(items[index]) {
-                items[index] = items[index].applying(change)
+        if let order = unshuffled, order.contains(where: { matches($0.song) }) {
+            var updated = order
+            for index in updated.indices where matches(updated[index].song) {
+                updated[index].song = transform(updated[index].song)
             }
-            queue.items = items
+            unshuffled = updated
         }
         if case .newQueue(var songs, let originalIndex, let shuffled, let source) = pendingPlan,
            songs.contains(where: matches) {
             for index in songs.indices where matches(songs[index]) {
-                songs[index] = songs[index].applying(change)
+                songs[index] = transform(songs[index])
             }
             pendingPlan = .newQueue(songs: songs, originalIndex: originalIndex, shuffled: shuffled, source: source)
         }
@@ -900,17 +1090,17 @@ public final class PlaybackController: MediaCommandHandling {
 
     /// Starts the current song with a fresh token.
     private func startCurrentSong(acquisitionRetry: Bool, readyMode: AcquisitionService.Mode? = nil) {
-        guard let index = queue.currentIndex, queue.items.indices.contains(index) else {
+        guard let entry = queue.currentEntry else {
             endPlayback()
             return
         }
-        let song = queue.items[index]
+        let song = entry.song
         reporter.finished(position: position)
         startReadyMode = readyMode
         token = nextToken()
         cancelTasks()
         forgetPrepared()
-        refusedPreparation = nil
+        refusedEntryID = nil
         acquisition.leave()
         currentSong = song
         currentDelivery = nil
@@ -930,6 +1120,7 @@ public final class PlaybackController: MediaCommandHandling {
         phase = .resolving
         publishNowPlaying()
         reportQueue()
+        notifyQueueMoved()
         let expected = token
         resolveTask = Task { [weak self] in
             await self?.resolve(song: song, token: expected)
@@ -1264,8 +1455,8 @@ public final class PlaybackController: MediaCommandHandling {
             prepared = nil
             prepareTask?.cancel()
             prepareTask = nil
-            preparingIndex = nil
-            refusedPreparation = song.index
+            preparingEntryID = nil
+            refusedEntryID = song.entryID
             return
         }
         guard event.token == token else { return }
@@ -1319,40 +1510,39 @@ public final class PlaybackController: MediaCommandHandling {
         return issuedTokens
     }
 
-    /// The queue index of the song that follows the current one, when one can be prepared.
-    private var upcomingIndex: Int? {
-        guard let index = queue.currentIndex, queue.items.indices.contains(index) else {
+    /// The queue entry that follows the current one, when one can be prepared.
+    private var upcomingEntry: QueueEntry? {
+        guard let index = queue.currentIndex, queue.entries.indices.contains(index) else {
             return nil
         }
         if repeatMode == .one {
-            return index
+            return queue.entries[index]
         }
-        if index + 1 < queue.items.count {
-            return index + 1
+        if index + 1 < queue.entries.count {
+            return queue.entries[index + 1]
         }
         if repeatMode == .all {
             // At the end the order is drawn again when shuffled, so nothing can be prepared.
-            return isShuffled ? nil : 0
+            return isShuffled ? nil : queue.entries[0]
         }
         return nil
     }
 
     /// Prepares the next song in the engine when the current song is near its end.
     private func prepareNextIfNeeded() {
-        guard currentSong != nil, let index = upcomingIndex else { return }
+        guard currentSong != nil, let entry = upcomingEntry else { return }
         guard currentDelivery == .raw || currentDelivery == .transcode else { return }
         guard let total = duration, total > 0 else { return }
         guard total - position <= Self.prepareLead else { return }
-        guard prepared?.index != index, preparingIndex != index, refusedPreparation != index else {
+        guard prepared?.entryID != entry.id, preparingEntryID != entry.id, refusedEntryID != entry.id else {
             return
         }
-        guard queue.items.indices.contains(index) else { return }
-        let song = queue.items[index]
+        let song = entry.song
         let preparedToken = nextToken()
-        preparingIndex = index
+        preparingEntryID = entry.id
         prepareTask?.cancel()
         prepareTask = Task { [weak self] in
-            await self?.prepare(song: song, index: index, token: preparedToken)
+            await self?.prepare(song: song, entryID: entry.id, token: preparedToken)
         }
     }
 
@@ -1360,31 +1550,31 @@ public final class PlaybackController: MediaCommandHandling {
     ///
     /// - Parameters:
     ///   - song: The song to prepare.
-    ///   - index: Its queue index.
+    ///   - entryID: The id of its queue entry.
     ///   - preparedToken: The token the engine reports when the song starts.
-    private func prepare(song: Song, index: Int, token preparedToken: Int) async {
+    private func prepare(song: Song, entryID: Int, token preparedToken: Int) async {
         do {
             let lookup = try await rest.song(id: song.id)
-            guard !Task.isCancelled, preparingIndex == index, upcomingIndex == index else { return }
+            guard !Task.isCancelled, preparingEntryID == entryID, upcomingEntry?.id == entryID else { return }
             if let row = lookup?.song {
                 onSongRead?(row)
             }
             guard let file = lookup?.file else {
-                preparingIndex = nil
+                preparingEntryID = nil
                 prepareTask = nil
-                refusedPreparation = index
+                refusedEntryID = entryID
                 return
             }
             let playable = try makeSource(for: file, songID: song.id, at: 0)
-            guard !Task.isCancelled, preparingIndex == index, upcomingIndex == index else {
+            guard !Task.isCancelled, preparingEntryID == entryID, upcomingEntry?.id == entryID else {
                 playable.source.close()
                 return
             }
-            preparingIndex = nil
+            preparingEntryID = nil
             prepareTask = nil
             prepared = PreparedSong(
                 token: preparedToken,
-                index: index,
+                entryID: entryID,
                 song: song,
                 file: file,
                 delivery: playable.delivery,
@@ -1401,18 +1591,18 @@ public final class PlaybackController: MediaCommandHandling {
                 await engine.setNext(item)
             }
         } catch let error as HSError {
-            guard !Task.isCancelled, preparingIndex == index else { return }
-            preparingIndex = nil
+            guard !Task.isCancelled, preparingEntryID == entryID else { return }
+            preparingEntryID = nil
             prepareTask = nil
             if error == .unauthorized {
                 onUnauthorized?()
             }
-            refusedPreparation = index
+            refusedEntryID = entryID
         } catch {
-            guard !Task.isCancelled, preparingIndex == index else { return }
-            preparingIndex = nil
+            guard !Task.isCancelled, preparingEntryID == entryID else { return }
+            preparingEntryID = nil
             prepareTask = nil
-            refusedPreparation = index
+            refusedEntryID = entryID
         }
     }
 
@@ -1428,16 +1618,23 @@ public final class PlaybackController: MediaCommandHandling {
 
     /// Takes over the prepared song that the engine started without a gap.
     private func adoptPrepared(_ song: PreparedSong) {
+        guard let index = index(ofEntry: song.entryID) else {
+            // The entry left the queue just before the engine started it: treat the old song as ended.
+            prepared = nil
+            preparingEntryID = nil
+            handleEnded(token: token)
+            return
+        }
         prepared = nil
-        preparingIndex = nil
+        preparingEntryID = nil
         prepareTask?.cancel()
         prepareTask = nil
-        refusedPreparation = nil
+        refusedEntryID = nil
         reporter.finished(position: duration ?? position)
         origin = .advanced
         skippedCount = 0
-        queue.currentIndex = song.index
-        let adopted = queue.items.indices.contains(song.index) ? queue.items[song.index] : song.song
+        queue.currentIndex = index
+        let adopted = queue.entries[index].song
         token = song.token
         currentSong = adopted
         currentDelivery = song.delivery
@@ -1458,6 +1655,7 @@ public final class PlaybackController: MediaCommandHandling {
         }
         publishNowPlaying()
         reportQueue()
+        notifyQueueMoved()
         prepareNextIfNeeded()
     }
 
@@ -1465,7 +1663,7 @@ public final class PlaybackController: MediaCommandHandling {
     private func forgetPrepared() {
         prepareTask?.cancel()
         prepareTask = nil
-        preparingIndex = nil
+        preparingEntryID = nil
         prepared = nil
         withdrawnToken = nil
     }
@@ -1474,7 +1672,7 @@ public final class PlaybackController: MediaCommandHandling {
     private func withdrawPrepared() {
         prepareTask?.cancel()
         prepareTask = nil
-        preparingIndex = nil
+        preparingEntryID = nil
         guard let song = prepared else { return }
         prepared = nil
         withdrawnToken = song.token
@@ -1486,8 +1684,9 @@ public final class PlaybackController: MediaCommandHandling {
     /// Withdraws the prepared song and prepares another after a change of the play order.
     private func upcomingChanged() {
         withdrawPrepared()
-        refusedPreparation = nil
+        refusedEntryID = nil
         prepareNextIfNeeded()
+        notifyQueueMoved()
     }
 
     /// Handles the end of a source.
@@ -1506,7 +1705,7 @@ public final class PlaybackController: MediaCommandHandling {
         if repeatMode == .one {
             isPlayRequested = true
             startCurrentSong(acquisitionRetry: false)
-        } else if let index = queue.currentIndex, index + 1 < queue.items.count {
+        } else if let index = queue.currentIndex, index + 1 < queue.entries.count {
             queue.currentIndex = index + 1
             isPlayRequested = true
             startCurrentSong(acquisitionRetry: false)
@@ -1870,6 +2069,7 @@ public final class PlaybackController: MediaCommandHandling {
         received = nil
         isPlayRequested = false
         publishNowPlaying()
+        notifyQueueMoved()
         cancelDeactivation()
         if sessionActive {
             sessionActive = false
@@ -1880,8 +2080,8 @@ public final class PlaybackController: MediaCommandHandling {
     /// Whether the queue has a song after the current one.
     private var hasNext: Bool {
         guard let index = queue.currentIndex else { return false }
-        if index + 1 < queue.items.count { return true }
-        return repeatMode == .all && queue.items.count > 1
+        if index + 1 < queue.entries.count { return true }
+        return repeatMode == .all && queue.entries.count > 1
     }
 
     /// Resumes a paused engine.
@@ -1911,14 +2111,12 @@ public final class PlaybackController: MediaCommandHandling {
     /// song, the next song or the waiting pick's song.
     private func abandonAcquisition(_ acquisitionID: String, songID: String) {
         guard !acquisitionID.isEmpty else { return }
-        let currentIndex = queue.currentIndex
-        let currentID = currentIndex.flatMap { index -> String? in
-            queue.items.indices.contains(index) ? queue.items[index].id : nil
-        }
-        let nextID = currentIndex.flatMap { index -> String? in
+        let currentID = queue.current?.id
+        let nextID: String? = {
+            guard let index = queue.currentIndex, queue.entries.indices.contains(index) else { return nil }
             let next = index + 1
-            return queue.items.indices.contains(next) ? queue.items[next].id : nil
-        }
+            return queue.entries.indices.contains(next) ? queue.entries[next].song.id : nil
+        }()
         let waitingID = pendingPick.flatMap { $0.isFailed ? nil : $0.songID }
         guard songID != currentID, songID != nextID, songID != waitingID else { return }
         let client = rest
@@ -1929,6 +2127,30 @@ public final class PlaybackController: MediaCommandHandling {
 
     // MARK: - Helpers
 
+    /// Builds queue entries with fresh ids for songs.
+    ///
+    /// - Parameter songs: The songs in order.
+    /// - Returns: One entry per song, each with an id never used before.
+    private func makeEntries(_ songs: [Song]) -> [QueueEntry] {
+        songs.map { song in
+            nextEntryID += 1
+            return QueueEntry(id: nextEntryID, song: song)
+        }
+    }
+
+    /// The index of a queue entry, when it is still in the queue.
+    ///
+    /// - Parameter id: The entry's id.
+    /// - Returns: Its index, or nil when it left the queue.
+    private func index(ofEntry id: Int) -> Int? {
+        queue.entries.firstIndex { $0.id == id }
+    }
+
+    /// Tells the listener which song plays now and which one follows it.
+    private func notifyQueueMoved() {
+        onQueueMoved?(queue.current, upcomingEntry?.song)
+    }
+
     /// Whether a generation token still belongs to the current song.
     private func isCurrent(_ expected: Int) -> Bool {
         expected == token && currentSong != nil
@@ -1936,12 +2158,12 @@ public final class PlaybackController: MediaCommandHandling {
 
     /// Declares the current and upcoming songs of the queue to the server.
     private func reportQueue() {
-        guard let index = queue.currentIndex, queue.items.indices.contains(index) else {
+        guard let index = queue.currentIndex, queue.entries.indices.contains(index) else {
             reporter.queueChanged(current: nil, next: [])
             return
         }
-        let current = queue.items[index].id
-        let following = queue.items[(index + 1)...].map(\.id)
+        let current = queue.entries[index].song.id
+        let following = queue.entries[(index + 1)...].map(\.song.id)
         reporter.queueChanged(current: current, next: following)
     }
 

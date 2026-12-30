@@ -190,10 +190,7 @@ extension Availability {
 extension PlaybackController {
     /// The current song in the queue, when there is one.
     var currentQueueSong: Song? {
-        guard let index = queue.currentIndex, queue.items.indices.contains(index) else {
-            return nil
-        }
-        return queue.items[index]
+        queue.current
     }
 
     /// The localized status line for the current phase, or nil while playing,

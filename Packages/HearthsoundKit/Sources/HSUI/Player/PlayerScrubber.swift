@@ -13,7 +13,7 @@ struct PlayerScrubber: View {
     let session: SessionModel
 
     @State private var scrubPosition: TimeInterval?
-    @State private var scrubSongID: String?
+    @State private var scrubEntryID: Int?
 
     /// The slider and its time labels.
     var body: some View {
@@ -37,14 +37,14 @@ struct PlayerScrubber: View {
                 },
                 onEditingChanged: { editing in
                     if editing {
-                        scrubSongID = playback.currentQueueSong?.id
+                        scrubEntryID = playback.queue.currentEntry?.id
                         scrubPosition = min(playback.position, upper)
                     } else {
-                        if let target = scrubPosition, scrubSongID == playback.currentQueueSong?.id {
+                        if let target = scrubPosition, scrubEntryID == playback.queue.currentEntry?.id {
                             playback.seek(to: target)
                         }
                         scrubPosition = nil
-                        scrubSongID = nil
+                        scrubEntryID = nil
                     }
                 }
             )
@@ -70,9 +70,9 @@ struct PlayerScrubber: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .onChange(of: playback.currentQueueSong?.id) { _, _ in
+        .onChange(of: playback.queue.currentEntry?.id) { _, _ in
             scrubPosition = nil
-            scrubSongID = nil
+            scrubEntryID = nil
         }
         .onChange(of: isInteractive(playback)) { _, interactive in
             if !interactive {

@@ -1445,11 +1445,11 @@ struct PlaybackControllerTests {
         harness.controller.play(songs, startingAt: 0)
         await poll { harness.engine.loadRecords.count == 1 }
         harness.controller.apply(EntityChange(id: "tr_1", feedback: Feedback(isLiked: true), inLibrary: false))
-        #expect(harness.controller.queue.items[0].feedback.isLiked)
-        #expect(harness.controller.queue.items[2].feedback.isLiked)
-        #expect(!harness.controller.queue.items[0].inLibrary)
-        #expect(!harness.controller.queue.items[1].feedback.isLiked)
-        #expect(harness.controller.queue.items[1].inLibrary)
+        #expect(harness.controller.queue.entries[0].song.feedback.isLiked)
+        #expect(harness.controller.queue.entries[2].song.feedback.isLiked)
+        #expect(!harness.controller.queue.entries[0].song.inLibrary)
+        #expect(!harness.controller.queue.entries[1].song.feedback.isLiked)
+        #expect(harness.controller.queue.entries[1].song.inLibrary)
     }
 
     /// The next song is prepared at 30 seconds left and not at 31.

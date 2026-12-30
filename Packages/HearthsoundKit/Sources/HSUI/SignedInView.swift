@@ -147,7 +147,7 @@ struct SignedInView: View {
                 }
             }
         }
-        .tabViewBottomAccessory(isEnabled: !session.playback.queue.items.isEmpty) {
+        .tabViewBottomAccessory(isEnabled: !session.playback.queue.isEmpty) {
             if let song = session.playback.currentQueueSong {
                 MiniPlayer(session: session, song: song, namespace: playerNamespace)
             }
@@ -226,7 +226,7 @@ struct SignedInView: View {
                 router.showsPlayer
                     && session.reauthentication == nil
                     && !session.requiresUpdate
-                    && !session.playback.queue.items.isEmpty
+                    && !session.playback.queue.isEmpty
             },
             set: { router.showsPlayer = $0 }
         )

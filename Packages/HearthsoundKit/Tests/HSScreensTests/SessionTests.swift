@@ -271,7 +271,7 @@ struct SessionTests {
         #expect(called.get())
         #expect(notice.get() == nil)
         #expect(harness.server.requests.contains { $0.path == "/api/v1/me/api-keys/ak_1" })
-        #expect(session.playback.queue.items.isEmpty)
+        #expect(session.playback.queue.isEmpty)
         #expect(session.playback.queue.currentIndex == nil)
         #expect(harness.media.commands == nil)
 
@@ -861,10 +861,10 @@ struct SessionTests {
         let token = try #require(harness.engine.loadRecords.first).item.token
         harness.engine.emit(.playing, token: token)
         await poll { session.playback.phase == .playing }
-        #expect(session.playback.queue.items.first?.feedback.isLiked == false)
+        #expect(session.playback.queue.songs.first?.feedback.isLiked == false)
 
         session.actions.toggleLike(id: "tr_1", feedback: Feedback())
-        #expect(session.playback.queue.items.first?.feedback.isLiked == true)
+        #expect(session.playback.queue.songs.first?.feedback.isLiked == true)
 
         let stale = Song(
             id: "tr_1",
@@ -876,15 +876,15 @@ struct SessionTests {
             feedback: Feedback()
         )
         session.playback.onSongRead?(stale)
-        #expect(session.playback.queue.items.first?.feedback.isLiked == true)
+        #expect(session.playback.queue.songs.first?.feedback.isLiked == true)
 
         await poll { harness.server.requests.contains { $0.path.hasSuffix("/rest/hsSetFeedback") } }
         session.playback.onSongRead?(stale)
-        #expect(session.playback.queue.items.first?.feedback.isLiked == true)
+        #expect(session.playback.queue.songs.first?.feedback.isLiked == true)
 
         harness.clock.advance(by: .seconds(5.5))
         await poll { session.actions.isSettled("tr_1") }
         session.playback.onSongRead?(stale)
-        #expect(session.playback.queue.items.first?.feedback.isLiked == false)
+        #expect(session.playback.queue.songs.first?.feedback.isLiked == false)
     }
 }

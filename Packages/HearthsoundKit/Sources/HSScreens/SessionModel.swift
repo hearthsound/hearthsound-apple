@@ -196,7 +196,7 @@ package final class SessionModel {
         }
         playback.onSongRead = { [weak self] song in
             guard let self, self.actions.isSettled(song.id) else { return }
-            guard let queued = self.playback.queue.items.first(where: { $0.id == song.id }) else {
+            guard let queued = self.playback.queue.songs.first(where: { $0.id == song.id }) else {
                 return
             }
             if queued.feedback != song.feedback || queued.inLibrary != song.inLibrary {
