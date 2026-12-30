@@ -1412,6 +1412,258 @@ struct PlaybackControllerTests {
         #expect(second.phase == .paused)
     }
 
+    // MARK: - Switching to a better file
+
+    /// The upgrade event for a growing stream looks the song up and hands the stored file to the engine with the shift.
+    /// The quality label waits for the engine to report that the better file is heard.
+    @MainActor
+    @Test func upgradeSwitchesAGrowingStreamToTheStoredFileOnceHeard() async throws {
+        let stored = Locked(false)
+        let harness = try PlaybackHarness { request in
+            if request.path.hasSuffix("/rest/getSong") {
+                let id = requestID(request) ?? ""
+                if id == "tr_1", stored.get() {
+                    return songResponse(id: id, contentType: "audio/flac", suffix: "flac", duration: 180)
+                }
+                return songResponse(id: id, contentType: "", suffix: "")
+            }
+            if request.path.hasSuffix("/rest/hsAcquire") {
+                return acquireResponse([
+                    #"{"id":"ac_g","targetId":"tr_1","state":"downloading","percent":10,"progressive":true}"#,
+                ])
+            }
+            if request.path.hasSuffix("/rest/stream") {
+                return audioResponse()
+            }
+            return envelope("")
+        }
+        defer { harness.shutdown() }
+        let song = Song(id: "tr_1", title: "Growing", artists: [], duration: 180, availability: .acquiring)
+        harness.controller.play([song], startingAt: 0)
+        await poll { harness.engine.loadRecords.count == 1 }
+        let load = try #require(harness.engine.loadRecords.first)
+        harness.engine.emit(.playing, token: load.item.token)
+        await poll { harness.controller.phase == .playing }
+        harness.engine.emit(.position(5, received: 30), token: load.item.token)
+        await poll { harness.controller.received == 30 }
+        #expect(harness.controller.isGrowingStream)
+
+        stored.set(true)
+        harness.controller.apply(.trackUpgraded(songID: "tr_1", shift: -0.25, contentType: "audio/flac"))
+        await poll { harness.engine.replaceCalls.count == 1 }
+        let call = try #require(harness.engine.replaceCalls.first)
+        #expect(call.shift == -0.25)
+        #expect(call.item.token == load.item.token)
+        #expect(call.item.contentType == "audio/flac")
+        #expect(call.item.timeBase == 0)
+        try? await Task.sleep(for: .milliseconds(60))
+        #expect(harness.controller.file == nil, "the quality label appeared before the better file was heard")
+        #expect(harness.controller.isGrowingStream)
+
+        harness.engine.emit(.replaced, token: load.item.token)
+        await poll { harness.controller.file != nil }
+        #expect(harness.controller.file?.quality?.format == "flac")
+        #expect(!harness.controller.isGrowingStream)
+        #expect(harness.controller.received == nil)
+        #expect(harness.controller.phase == .playing)
+        #expect(harness.engine.replaceCalls.count == 1, "the same upgrade was applied twice")
+        #expect(harness.media.lastState?.song.id == "tr_1")
+    }
+
+    /// A better file that would still need a transcode is not switched to.
+    @MainActor
+    @Test func upgradeToATranscodedFileLeavesTheGrowingStream() async throws {
+        let stored = Locked(false)
+        let harness = try PlaybackHarness { request in
+            if request.path.hasSuffix("/rest/getSong") {
+                let id = requestID(request) ?? ""
+                if id == "tr_1", stored.get() {
+                    return songResponse(id: id, contentType: "audio/wavpack", suffix: "wv", duration: 180)
+                }
+                return songResponse(id: id, contentType: "", suffix: "")
+            }
+            if request.path.hasSuffix("/rest/hsAcquire") {
+                return acquireResponse([
+                    #"{"id":"ac_g","targetId":"tr_1","state":"downloading","percent":10,"progressive":true}"#,
+                ])
+            }
+            if request.path.hasSuffix("/rest/stream") {
+                return audioResponse()
+            }
+            return envelope("")
+        }
+        defer { harness.shutdown() }
+        let song = Song(id: "tr_1", title: "Growing", artists: [], duration: 180, availability: .acquiring)
+        harness.controller.play([song], startingAt: 0)
+        await poll { harness.engine.loadRecords.count == 1 }
+        let load = try #require(harness.engine.loadRecords.first)
+        harness.engine.emit(.playing, token: load.item.token)
+        await poll { harness.controller.phase == .playing }
+        let lookupsBefore = harness.server.requests.filter { $0.path.hasSuffix("/rest/getSong") }.count
+
+        stored.set(true)
+        harness.controller.apply(.trackUpgraded(songID: "tr_1", shift: 0, contentType: "audio/wavpack"))
+        await poll {
+            harness.server.requests.filter { $0.path.hasSuffix("/rest/getSong") }.count > lookupsBefore
+        }
+        try? await Task.sleep(for: .milliseconds(80))
+        #expect(harness.engine.replaceCalls.isEmpty)
+        #expect(harness.controller.isGrowingStream)
+        #expect(harness.controller.phase == .playing)
+    }
+
+    /// The same path serves a stored song the server upgrades to another raw file.
+    @MainActor
+    @Test func upgradeOfThePlayingStoredSongSwitchesToTheBetterFile() async throws {
+        let upgraded = Locked(false)
+        let harness = try PlaybackHarness { request in
+            if request.path.hasSuffix("/rest/getSong") {
+                let id = requestID(request) ?? ""
+                if upgraded.get() {
+                    return songResponse(id: id, contentType: "audio/mpeg", suffix: "mp3")
+                }
+                return songResponse(id: id, contentType: "audio/flac", suffix: "flac")
+            }
+            if request.path.hasSuffix("/rest/stream") {
+                return audioResponse()
+            }
+            return envelope("")
+        }
+        defer { harness.shutdown() }
+        let song = Song(id: "tr_1", title: "Stored", artists: [], duration: 120, availability: .local)
+        harness.controller.play([song], startingAt: 0)
+        await poll { harness.engine.loadRecords.count == 1 }
+        let load = try #require(harness.engine.loadRecords.first)
+        harness.engine.emit(.playing, token: load.item.token)
+        await poll { harness.controller.phase == .playing }
+        #expect(harness.controller.file?.quality?.format == "flac")
+
+        upgraded.set(true)
+        harness.controller.apply(.trackUpgraded(songID: "tr_1", shift: 0, contentType: "audio/mpeg"))
+        await poll { harness.engine.replaceCalls.count == 1 }
+        let call = try #require(harness.engine.replaceCalls.first)
+        #expect(call.item.token == load.item.token)
+        #expect(call.item.contentType == "audio/mpeg")
+        #expect(harness.controller.file?.quality?.format == "flac", "the label changed before the better file was heard")
+
+        harness.engine.emit(.replaced, token: load.item.token)
+        await poll { harness.controller.file?.quality?.format == "mp3" }
+        #expect(harness.controller.phase == .playing)
+    }
+
+    /// An upgrade of a song that is not the current one leaves playback alone.
+    @MainActor
+    @Test func upgradeOfAnotherSongLeavesPlaybackAlone() async throws {
+        let stored = Locked(false)
+        let harness = try PlaybackHarness { request in
+            if request.path.hasSuffix("/rest/getSong") {
+                let id = requestID(request) ?? ""
+                if id == "tr_1", stored.get() {
+                    return songResponse(id: id, contentType: "audio/flac", suffix: "flac", duration: 180)
+                }
+                return songResponse(id: id, contentType: "", suffix: "")
+            }
+            if request.path.hasSuffix("/rest/hsAcquire") {
+                return acquireResponse([
+                    #"{"id":"ac_g","targetId":"tr_1","state":"downloading","percent":10,"progressive":true}"#,
+                ])
+            }
+            if request.path.hasSuffix("/rest/stream") {
+                return audioResponse()
+            }
+            return envelope("")
+        }
+        defer { harness.shutdown() }
+        let song = Song(id: "tr_1", title: "Growing", artists: [], duration: 180, availability: .acquiring)
+        harness.controller.play([song], startingAt: 0)
+        await poll { harness.engine.loadRecords.count == 1 }
+        let load = try #require(harness.engine.loadRecords.first)
+        harness.engine.emit(.playing, token: load.item.token)
+        await poll { harness.controller.phase == .playing }
+        let lookupsBefore = harness.server.requests.filter { $0.path.hasSuffix("/rest/getSong") }.count
+
+        stored.set(true)
+        harness.controller.apply(.trackUpgraded(songID: "tr_other", shift: 0, contentType: "audio/flac"))
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(harness.engine.replaceCalls.isEmpty)
+        let lookupsAfter = harness.server.requests.filter { $0.path.hasSuffix("/rest/getSong") }.count
+        #expect(lookupsAfter == lookupsBefore, "another song's upgrade looked the current song up")
+    }
+
+    /// An upgrade of the prepared next song withdraws it and prepares it again from the new file.
+    @MainActor
+    @Test func upgradeOfThePreparedNextSongPreparesItAgain() async throws {
+        let harness = try PlaybackHarness(handler: storedSongsHandler())
+        defer { harness.shutdown() }
+        let songs = [
+            Song(id: "tr_1", title: "One", artists: [], duration: 120, availability: .local),
+            Song(id: "tr_2", title: "Two", artists: [], duration: 100, availability: .local),
+        ]
+        harness.controller.play(songs, startingAt: 0)
+        await poll { harness.engine.loadRecords.count == 1 }
+        let first = try #require(harness.engine.loadRecords.first)
+        harness.engine.emit(.playing, token: first.item.token)
+        await poll { harness.controller.phase == .playing }
+        harness.engine.emit(.position(90, received: nil), token: first.item.token)
+        await poll { harness.engine.nextCalls.count == 1 }
+        let prepared = try #require(harness.engine.nextCalls.first ?? nil)
+
+        harness.controller.apply(.trackUpgraded(songID: "tr_2", shift: 0, contentType: "audio/flac"))
+        await poll { harness.engine.nextCalls.count >= 3 }
+        let calls = harness.engine.nextCalls
+        #expect(calls[0]?.token == 2)
+        #expect(calls[1] == nil, "the prepared song was not withdrawn")
+        #expect(calls[2]?.token == 3)
+        #expect(calls[2]?.contentType == "audio/flac")
+        #expect(prepared.token == 2)
+        #expect(harness.engine.replaceCalls.isEmpty)
+    }
+
+    /// A replacement that has not arrived before the engine starts the next song is ignored when it is reported late.
+    @MainActor
+    @Test func nextSongDuringTheReplacementIgnoresItsLateReport() async throws {
+        let harness = try PlaybackHarness { request in
+            if request.path.hasSuffix("/rest/getSong") {
+                let id = requestID(request) ?? ""
+                if id == "tr_2" {
+                    return songResponse(id: id, contentType: "audio/mpeg", suffix: "mp3", duration: 100)
+                }
+                return songResponse(id: id, contentType: "audio/flac", suffix: "flac", duration: 120)
+            }
+            if request.path.hasSuffix("/rest/stream") {
+                return audioResponse()
+            }
+            return envelope("")
+        }
+        defer { harness.shutdown() }
+        let songs = [
+            Song(id: "tr_1", title: "One", artists: [], duration: 120, availability: .local),
+            Song(id: "tr_2", title: "Two", artists: [], duration: 100, availability: .local),
+        ]
+        harness.controller.play(songs, startingAt: 0)
+        await poll { harness.engine.loadRecords.count == 1 }
+        let first = try #require(harness.engine.loadRecords.first)
+        harness.engine.emit(.playing, token: first.item.token)
+        await poll { harness.controller.phase == .playing }
+        harness.engine.emit(.position(90, received: nil), token: first.item.token)
+        await poll { harness.engine.nextCalls.count == 1 }
+        let prepared = try #require(harness.engine.nextCalls.first ?? nil)
+
+        harness.controller.apply(.trackUpgraded(songID: "tr_1", shift: 0, contentType: "audio/flac"))
+        await poll { harness.engine.replaceCalls.count == 1 }
+
+        harness.engine.emit(.advanced, token: prepared.token)
+        await poll { harness.controller.queue.currentIndex == 1 }
+        #expect(harness.controller.file?.quality?.format == "mp3")
+
+        harness.engine.emit(.replaced, token: first.item.token)
+        try? await Task.sleep(for: .milliseconds(80))
+        #expect(harness.controller.queue.currentIndex == 1)
+        #expect(harness.controller.file?.quality?.format == "mp3")
+        #expect(harness.controller.phase == .playing)
+        #expect(harness.media.lastState?.song.id == "tr_2")
+    }
+
     // MARK: - Prepared next song
 
     /// A form value of a request, when present.

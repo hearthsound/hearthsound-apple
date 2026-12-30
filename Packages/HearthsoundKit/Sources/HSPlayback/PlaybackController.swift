@@ -160,6 +160,14 @@ public final class PlaybackController: MediaCommandHandling {
     /// How long before the end of the current song the next one is prepared.
     private static let prepareLead: TimeInterval = 30
 
+    /// A better file of the current song that the engine moves over to.
+    private struct BetterFile {
+        /// The stored file.
+        let file: StoredFile
+        /// The source's delivery facts, taken over once the file is heard.
+        let playable: PlayableSource
+    }
+
     /// A song prepared to follow the current one in the engine.
     private struct PreparedSong {
         /// The token the prepared item carries in the engine.
@@ -250,6 +258,8 @@ public final class PlaybackController: MediaCommandHandling {
     private var refreshTask: Task<Void, Never>?
     private var recoveryTask: Task<Void, Never>?
     private var growingTask: Task<Void, Never>?
+    private var betterFile: BetterFile?
+    private var betterFileTask: Task<Void, Never>?
     private var acquisitionTask: Task<Void, Never>?
     private var deactivationTask: Task<Void, Never>?
     private var eventTask: Task<Void, Never>?
@@ -1011,6 +1021,9 @@ public final class PlaybackController: MediaCommandHandling {
         if case .trackAvailability(let songID, let availability) = event {
             updateAvailability(availability, songID: songID)
         }
+        if case .trackUpgraded(let songID, let shift, _) = event {
+            fileUpgraded(songID: songID, shift: shift)
+        }
         acquisition.apply(event)
         pendingAcquisition.apply(event)
     }
@@ -1031,6 +1044,88 @@ public final class PlaybackController: MediaCommandHandling {
                 refreshCurrentSong()
             }
         }
+    }
+
+    /// Moves the current song over to a better file the server has now, and prepares the next song again from its own.
+    ///
+    /// - Parameters:
+    ///   - songID: The song whose file was replaced.
+    ///   - shift: What to add to a position in the old file to get the same moment in the better one.
+    private func fileUpgraded(songID: String, shift: TimeInterval) {
+        if let entry = upcomingEntry, entry.song.id == songID,
+           prepared?.entryID == entry.id || preparingEntryID == entry.id {
+            withdrawPrepared()
+            prepareNextIfNeeded()
+        }
+        guard let song = currentSong, song.id == songID, currentDelivery != nil else { return }
+        switch phase {
+        case .playing, .buffering, .paused:
+            break
+        case .idle, .resolving, .waiting, .recovering, .failed:
+            return
+        }
+        let expected = token
+        betterFileTask?.cancel()
+        betterFileTask = Task { [weak self] in
+            await self?.replaceCurrentFile(songID: songID, shift: shift, token: expected)
+        }
+    }
+
+    /// Looks up the better file and hands it to the engine. Without one the song plays on as it is.
+    ///
+    /// - Parameters:
+    ///   - songID: The current song's client id.
+    ///   - shift: What to add to a position in the old file to get the same moment in the better one.
+    ///   - expected: The token of the song.
+    private func replaceCurrentFile(songID: String, shift: TimeInterval, token expected: Int) async {
+        do {
+            let lookup = try await rest.song(id: songID)
+            guard !Task.isCancelled, isCurrent(expected) else { return }
+            if let row = lookup?.song {
+                onSongRead?(row)
+            }
+            // A transcode would sound no better than what plays now.
+            guard let file = lookup?.file,
+                  FormatPolicy.delivery(contentType: file.contentType, suffix: file.suffix) == .raw else { return }
+            let playable = try makeSource(for: file, songID: songID, at: 0)
+            betterFile = BetterFile(file: file, playable: playable)
+            let item = EngineItem(
+                token: expected,
+                source: playable.source,
+                contentType: playable.contentType,
+                timeBase: playable.timeBase
+            )
+            await performEngine { [engine = self.engine] in
+                await engine.replaceCurrent(with: item, shift: shift)
+            }
+        } catch {
+            guard !Task.isCancelled, isCurrent(expected) else { return }
+            if error as? HSError == .unauthorized {
+                onUnauthorized?()
+            }
+        }
+    }
+
+    /// Takes over the better file that is heard now.
+    private func adoptBetterFile() {
+        guard let better = betterFile else { return }
+        betterFile = nil
+        file = better.file
+        currentDelivery = better.playable.delivery
+        currentContentType = better.playable.contentType
+        limitsToStereo = better.playable.limitsToStereo
+        sourceRevision = better.playable.revision
+        rawFallbackUsed = false
+        received = nil
+        publishNowPlaying()
+        prepareNextIfNeeded()
+    }
+
+    /// Forgets a better file, because the engine no longer has it.
+    private func forgetBetterFile() {
+        betterFileTask?.cancel()
+        betterFileTask = nil
+        betterFile = nil
     }
 
     /// Updates every copy of a song in the queue with an optimistic or restored change.
@@ -1505,6 +1600,8 @@ public final class PlaybackController: MediaCommandHandling {
             handleEnded(token: event.token)
         case .failed(let error):
             handleEngineFailure(error, token: event.token)
+        case .replaced:
+            adoptBetterFile()
         case .advanced:
             break
         }
@@ -1638,6 +1735,7 @@ public final class PlaybackController: MediaCommandHandling {
         prepareTask?.cancel()
         prepareTask = nil
         refusedEntryID = nil
+        forgetBetterFile()
         reporter.finished(position: duration ?? position)
         origin = .advanced
         skippedCount = 0
@@ -1668,8 +1766,9 @@ public final class PlaybackController: MediaCommandHandling {
         prepareNextIfNeeded()
     }
 
-    /// Forgets the prepared next song, because loading or stopping clears the engine.
+    /// Forgets the prepared next song and a better file, because loading or stopping clears the engine.
     private func forgetPrepared() {
+        forgetBetterFile()
         prepareTask?.cancel()
         prepareTask = nil
         preparingEntryID = nil
@@ -2189,6 +2288,8 @@ public final class PlaybackController: MediaCommandHandling {
         recoveryTask = nil
         growingTask?.cancel()
         growingTask = nil
+        betterFileTask?.cancel()
+        betterFileTask = nil
         acquisitionTask?.cancel()
         acquisitionTask = nil
         deactivationTask?.cancel()
