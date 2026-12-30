@@ -277,7 +277,7 @@ private struct FetchRow: View {
         case .unknown:
             ArtworkView(id: nil, symbol: symbol, loader: loader, pixelSize: 300, side: 44)
         case nil:
-            RoundedRectangle(cornerRadius: 6)
+            RoundedRectangle(cornerRadius: ArtworkView.cornerRadius(side: 44))
                 .fill(Color.secondary.opacity(0.2))
                 .frame(width: 44, height: 44)
                 .accessibilityHidden(true)
@@ -339,7 +339,7 @@ private struct FetchPlaceholderRow: View {
     /// The row content.
     var body: some View {
         HStack(spacing: 12) {
-            RoundedRectangle(cornerRadius: 6)
+            RoundedRectangle(cornerRadius: ArtworkView.cornerRadius(side: 44))
                 .fill(Color.secondary.opacity(0.2))
                 .frame(width: 44, height: 44)
             VStack(alignment: .leading, spacing: 2) {

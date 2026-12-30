@@ -38,9 +38,12 @@ private struct DecodedImage: @unchecked Sendable {
 }
 #endif
 
-/// Shows an entity's artwork, loaded from the artwork loader, or a placeholder
-/// while loading, when the entity has no image, or when loading fails.
-struct ArtworkView: View {
+/// One artwork image or its placeholder, filling the frame it is given, with
+/// no corners of its own.
+///
+/// Callers shape and clip it. A mosaic uses it directly so that only the whole
+/// mosaic carries corners.
+struct ArtworkImage: View {
     /// The entity id the server holds the image under, or nil for a placeholder.
     let id: String?
     /// The SF Symbol shown when there is no image.
@@ -49,15 +52,13 @@ struct ArtworkView: View {
     let loader: ArtworkLoader
     /// The pixel size requested from the server.
     let pixelSize: Int
-    /// The side length in points, or nil to fill the proposed width as a square.
-    let side: CGFloat?
-    /// Whether the image is clipped to a circle.
-    let isCircle: Bool
+    /// Called once when the server answers that the entity has no image.
+    var onMissing: (() -> Void)?
 
     @State private var image: UIImage?
     @State private var loadedID: String?
 
-    /// Creates an artwork view.
+    /// Creates an artwork image.
     ///
     /// A cached image for the same id and size shows at once.
     ///
@@ -66,22 +67,19 @@ struct ArtworkView: View {
     ///   - symbol: The SF Symbol shown when there is no image.
     ///   - loader: The loader fetching the image bytes.
     ///   - pixelSize: The pixel size requested from the server.
-    ///   - side: The side length in points, or nil to fill the width as a square.
-    ///   - isCircle: Whether the image is clipped to a circle.
+    ///   - onMissing: Called once when the server answers that the entity has no image.
     init(
         id: String?,
         symbol: String,
         loader: ArtworkLoader,
         pixelSize: Int,
-        side: CGFloat?,
-        isCircle: Bool = false
+        onMissing: (() -> Void)? = nil
     ) {
         self.id = id
         self.symbol = symbol
         self.loader = loader
         self.pixelSize = pixelSize
-        self.side = side
-        self.isCircle = isCircle
+        self.onMissing = onMissing
         let cached = id.flatMap { current in
             DecodedArtworkCache.shared.image(for: "\(current)-\(pixelSize)")
         }
@@ -89,27 +87,28 @@ struct ArtworkView: View {
         _loadedID = State(initialValue: cached == nil ? nil : id)
     }
 
-    /// The image or placeholder, shaped and clipped.
+    /// The image or placeholder, filling the proposed frame.
     var body: some View {
-        Group {
-            if let image {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-            } else {
-                ZStack {
-                    Rectangle().fill(.quaternary)
-                    Image(systemName: symbol)
-                        .foregroundStyle(.secondary)
+        Color.clear
+            .overlay {
+                if let image {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    ZStack {
+                        Rectangle().fill(.quaternary)
+                        Image(systemName: symbol)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
-        }
-        .modifier(ArtworkSquare(side: side))
-        .clipShape(isCircle ? AnyShape(Circle()) : AnyShape(.rect(cornerRadius: 4)))
-        .task(id: id) {
-            await load()
-        }
-        .accessibilityHidden(true)
+            .clipped()
+            .contentShape(Rectangle())
+            .task(id: id) {
+                await load()
+            }
+            .accessibilityHidden(true)
     }
 
     /// Loads the image when it is not cached, waiting a short moment so rows
@@ -141,6 +140,7 @@ struct ArtworkView: View {
         case .missing:
             image = nil
             loadedID = id
+            onMissing?()
             return
         case .failed:
             // Leave loadedID unset so the view asks again when it reappears.
@@ -163,8 +163,75 @@ struct ArtworkView: View {
     }
 }
 
+/// Shows an entity's artwork, loaded from the artwork loader, or a placeholder
+/// while loading, when the entity has no image, or when loading fails.
+struct ArtworkView: View {
+    /// The entity id the server holds the image under, or nil for a placeholder.
+    let id: String?
+    /// The SF Symbol shown when there is no image.
+    let symbol: String
+    /// The loader fetching the image bytes.
+    let loader: ArtworkLoader
+    /// The pixel size requested from the server.
+    let pixelSize: Int
+    /// The side length in points, or nil to fill the proposed width as a square.
+    let side: CGFloat?
+    /// Whether the image is clipped to a circle.
+    let isCircle: Bool
+
+    /// Creates an artwork view.
+    ///
+    /// A cached image for the same id and size shows at once.
+    ///
+    /// - Parameters:
+    ///   - id: The entity id the server holds the image under, or nil.
+    ///   - symbol: The SF Symbol shown when there is no image.
+    ///   - loader: The loader fetching the image bytes.
+    ///   - pixelSize: The pixel size requested from the server.
+    ///   - side: The side length in points, or nil to fill the width as a square.
+    ///   - isCircle: Whether the image is clipped to a circle.
+    init(
+        id: String?,
+        symbol: String,
+        loader: ArtworkLoader,
+        pixelSize: Int,
+        side: CGFloat?,
+        isCircle: Bool = false
+    ) {
+        self.id = id
+        self.symbol = symbol
+        self.loader = loader
+        self.pixelSize = pixelSize
+        self.side = side
+        self.isCircle = isCircle
+    }
+
+    /// The image or placeholder, shaped and clipped.
+    var body: some View {
+        ArtworkImage(id: id, symbol: symbol, loader: loader, pixelSize: pixelSize)
+            .modifier(ArtworkSquare(side: side))
+            .clipShape(
+                isCircle
+                    ? AnyShape(Circle())
+                    : AnyShape(.rect(cornerRadius: Self.cornerRadius(side: side)))
+            )
+    }
+
+    /// The corner radius for artwork with the given side length.
+    ///
+    /// Small artwork, the rows, the mini player and the top result, takes 6 points;
+    /// cards, pages and the player take 10.
+    ///
+    /// - Parameter side: The side length in points, or nil for fluid width.
+    /// - Returns: The corner radius in points.
+    static func cornerRadius(side: CGFloat?) -> CGFloat {
+        if let side, side <= 60 { return 6 }
+        return 10
+    }
+}
+
 /// Keeps the artwork square: a fixed side, or the proposed width.
-private struct ArtworkSquare: ViewModifier {
+struct ArtworkSquare: ViewModifier {
     let side: CGFloat?
 
     /// The square content.

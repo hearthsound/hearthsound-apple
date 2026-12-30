@@ -225,7 +225,7 @@ private struct HomeShelfPlaceholder: View {
             if section.kind == .song {
                 VStack(spacing: 12) {
                     ForEach(0..<5, id: \.self) { _ in
-                        RoundedRectangle(cornerRadius: 6)
+                        RoundedRectangle(cornerRadius: ArtworkView.cornerRadius(side: 44))
                             .fill(.quaternary)
                             .frame(height: 44)
                     }
@@ -235,7 +235,7 @@ private struct HomeShelfPlaceholder: View {
                 ScrollView(.horizontal) {
                     HStack(alignment: .top, spacing: 12) {
                         ForEach(0..<4, id: \.self) { _ in
-                            RoundedRectangle(cornerRadius: 6)
+                            RoundedRectangle(cornerRadius: ArtworkView.cornerRadius(side: cardWidth))
                                 .fill(.quaternary)
                                 .frame(width: cardWidth, height: cardHeight)
                         }
