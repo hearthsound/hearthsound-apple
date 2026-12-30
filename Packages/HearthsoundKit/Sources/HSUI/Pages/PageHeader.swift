@@ -185,8 +185,8 @@ struct EntityToolbar: ToolbarContent {
                     }
                     Divider()
                 }
-                RatingStars(rating: feedback.rating) { newRating in
-                    session.actions.setRating(newRating, id: id, feedback: feedback)
+                RatingStars(rating: feedback.rating) { star in
+                    session.actions.rate(star, id: id, feedback: feedback)
                 }
                 Button {
                     session.actions.setInLibrary(!inLibrary, id: id, current: inLibrary)
