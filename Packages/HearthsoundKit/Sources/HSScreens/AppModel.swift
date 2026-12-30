@@ -2,6 +2,7 @@
 // AppModel: the app's top state, owning the stored accounts and the active session.
 import Foundation
 import HSModel
+import HSNativeAPI
 import HSStore
 import HSTransport
 import Observation
@@ -124,6 +125,9 @@ public final class AppModel {
                 trustPolicy.setPin(pin, for: account.address)
             }
         }
+        #if DEBUG
+        await signInFromEnvironment()
+        #endif
         guard let active = await accountStore.active else {
             state = .signedOut(makeConnectModel(initialAddress: nil, notice: nil))
             return
@@ -146,6 +150,40 @@ public final class AppModel {
         state = .signedIn(session)
         session.start()
     }
+
+    #if DEBUG
+    /// Saves the account that `HS_SIGN_IN_URL` and `HS_SIGN_IN_KEY` name and makes it active, so a debug build opens signed in to a test server.
+    ///
+    /// Does nothing when either is missing. When the server refuses the key or does not answer, the app starts as usual.
+    private func signInFromEnvironment() async {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["HS_SIGN_IN_URL"].flatMap(URL.init(string:)),
+              let key = environment["HS_SIGN_IN_KEY"], !key.isEmpty
+        else { return }
+        let connection = ServerConnection(address: address, apiKey: key, clientName: clientName)
+        do {
+            let user = try await NativeAPI(connection: connection, http: http).session()
+            let account = Account(
+                id: UUID().uuidString.lowercased(),
+                address: address,
+                userID: user.id,
+                username: user.username,
+                displayName: user.displayName,
+                keyID: nil,
+                isAdmin: user.isAdmin,
+                canAcquire: user.canAcquire,
+                canDownload: user.canDownload,
+                canUpload: user.canUpload,
+                pinnedKeySHA256: nil,
+                serverVersion: .minimum
+            )
+            let saved = try await accountStore.save(account)
+            try dependencies.secrets.setSecret(key, for: saved.id)
+        } catch {
+            HSLog.live.error("Debug sign-in failed")
+        }
+    }
+    #endif
 
     /// Builds a signed-in session and wires its sign-out transition.
     private func makeSession(account: Account, key: String) -> SessionModel {
