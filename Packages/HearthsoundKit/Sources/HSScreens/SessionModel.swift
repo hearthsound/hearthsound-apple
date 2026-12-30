@@ -227,10 +227,10 @@ package final class SessionModel {
     package func start() {
         guard !started else { return }
         started = true
-        startEventConsumer()
         let events = self.events
         startTask = Task { [weak self] in
             guard let self else { return }
+            await self.startEventConsumer()
             await events.start()
         }
         playback.drainPendingPlays()
@@ -423,11 +423,15 @@ package final class SessionModel {
     }
 
     /// Starts consuming the event stream's signals.
-    private func startEventConsumer() {
+    ///
+    /// The stream is subscribed before it connects, so the connected and
+    /// resync signals of the first connection are not lost while the consumer
+    /// task is still starting.
+    private func startEventConsumer() async {
         consumerTask?.cancel()
         let stream = events
+        let signals = await stream.signals()
         consumerTask = Task { [weak self] in
-            let signals = await stream.signals()
             for await signal in signals {
                 guard let self else { return }
                 await self.handle(signal)
@@ -643,7 +647,7 @@ package final class SessionModel {
         }
         let newEvents = EventStream(connection: newConnection, http: http, clock: clock, log: log)
         events = newEvents
-        startEventConsumer()
+        await startEventConsumer()
         await newEvents.start()
     }
 }
