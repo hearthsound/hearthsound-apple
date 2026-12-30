@@ -20,10 +20,9 @@ struct RatingStars: View {
     var body: some View {
         ControlGroup {
             ForEach(1...5, id: \.self) { star in
-                Toggle(isOn: Binding(
-                    get: { star <= rating },
-                    set: { _ in onRate(star == rating ? 0 : star) }
-                )) {
+                Button {
+                    onRate(star == rating ? 0 : star)
+                } label: {
                     Label {
                         Text("\(star) stars", bundle: #bundle)
                     } icon: {
@@ -31,6 +30,7 @@ struct RatingStars: View {
                     }
                 }
                 .tint(star <= rating ? Color.hsRunning : Color.secondary)
+                .accessibilityAddTraits(star <= rating ? [.isSelected] : [])
             }
         }
         .controlGroupStyle(.palette)
