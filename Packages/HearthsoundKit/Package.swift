@@ -12,7 +12,7 @@ let package = Package(
             name: "HearthsoundKit",
             targets: [
                 "HSModel", "HSTransport", "HSNativeAPI", "HSRestAPI", "HSEvents", "HSStore", "HSPlayback",
-                "HSForms", "HSScreens", "HSCarModel", "HSAudioEngine", "HSSystem", "HSDesign", "HSUI",
+                "HSScreens", "HSCarModel", "HSAudioEngine", "HSSystem", "HSDesign", "HSUI",
             ]
         )
     ],
@@ -48,11 +48,10 @@ let package = Package(
             dependencies: ["HSModel", "HSTransport", "HSEvents", "HSStore", "HSRestAPI", "HSNativeAPI"],
             swiftSettings: [.define("ON_DEMAND")]
         ),
-        .target(name: "HSForms"),
         .target(
             name: "HSScreens",
             dependencies: [
-                "HSModel", "HSTransport", "HSStore", "HSEvents", "HSRestAPI", "HSNativeAPI", "HSPlayback", "HSForms",
+                "HSModel", "HSTransport", "HSStore", "HSEvents", "HSRestAPI", "HSNativeAPI", "HSPlayback",
             ]
         ),
         .target(
