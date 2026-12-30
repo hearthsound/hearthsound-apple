@@ -29,6 +29,8 @@ package final class LibraryActions {
 
     /// How long a failure message stays up.
     package static let failureDuration: TimeInterval = 5
+    /// How long after a write finishes an entity's state is still not settled.
+    package static let settleWindow: TimeInterval = 5
 
     /// The latest failure message per entity id.
     package private(set) var failures: [String: Failure] = [:]
@@ -109,6 +111,7 @@ package final class LibraryActions {
     private let clock: any HSTiming
     private var states: [String: EntityState] = [:]
     private var failureTasks: [String: Task<Void, Never>] = [:]
+    private var finishedAt: [String: TimeInterval] = [:]
 
     /// Creates the actions over a REST client and clock.
     ///
@@ -125,6 +128,30 @@ package final class LibraryActions {
     /// - Parameter rest: The new REST client.
     package func update(rest: RestClient) {
         self.rest = rest
+    }
+
+    /// Whether an entity's writes are quiet: none is pending and none finished in the last five seconds.
+    ///
+    /// A lookup that started before a fresh like would otherwise undo it, so
+    /// the read copy is applied only while this holds.
+    ///
+    /// - Parameter id: The entity's client id.
+    /// - Returns: True when a server lookup may overwrite the shown state.
+    package func isSettled(_ id: String) -> Bool {
+        if states[id]?.hasPending == true { return false }
+        guard let finished = finishedAt[id] else { return true }
+        return clock.currentSeconds - finished >= Self.settleWindow
+    }
+
+    /// Records that a write for one entity finished now and prunes old entries.
+    ///
+    /// - Parameter id: The entity's client id.
+    private func noteFinished(_ id: String) {
+        let now = clock.currentSeconds
+        finishedAt[id] = now
+        for (key, time) in finishedAt where now - time >= Self.settleWindow {
+            finishedAt.removeValue(forKey: key)
+        }
     }
 
     /// Toggles the like of one entity, clearing a dislike when it is set.
@@ -299,6 +326,7 @@ package final class LibraryActions {
             }
         }
         states[id] = state.hasPending ? state : nil
+        noteFinished(id)
         if failures[id] == failure {
             failures[id] = nil
             failureTasks[id]?.cancel()
@@ -339,6 +367,7 @@ package final class LibraryActions {
             state.desiredLibrary = nil
         }
         states[id] = state.hasPending ? state : nil
+        noteFinished(id)
         switch aspect {
         case .like, .rating:
             if let shown = Self.shownFeedback(state) {

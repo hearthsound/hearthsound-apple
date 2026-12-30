@@ -189,20 +189,19 @@ package final class SessionModel {
             self?.openReauthentication()
         }
         actions.onChange = { [weak self] change in
-            guard let self else { return }
-            self.search.apply(change)
-            self.searchLists.removeAll { $0.value == nil }
-            for list in self.searchLists {
-                list.value?.apply(change)
-            }
-            let previous = self.applyTask
-            self.applyTask = Task { [weak self] in
-                await previous?.value
-                await self?.library.apply(change)
-            }
+            self?.spread(change)
         }
         actions.onUnauthorized = { [weak self] in
             self?.openReauthentication()
+        }
+        playback.onSongRead = { [weak self] song in
+            guard let self, self.actions.isSettled(song.id) else { return }
+            guard let queued = self.playback.queue.items.first(where: { $0.id == song.id }) else {
+                return
+            }
+            if queued.feedback != song.feedback || queued.inLibrary != song.inLibrary {
+                self.spread(EntityChange(id: song.id, feedback: song.feedback, inLibrary: song.inLibrary))
+            }
         }
 
         playback.artworkProvider = { [weak self] id, size in
@@ -319,6 +318,23 @@ package final class SessionModel {
         return model
     }
 
+    /// Applies one optimistic or restored entity change to every copy of the entity the session holds.
+    ///
+    /// - Parameter change: The change to apply.
+    private func spread(_ change: EntityChange) {
+        search.apply(change)
+        searchLists.removeAll { $0.value == nil }
+        for list in searchLists {
+            list.value?.apply(change)
+        }
+        playback.apply(change)
+        let previous = applyTask
+        applyTask = Task { [weak self] in
+            await previous?.value
+            await self?.library.apply(change)
+        }
+    }
+
     /// Records a picked source in Recently Played and refreshes that list.
     private func recordPicked(_ source: PlaySource) {
         Task { [weak self] in
@@ -337,6 +353,7 @@ package final class SessionModel {
             await self.events.wake()
         }
         sync.refreshAll()
+        playback.refreshCurrentSong()
         Task { [weak self] in
             await self?.home.refresh(includingRandom: false)
         }

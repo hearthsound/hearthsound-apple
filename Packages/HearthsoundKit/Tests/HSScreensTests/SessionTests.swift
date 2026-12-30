@@ -809,4 +809,82 @@ struct SessionTests {
         #expect(list.songs[0].feedback.isLiked)
         await poll { harness.server.requests.contains { $0.path == "/rest/hsSetFeedback" } }
     }
+
+    /// Checks a like reaches the playing queue's copy and a stale lookup does not undo it.
+    @MainActor
+    @Test func likeReachesTheQueueAndStaleLookupIsIgnored() async throws {
+        let harness = try ScreensHarness { request in
+            switch request.path {
+            case "/rest/getSong":
+                return restEnvelope(
+                    "\"song\":{\"id\":\"tr_1\",\"title\":\"Stored\",\"contentType\":\"audio/flac\",\"suffix\":\"flac\",\"size\":123,\"duration\":120,\"hearthsound\":{\"availability\":\"local\",\"inLibrary\":true,\"disliked\":false,\"quality\":{\"format\":\"flac\",\"bitrateKbps\":900,\"sampleRate\":44100,\"bitDepth\":16,\"lossless\":true}}}"
+                )
+            case "/rest/stream":
+                return StubResponse.data(
+                    Data(repeating: 1, count: 1024),
+                    status: 200,
+                    headers: ["Content-Type": "audio/flac"]
+                )
+            case "/rest/hsSetFeedback":
+                return restEnvelope("")
+            case "/api/v1/events":
+                return StubResponse(
+                    status: 200,
+                    headers: ["Content-Type": "text/event-stream"],
+                    body: .chunks([.init(Data(": keepalive\n\n".utf8), delay: .seconds(10))])
+                )
+            case "/api/v1/auth/session":
+                return json(sessionResponseJSON)
+            case "/api/v1/system/info":
+                return json(systemInfoJSON())
+            default:
+                return json("{}", status: 404)
+            }
+        }
+        defer { harness.shutdown() }
+        let account = sampleAccount(address: harness.server.baseURL)
+        _ = try await harness.accountStore.save(account)
+        try harness.secrets.setSecret("hs_key", for: account.id)
+        let session = SessionModel(
+            account: account,
+            key: "hs_key",
+            clientName: "hearthsound-ios-test",
+            dependencies: harness.dependencies,
+            http: harness.client,
+            trustPolicy: harness.trustPolicy,
+            accountStore: harness.accountStore,
+            clock: harness.clock
+        )
+        let song = Song(id: "tr_1", title: "Stored", artists: [], duration: 120, availability: .local)
+        session.playback.play([song], startingAt: 0)
+        await poll { harness.engine.loadRecords.count == 1 }
+        let token = try #require(harness.engine.loadRecords.first).item.token
+        harness.engine.emit(.playing, token: token)
+        await poll { session.playback.phase == .playing }
+        #expect(session.playback.queue.items.first?.feedback.isLiked == false)
+
+        session.actions.toggleLike(id: "tr_1", feedback: Feedback())
+        #expect(session.playback.queue.items.first?.feedback.isLiked == true)
+
+        let stale = Song(
+            id: "tr_1",
+            title: "Stored",
+            artists: [],
+            duration: 120,
+            availability: .local,
+            inLibrary: true,
+            feedback: Feedback()
+        )
+        session.playback.onSongRead?(stale)
+        #expect(session.playback.queue.items.first?.feedback.isLiked == true)
+
+        await poll { harness.server.requests.contains { $0.path.hasSuffix("/rest/hsSetFeedback") } }
+        session.playback.onSongRead?(stale)
+        #expect(session.playback.queue.items.first?.feedback.isLiked == true)
+
+        harness.clock.advance(by: .seconds(5.5))
+        await poll { session.actions.isSettled("tr_1") }
+        session.playback.onSongRead?(stale)
+        #expect(session.playback.queue.items.first?.feedback.isLiked == false)
+    }
 }

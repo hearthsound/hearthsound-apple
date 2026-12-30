@@ -41,7 +41,7 @@ struct PlaybackControllerTests {
         #expect(harness.session.activateCount == 1)
         #expect(harness.controller.phase == .buffering)
         #expect(harness.controller.duration == 120)
-        #expect(harness.controller.quality?.format == "flac")
+        #expect(harness.controller.file?.quality?.format == "flac")
 
         harness.engine.emit(.playing, token: load.item.token)
         await poll { harness.controller.phase == .playing }
@@ -560,7 +560,7 @@ struct PlaybackControllerTests {
         #expect(second.item.timeBase == 0)
         #expect(second.playing)
         #expect(harness.controller.position == 20)
-        #expect(harness.controller.quality?.format == "flac")
+        #expect(harness.controller.file?.quality?.format == "flac")
     }
 
     /// Checks interruption remembers whether it played, honours both
@@ -1389,6 +1389,26 @@ struct PlaybackControllerTests {
             }
             return envelope("")
         }
+    }
+
+    /// An optimistic change reaches every copy of the song in the queue.
+    @MainActor
+    @Test func applyChangeUpdatesEveryQueueCopy() async throws {
+        let harness = try PlaybackHarness(handler: storedSongsHandler())
+        defer { harness.shutdown() }
+        let songs = [
+            Song(id: "tr_1", title: "One", artists: [], duration: 120, availability: .local, inLibrary: true),
+            Song(id: "tr_2", title: "Two", artists: [], duration: 100, availability: .local, inLibrary: true),
+            Song(id: "tr_1", title: "One", artists: [], duration: 120, availability: .local, inLibrary: true),
+        ]
+        harness.controller.play(songs, startingAt: 0)
+        await poll { harness.engine.loadRecords.count == 1 }
+        harness.controller.apply(EntityChange(id: "tr_1", feedback: Feedback(isLiked: true), inLibrary: false))
+        #expect(harness.controller.queue.items[0].feedback.isLiked)
+        #expect(harness.controller.queue.items[2].feedback.isLiked)
+        #expect(!harness.controller.queue.items[0].inLibrary)
+        #expect(!harness.controller.queue.items[1].feedback.isLiked)
+        #expect(harness.controller.queue.items[1].inLibrary)
     }
 
     /// The next song is prepared at 30 seconds left and not at 31.

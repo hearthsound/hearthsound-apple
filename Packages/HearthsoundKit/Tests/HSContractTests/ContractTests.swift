@@ -103,8 +103,9 @@ struct ContractTests {
 
         // Stored file lookup.
         let stored = try #require(try await rest.song(id: flacSong.id))
-        #expect(stored.contentType.contains("flac"))
-        #expect(stored.duration > 1)
+        #expect(stored.song.id == flacSong.id)
+        #expect(stored.file?.contentType.contains("flac") == true)
+        #expect((stored.file?.duration ?? 0) > 1)
 
         // A ranged read of the stored FLAC equals one whole GET.
         let rawRequest = rest.streamRequest(id: flacSong.id, delivery: .raw)
@@ -171,7 +172,7 @@ struct ContractTests {
             #expect(ready, "Fixture Song 1 did not become stored")
         }
         let fixtureStored = try await rest.song(id: fixtureOne.id)
-        #expect(fixtureStored != nil)
+        #expect(fixtureStored?.file != nil)
         let (fixtureData, fixtureResponse) = try await http.data(
             for: rest.streamRequest(id: fixtureOne.id, delivery: .raw)
         )

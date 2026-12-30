@@ -81,8 +81,8 @@ public final class PlaybackController: MediaCommandHandling {
     public private(set) var duration: TimeInterval?
     /// The received extent of a growing stream in seconds, when known.
     public private(set) var received: TimeInterval?
-    /// The quality of the stored file, when known.
-    public private(set) var quality: Quality?
+    /// The stored file of the current song, when its file is known; nil while a growing stream plays or no file is known yet.
+    public private(set) var file: StoredFile?
     /// Whether playback is requested (as opposed to paused).
     public private(set) var isPlayRequested = false
     /// Whether the queue plays in shuffled order.
@@ -94,6 +94,8 @@ public final class PlaybackController: MediaCommandHandling {
     /// Whether the signed-in account may acquire remote songs.
     package var canAcquire: Bool
 
+    /// Called when the server's description of a song was read, for the current song or the prepared next song.
+    package var onSongRead: ((Song) -> Void)?
     /// Called when the server rejects the API key during playback work.
     package var onUnauthorized: (() -> Void)?
     /// Called when a picked queue starts, with where it came from.
@@ -193,6 +195,7 @@ public final class PlaybackController: MediaCommandHandling {
     private var refusedPreparation: Int?
     private var engineChain: Task<Void, Never>?
     private var resolveTask: Task<Void, Never>?
+    private var refreshTask: Task<Void, Never>?
     private var recoveryTask: Task<Void, Never>?
     private var growingTask: Task<Void, Never>?
     private var acquisitionTask: Task<Void, Never>?
@@ -409,9 +412,9 @@ public final class PlaybackController: MediaCommandHandling {
         }
         dropPendingPick()
         do {
-            let file = try await rest.song(id: target.id)
+            let lookup = try await rest.song(id: target.id)
             guard generation == pickGeneration else { return .replaced }
-            if file != nil || phase == .idle {
+            if lookup?.file != nil || phase == .idle {
                 startQueue(songs, startingAt: index, shuffled: shuffled, source: source, readyMode: nil)
                 return .started
             }
@@ -452,9 +455,9 @@ public final class PlaybackController: MediaCommandHandling {
         }
         dropPendingPick()
         do {
-            let file = try await rest.song(id: target.id)
+            let lookup = try await rest.song(id: target.id)
             guard generation == pickGeneration else { return .replaced }
-            if file != nil || phase == .idle {
+            if lookup?.file != nil || phase == .idle {
                 guard let index = order.firstIndex(of: originalIndex),
                       queue.items.indices.contains(index)
                 else { return .replaced }
@@ -832,6 +835,54 @@ public final class PlaybackController: MediaCommandHandling {
         if availability.isStored {
             refusedPreparation = nil
             prepareNextIfNeeded()
+            if let song = currentSong, song.id == songID, currentDelivery != nil,
+               currentDelivery != .growing {
+                refreshCurrentSong()
+            }
+        }
+    }
+
+    /// Updates every copy of a song in the queue with an optimistic or restored change.
+    ///
+    /// - Parameter change: The change to apply.
+    package func apply(_ change: EntityChange) {
+        let matches: (Song) -> Bool = { $0.id == change.id }
+        if original.contains(where: matches) {
+            for index in original.indices where matches(original[index]) {
+                original[index] = original[index].applying(change)
+            }
+        }
+        if queue.items.contains(where: matches) {
+            var items = queue.items
+            for index in items.indices where matches(items[index]) {
+                items[index] = items[index].applying(change)
+            }
+            queue.items = items
+        }
+        if case .newQueue(var songs, let originalIndex, let shuffled, let source) = pendingPlan,
+           songs.contains(where: matches) {
+            for index in songs.indices where matches(songs[index]) {
+                songs[index] = songs[index].applying(change)
+            }
+            pendingPlan = .newQueue(songs: songs, originalIndex: originalIndex, shuffled: shuffled, source: source)
+        }
+    }
+
+    /// Reads the current song again, so a like, rating or library change made elsewhere reaches the player.
+    ///
+    /// The lookup only feeds `onSongRead` and the stored file, never the playback state.
+    package func refreshCurrentSong() {
+        guard let song = currentSong, phase != .idle else { return }
+        let expected = token
+        refreshTask?.cancel()
+        refreshTask = Task { [weak self] in
+            guard let self else { return }
+            guard let lookup = try? await self.rest.song(id: song.id) else { return }
+            guard self.isCurrent(expected) else { return }
+            self.onSongRead?(lookup.song)
+            if self.currentDelivery != .growing {
+                self.file = lookup.file
+            }
         }
     }
 
@@ -867,7 +918,7 @@ public final class PlaybackController: MediaCommandHandling {
         position = 0
         received = nil
         duration = song.duration
-        quality = nil
+        file = nil
         cancelDeactivation()
         enqueueEngine { [engine = self.engine] in
             await engine.stop()
@@ -890,9 +941,12 @@ public final class PlaybackController: MediaCommandHandling {
         }
         startReadyMode = nil
         do {
-            let file = try await rest.song(id: song.id)
+            let lookup = try await rest.song(id: song.id)
             guard isCurrent(expected) else { return }
-            if let file {
+            if let row = lookup?.song {
+                onSongRead?(row)
+            }
+            if let file = lookup?.file {
                 await loadStored(file: file, token: expected, at: 0)
             } else if !canAcquire {
                 finalFailure(token: expected, .acquisition(reason: .permissionDenied, detail: nil))
@@ -918,7 +972,7 @@ public final class PlaybackController: MediaCommandHandling {
     /// Loads a stored file as raw or transcode, starting at a position.
     private func loadStored(file: StoredFile, token expected: Int, at start: TimeInterval) async {
         guard isCurrent(expected), let song = currentSong else { return }
-        quality = file.quality
+        self.file = file
         do {
             let playable = try makeSource(for: file, songID: song.id, at: start)
             guard isCurrent(expected) else { playable.source.close(); return }
@@ -1138,9 +1192,12 @@ public final class PlaybackController: MediaCommandHandling {
         acquisitionTask = Task { [weak self] in
             guard let self else { return }
             do {
-                let file = try await self.rest.song(id: song.id)
+                let lookup = try await self.rest.song(id: song.id)
                 guard self.isCurrent(expected) else { return }
-                if let file {
+                if let row = lookup?.song {
+                    self.onSongRead?(row)
+                }
+                if let file = lookup?.file {
                     await self.loadStored(file: file, token: expected, at: 0)
                 } else {
                     self.finalFailure(token: expected, .acquisition(reason: nil, detail: nil))
@@ -1302,9 +1359,12 @@ public final class PlaybackController: MediaCommandHandling {
     ///   - preparedToken: The token the engine reports when the song starts.
     private func prepare(song: Song, index: Int, token preparedToken: Int) async {
         do {
-            let file = try await rest.song(id: song.id)
+            let lookup = try await rest.song(id: song.id)
             guard !Task.isCancelled, preparingIndex == index, upcomingIndex == index else { return }
-            guard let file else {
+            if let row = lookup?.song {
+                onSongRead?(row)
+            }
+            guard let file = lookup?.file else {
                 preparingIndex = nil
                 prepareTask = nil
                 refusedPreparation = index
@@ -1372,12 +1432,13 @@ public final class PlaybackController: MediaCommandHandling {
         origin = .advanced
         skippedCount = 0
         queue.currentIndex = song.index
+        let adopted = queue.items.indices.contains(song.index) ? queue.items[song.index] : song.song
         token = song.token
-        currentSong = song.song
+        currentSong = adopted
         currentDelivery = song.delivery
         currentContentType = song.contentType
         limitsToStereo = song.limitsToStereo
-        quality = song.file.quality
+        file = song.file
         currentAcquisitionRetry = false
         streamRetryAttempts = 0
         streamRetryPosition = 0
@@ -1523,9 +1584,12 @@ public final class PlaybackController: MediaCommandHandling {
         growingTask = Task { [weak self] in
             guard let self else { return }
             do {
-                let file = try await self.rest.song(id: song.id)
+                let lookup = try await self.rest.song(id: song.id)
                 guard self.isCurrent(expected) else { return }
-                if let file {
+                if let row = lookup?.song {
+                    self.onSongRead?(row)
+                }
+                if let file = lookup?.file {
                     await self.loadStored(file: file, token: expected, at: self.position)
                 } else {
                     self.scheduleRecovery(error: streamingError, token: expected, target: .growingFromStart)
@@ -1880,6 +1944,8 @@ public final class PlaybackController: MediaCommandHandling {
     private func cancelTasks() {
         resolveTask?.cancel()
         resolveTask = nil
+        refreshTask?.cancel()
+        refreshTask = nil
         recoveryTask?.cancel()
         recoveryTask = nil
         growingTask?.cancel()

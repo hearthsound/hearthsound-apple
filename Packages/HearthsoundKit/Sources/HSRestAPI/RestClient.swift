@@ -205,19 +205,19 @@ package struct RestClient: Sendable {
         return IdentifyOutcome(type: body.type, version: body.serverVersion, redirect: nil)
     }
 
-    /// Reads the stored file of a song.
+    /// Reads a song as the server describes it now.
     ///
-    /// Returns nil when the song has no stored file (the server sends an empty
-    /// content type).
+    /// Returns nil when the server does not know the id. A song without a stored
+    /// file has a nil file (the server sends an empty content type).
     ///
     /// - Parameter id: The song's client id (`tr_...`).
-    /// - Returns: The stored file, or nil when the song has none.
-    package func song(id: String) async throws -> StoredFile? {
+    /// - Returns: The song row and its stored file, or nil when the song is unknown.
+    package func song(id: String) async throws -> SongLookup? {
         let body = try await send(connection.rest("getSong", [("id", id)]))
-        guard let song = body.song else { return nil }
-        let contentType = song.contentType ?? ""
-        guard !contentType.isEmpty else { return nil }
-        let quality = song.hearthsound?.quality.map { item in
+        guard let row = body.song, let song = Self.song(from: row) else { return nil }
+        let contentType = row.contentType ?? ""
+        guard !contentType.isEmpty else { return SongLookup(song: song, file: nil) }
+        let quality = row.hearthsound?.quality.map { item in
             Quality(
                 format: item.format,
                 bitrateKbps: item.bitrateKbps,
@@ -226,14 +226,15 @@ package struct RestClient: Sendable {
                 lossless: item.lossless
             )
         }
-        return StoredFile(
+        let file = StoredFile(
             contentType: contentType,
-            suffix: song.suffix ?? "",
-            size: song.size ?? 0,
-            duration: TimeInterval(song.duration ?? 0),
+            suffix: row.suffix ?? "",
+            size: row.size ?? 0,
+            duration: TimeInterval(row.duration ?? 0),
             quality: quality,
-            channels: song.channelCount
+            channels: row.channelCount
         )
+        return SongLookup(song: song, file: file)
     }
 
     /// Reads the server's availability for the given ids.
@@ -848,7 +849,7 @@ private struct SubsonicBody: Decodable {
     let type: String?
     let serverVersion: String?
     let error: SubsonicErrorBody?
-    let song: SubsonicSong?
+    let song: ChildRow?
     let availabilities: AvailabilityContainer?
     let acquisitions: AcquisitionContainer?
     let serverInfo: ServerInfoPayload?
@@ -868,21 +869,6 @@ private struct SubsonicErrorBody: Decodable {
     let code: Int?
     let message: String?
     let hearthsoundReason: String?
-}
-
-/// The `song` member of `getSong`.
-private struct SubsonicSong: Decodable {
-    let contentType: String?
-    let suffix: String?
-    let size: Int64?
-    let duration: Int?
-    let channelCount: Int?
-    let hearthsound: SubsonicHearthSound?
-}
-
-/// The vendor `hearthsound` member of a song.
-private struct SubsonicHearthSound: Decodable {
-    let quality: SubsonicQuality?
 }
 
 /// The `quality` member of a song's vendor member.
@@ -952,6 +938,7 @@ private struct VendorMember: Decodable {
     let availability: String?
     let inLibrary: Bool?
     let disliked: Bool?
+    let quality: SubsonicQuality?
 }
 
 /// The `playlists` member of `getPlaylists`.
@@ -1052,6 +1039,9 @@ private struct ChildRow: Decodable {
     let albumId: String?
     let duration: Int?
     let contentType: String?
+    let suffix: String?
+    let size: Int64?
+    let channelCount: Int?
     let explicitStatus: String?
     let starred: String?
     let userRating: Int?

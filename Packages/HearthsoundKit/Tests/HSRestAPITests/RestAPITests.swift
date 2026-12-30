@@ -269,8 +269,16 @@ struct RestAPITests {
         """
         let server = StubServer { request in
             let id = request.formValues.first { $0.name == "id" }?.value
+            let body: String
+            if id == "tr_1" {
+                body = withFile
+            } else if id == "tr_2" {
+                body = withoutFile
+            } else {
+                body = "{\"subsonic-response\":{\"status\":\"ok\"}}"
+            }
             return StubResponse.data(
-                jsonData(id == "tr_1" ? withFile : withoutFile),
+                jsonData(body),
                 status: 200,
                 headers: ["Content-Type": "application/json"]
             )
@@ -281,7 +289,13 @@ struct RestAPITests {
         let connection = ServerConnection(address: server.baseURL, apiKey: "k", clientName: "c")
         let rest = RestClient(connection: connection, http: client)
 
-        let file = try #require(try await rest.song(id: "tr_1"))
+        let lookup = try #require(try await rest.song(id: "tr_1"))
+        #expect(lookup.song.id == "tr_1")
+        #expect(lookup.song.title == "Fixture Song 1")
+        #expect(lookup.song.albumTitle == nil)
+        #expect(lookup.song.availability == .local)
+        #expect(lookup.song.inLibrary)
+        let file = try #require(lookup.file)
         #expect(file.contentType == "audio/flac")
         #expect(file.suffix == "flac")
         #expect(file.size == 123456)
@@ -293,8 +307,59 @@ struct RestAPITests {
             bitDepth: 16,
             lossless: true
         ))
-        let missing = try await rest.song(id: "tr_2")
-        #expect(missing == nil)
+        let noFile = try #require(try await rest.song(id: "tr_2"))
+        #expect(noFile.file == nil)
+        #expect(noFile.song.id == "tr_2")
+        #expect(noFile.song.availability == .remote)
+        #expect(!noFile.song.inLibrary)
+        let unknown = try await rest.song(id: "tr_missing")
+        #expect(unknown == nil)
+    }
+
+    /// Checks the song lookup against a `getSong` body as the test server sends it.
+    @Test func songLookupFromTheTestServer() async throws {
+        let body = """
+        {"subsonic-response":{"status":"ok","version":"1.16.1","song":{
+          "id":"tr_01mb2pwndpe6gbpkksmxzp6hjm","title":"Tone flac","album":"Formats","artist":"Test Tones",
+          "artists":[{"id":"ar_01mb2pwndmencahqp577nfbc8h","name":"Test Tones","hearthsound":{"availability":"local","inLibrary":true,"disliked":false}}],
+          "albumId":"al_01mb2pwndmencahqp57b8av5hc","duration":30,"contentType":"audio/flac","suffix":"flac","size":23738,
+          "channelCount":1,"explicitStatus":"","starred":"2026-12-30T05:31:13.541Z","userRating":null,
+          "hearthsound":{"availability":"local","inLibrary":true,"disliked":false,
+            "quality":{"format":"flac","bitrateKbps":4,"sampleRate":44100,"bitDepth":16,"lossless":true}}
+        }}}
+        """
+        let server = StubServer { _ in
+            StubResponse.data(
+                Data(body.utf8),
+                status: 200,
+                headers: ["Content-Type": "application/json"]
+            )
+        }
+        defer { server.stop() }
+        let client = HTTPClient(log: quietLog())
+        defer { client.invalidate() }
+        let rest = RestClient(
+            connection: ServerConnection(address: server.baseURL, apiKey: "k", clientName: "c"),
+            http: client
+        )
+        let lookup = try #require(try await rest.song(id: "tr_01mb2pwndpe6gbpkksmxzp6hjm"))
+        #expect(lookup.song.title == "Tone flac")
+        #expect(lookup.song.artistLine == "Test Tones")
+        #expect(lookup.song.albumID == "al_01mb2pwndmencahqp57b8av5hc")
+        #expect(lookup.song.albumTitle == "Formats")
+        #expect(lookup.song.duration == 30)
+        #expect(lookup.song.availability == .local)
+        #expect(lookup.song.inLibrary)
+        #expect(lookup.song.feedback.isLiked)
+        let file = try #require(lookup.file)
+        #expect(file.contentType == "audio/flac")
+        #expect(file.suffix == "flac")
+        #expect(file.size == 23738)
+        #expect(file.channels == 1)
+        #expect(file.quality?.bitrateKbps == 4)
+        #expect(file.quality?.sampleRate == 44100)
+        #expect(file.quality?.bitDepth == 16)
+        #expect(file.quality?.lossless == true)
     }
 
     /// Checks stream request parameters for each delivery form.

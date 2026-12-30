@@ -452,6 +452,24 @@ public struct StoredFile: Codable, Hashable, Sendable {
     }
 }
 
+/// What the server reports for one song: the song row and, when it has a stored file, that file.
+public struct SongLookup: Hashable, Sendable {
+    /// The song as the server describes it now.
+    public let song: Song
+    /// The stored file, or nil when the server holds none.
+    public let file: StoredFile?
+
+    /// Creates a lookup result.
+    ///
+    /// - Parameters:
+    ///   - song: The song row.
+    ///   - file: The stored file, or nil when the server holds none.
+    public init(song: Song, file: StoredFile?) {
+        self.song = song
+        self.file = file
+    }
+}
+
 /// One acquisition, as the server's acquisition endpoints report it.
 public struct Acquisition: Codable, Hashable, Sendable, Identifiable {
     /// The acquisition's client id.
