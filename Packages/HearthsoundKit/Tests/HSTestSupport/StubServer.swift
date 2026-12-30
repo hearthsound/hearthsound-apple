@@ -324,8 +324,9 @@ public final class StubServer: @unchecked Sendable {
         listenFD = listener
         listenLock.unlock()
 
-        Thread.detachNewThread { [weak self] in
-            self?.acceptLoop(listener)
+        let requestLog = log
+        Thread.detachNewThread {
+            Self.acceptLoop(listener, handler: handler, log: requestLog)
         }
     }
 
@@ -353,7 +354,11 @@ public final class StubServer: @unchecked Sendable {
     }
 
     /// Accepts connections until the listener is closed.
-    private func acceptLoop(_ listener: Int32) {
+    private static func acceptLoop(
+        _ listener: Int32,
+        handler: @escaping @Sendable (StubRequest) -> StubResponse,
+        log: RequestLog
+    ) {
         while true {
             let client = accept(listener, nil, nil)
             if client < 0 {
