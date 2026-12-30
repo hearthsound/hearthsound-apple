@@ -17,20 +17,49 @@ jobs:
     timeout-minutes: 45
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+      SETTINGS: >-
+        -project Hearthsound.xcodeproj -scheme Hearthsound -derivedDataPath DerivedData
+        -skipPackagePluginValidation CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO
+        COMPILATION_CACHE_ENABLE_CACHING=YES
+      DESTINATION: platform=iOS Simulator,name=iPhone 18 Pro
     steps:
       - uses: actions/checkout@v7
+      # Xcode looks compiled code up by its content, so a cache from an older commit helps with everything that did not change since.
+      - name: Restore packages and compiled code
+        id: cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            DerivedData/SourcePackages
+            DerivedData/CompilationCache.noindex
+          key: xcode-27.3-${{ hashFiles('**/Package.resolved') }}-${{ github.sha }}
+          restore-keys: xcode-27.3-${{ hashFiles('**/Package.resolved') }}-
+      - name: Build
+        run: >
+          xcodebuild build-for-testing $SETTINGS -destination "$DESTINATION"
+          -showBuildTimingSummary -resultBundlePath Build.xcresult
+      - name: Save packages and compiled code
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            DerivedData/SourcePackages
+            DerivedData/CompilationCache.noindex
+          key: ${{ steps.cache.outputs.cache-primary-key }}
       - name: Test
         run: >
-          xcodebuild test -project Hearthsound.xcodeproj -scheme Hearthsound
-          -destination 'platform=iOS Simulator,name=iPhone 18 Pro'
-          -skipPackagePluginValidation CODE_SIGNING_ALLOWED=NO -quiet
-          -resultBundlePath TestResults.xcresult
+          xcodebuild test-without-building $SETTINGS -destination "$DESTINATION"
+          -resultBundlePath Test.xcresult
       - name: Show failures
         if: failure()
         run: |
-          xcrun xcresulttool get build-results --path TestResults.xcresult \
-            | jq -r '.errors[]? | "::error title=Build::\(.message | gsub("\n"; " "))"'
-          xcrun xcresulttool get test-results tests --path TestResults.xcresult \
-            | jq -r '.. | objects | select(.nodeType == "Test Case" and .result == "Failed") | .name as $test
-              | .. | objects | select(.nodeType == "Failure Message")
-              | "::error title=\($test)::\(.name | gsub("\n"; " "))"'
+          if [ -d Build.xcresult ]; then
+            xcrun xcresulttool get build-results --path Build.xcresult \
+              | jq -r '.errors[]? | "::error title=Build::\(.message | gsub("\n"; " "))"'
+          fi
+          if [ -d Test.xcresult ]; then
+            xcrun xcresulttool get test-results tests --path Test.xcresult \
+              | jq -r '.. | objects | select(.nodeType == "Test Case" and .result == "Failed") | .name as $test
+                | .. | objects | select(.nodeType == "Failure Message")
+                | "::error title=\($test)::\(.name | gsub("\n"; " "))"'
+          fi
