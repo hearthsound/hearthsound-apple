@@ -279,9 +279,14 @@ actor SampleBufferOutput: PCMOutput {
     }
 
     /// Drops queued audio at or after a timeline time.
+    ///
+    /// - Parameter time: The timeline time from which to drop.
+    /// - Returns: True when the audio before the time stayed queued; false after a rebuild,
+    ///   because the rebuilt output holds nothing.
     func flush(from time: CMTime) async -> Bool {
         if needsRebuild {
             await rebuild()
+            return false
         }
         ensureObserver()
         return await receiver.flush(fromSourceTime: time)

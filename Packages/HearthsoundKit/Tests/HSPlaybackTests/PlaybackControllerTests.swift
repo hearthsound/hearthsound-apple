@@ -1599,6 +1599,18 @@ struct PlaybackControllerTests {
         await poll { harness.controller.position == 95 }
         try? await Task.sleep(for: .milliseconds(120))
         #expect(harness.engine.nextCalls.isEmpty)
+        let lookupsBefore = harness.server.requests.filter {
+            $0.path.hasSuffix("/rest/getSong") && requestID($0) == "tr_2"
+        }.count
+        harness.engine.emit(.position(96, received: nil), token: first.item.token)
+        await poll { harness.controller.position == 96 }
+        harness.engine.emit(.position(97, received: nil), token: first.item.token)
+        await poll { harness.controller.position == 97 }
+        try? await Task.sleep(for: .milliseconds(120))
+        let lookupsAfter = harness.server.requests.filter {
+            $0.path.hasSuffix("/rest/getSong") && requestID($0) == "tr_2"
+        }.count
+        #expect(lookupsAfter == lookupsBefore, "the next song was looked up again while it is not stored")
 
         stored.set(true)
         harness.controller.apply(.trackAvailability(songID: "tr_2", availability: .local))
@@ -1606,5 +1618,36 @@ struct PlaybackControllerTests {
         let prepared = try #require(harness.engine.nextCalls.last ?? nil)
         #expect(prepared.contentType == "audio/flac")
         #expect(prepared.token != first.item.token)
+    }
+
+    /// The engine moving to a prepared song while paused keeps it paused and reports nothing as playing.
+    @MainActor
+    @Test func preparedAdvanceWhilePausedReportsNothing() async throws {
+        let harness = try PlaybackHarness(handler: storedSongsHandler())
+        defer { harness.shutdown() }
+        let songs = [
+            Song(id: "tr_1", title: "One", artists: [], duration: 120, availability: .local),
+            Song(id: "tr_2", title: "Two", artists: [], duration: 100, availability: .local),
+        ]
+        harness.controller.play(songs, startingAt: 0)
+        await poll { harness.engine.loadRecords.count == 1 }
+        let first = try #require(harness.engine.loadRecords.first)
+        harness.engine.emit(.playing, token: first.item.token)
+        await poll { harness.controller.phase == .playing }
+        harness.engine.emit(.position(90, received: nil), token: first.item.token)
+        await poll { harness.engine.nextCalls.count == 1 }
+        let prepared = try #require(harness.engine.nextCalls.last ?? nil)
+
+        harness.controller.pause()
+        await poll { harness.controller.phase == .paused }
+        harness.engine.emit(.advanced, token: prepared.token)
+        await poll { harness.controller.queue.currentIndex == 1 }
+        #expect(harness.controller.phase == .paused)
+        try? await Task.sleep(for: .milliseconds(120))
+        let playingReports = harness.server.requests.filter {
+            $0.path.hasSuffix("/rest/reportPlayback") && self.formValue($0, "mediaId") == "tr_2"
+                && self.formValue($0, "state") == "playing"
+        }
+        #expect(playingReports.isEmpty, "the paused song was reported as playing")
     }
 }

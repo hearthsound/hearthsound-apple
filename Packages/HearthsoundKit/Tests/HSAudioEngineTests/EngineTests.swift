@@ -1030,4 +1030,80 @@ final class EngineTests: XCTestCase {
         }
         await engine.stop()
     }
+
+    /// A pause that arrives while a restart flushes still leaves the restarted song paused.
+    func testPauseDuringRestartIsKept() async throws {
+        let flac = try Fixtures.data("tone.flac")
+        let clock = ManualClock()
+        let output = FakePCMOutput(clock: clock)
+        let engine = SampleBufferEngine(output: output, clock: clock)
+        let (log, collector) = startLog(for: engine)
+        defer { collector.cancel() }
+
+        let item = EngineItem(
+            token: 1,
+            source: DataByteSource(data: flac, isRandomAccess: true),
+            contentType: "audio/flac",
+            timeBase: 0
+        )
+        await engine.load(item, at: 0, playing: true)
+        let started = await advanceClock(clock, until: { await log.count(where: { $0.kind == .playing }) >= 1 })
+        XCTAssertTrue(started, "the song never started")
+
+        await output.holdNextFlush()
+        let seekTask = Task { await engine.seek(to: 1.0, token: 1) }
+        await waitUntil(timeout: 5) { await output.isHoldingFlush }
+        await engine.pause()
+        await output.releaseFlush()
+        let seeked = await seekTask.value
+        XCTAssertTrue(seeked)
+
+        try? await Task.sleep(for: .milliseconds(80))
+        let playing = await log.count(where: { $0.kind == .playing })
+        XCTAssertEqual(playing, 1, "the paused song started playing again")
+        let rates = await output.setRateCalls.map(\.rate)
+        XCTAssertEqual(rates.last, 0, "the paused song kept the clock running")
+        clock.advance(by: .seconds(1))
+        try? await Task.sleep(for: .milliseconds(60))
+        let playingAfterClock = await log.count(where: { $0.kind == .playing })
+        XCTAssertEqual(playingAfterClock, 1)
+        await engine.stop()
+    }
+
+    /// An automatic flush suggested for a queued next song reloads the heard song.
+    func testAutoFlushOnNextSongReloads() async throws {
+        let flac = try Fixtures.data("tone.flac")
+        let clock = ManualClock()
+        let output = FakePCMOutput(clock: clock)
+        let engine = SampleBufferEngine(output: output, clock: clock)
+        let (log, collector) = startLog(for: engine)
+        defer { collector.cancel() }
+
+        let first = EngineItem(
+            token: 1,
+            source: DataByteSource(data: flac, isRandomAccess: true),
+            contentType: "audio/flac",
+            timeBase: 0
+        )
+        let second = EngineItem(
+            token: 2,
+            source: DataByteSource(data: flac, isRandomAccess: true),
+            contentType: "audio/flac",
+            timeBase: 0
+        )
+        await engine.load(first, at: 0, playing: true)
+        let playing = await log.waitForKind(.playing, occurrence: 1)
+        XCTAssertNotNil(playing)
+        await waitUntil(timeout: 10) {
+            await output.enqueued.reduce(0) { $0 + $1.frames } >= 132_300
+        }
+        await output.setSuggestFlushNext()
+        await engine.setNext(second)
+        await waitUntil(timeout: 10) { await output.flushCount == 2 }
+        let flushes = await output.flushCount
+        XCTAssertEqual(flushes, 2, "the heard song was not reloaded for the automatic flush")
+        let ended = await advanceClock(clock, until: { await log.count(where: { $0.kind == .ended }) >= 1 })
+        XCTAssertTrue(ended, "the songs never ended after the reload")
+        await engine.stop()
+    }
 }

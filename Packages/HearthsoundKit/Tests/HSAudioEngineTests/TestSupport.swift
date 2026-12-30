@@ -280,6 +280,9 @@ actor FakePCMOutput: PCMOutput {
     private var flushMark = 0
     private var flushFromAnswer = true
     private var capacityWaiter: Task<Void, Never>?
+    private var flushHoldCount = 0
+    private var flushRelease: CheckedContinuation<Void, Never>?
+    private(set) var isHoldingFlush = false
 
     /// Creates a fake output driven by `clock`.
     ///
@@ -355,6 +358,25 @@ actor FakePCMOutput: PCMOutput {
         flushMark += 1
         capacityWaiter?.cancel()
         capacityWaiter = nil
+        if flushHoldCount > 0 {
+            flushHoldCount -= 1
+            isHoldingFlush = true
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                flushRelease = continuation
+            }
+            isHoldingFlush = false
+        }
+    }
+
+    /// Makes the next full flush wait until `releaseFlush()` is called.
+    func holdNextFlush() {
+        flushHoldCount += 1
+    }
+
+    /// Releases a flush held by `holdNextFlush()`.
+    func releaseFlush() {
+        flushRelease?.resume()
+        flushRelease = nil
     }
 
     /// Drops recorded buffers at or after a timeline time, answering as configured.

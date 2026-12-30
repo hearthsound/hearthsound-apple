@@ -280,6 +280,7 @@ actor EngineCore {
     private var durationEmitted = false
     private var durationSeconds: TimeInterval?
     private var configurationReload = false
+    private var isRestarting = false
 
     /// Creates the core around an output and a clock.
     init(
@@ -490,6 +491,7 @@ actor EngineCore {
         writing = nil
         next = nil
         timelineEnd = .zero
+        isRestarting = false
         builder.reset()
     }
 
@@ -585,7 +587,7 @@ actor EngineCore {
 
     /// Starts the pump task when it is not running.
     private func ensurePump(generation gen: Int) {
-        guard pumpTask == nil else { return }
+        guard pumpTask == nil, !isRestarting else { return }
         pumpSeed += 1
         let seed = pumpSeed
         pumpTask = Task { [weak self] in
@@ -603,11 +605,13 @@ actor EngineCore {
             }
         }
         while true {
-            guard gen == generation, !failed, !finished, let track = writing else { return }
+            guard gen == generation, seed == pumpSeed, !failed, !finished, let track = writing else {
+                return
+            }
             if track.isFinished {
                 guard let pending = next else { return }
-                let begun = await beginNext(pending, generation: gen)
-                guard gen == generation, !failed, !finished else { return }
+                let begun = await beginNext(pending, seed: seed, generation: gen)
+                guard gen == generation, seed == pumpSeed, !failed, !finished else { return }
                 if begun {
                     continue
                 }
@@ -617,7 +621,9 @@ actor EngineCore {
                 continue
             }
             let event = await track.queue.next()
-            guard gen == generation, writing === track, !track.isDropped else { return }
+            guard gen == generation, seed == pumpSeed, writing === track, !track.isDropped else {
+                return
+            }
             switch event {
             case .metadata(let metadata):
                 apply(metadata, to: track)
@@ -631,6 +637,7 @@ actor EngineCore {
             case .cancelled:
                 return
             }
+            guard seed == pumpSeed else { return }
         }
     }
 
@@ -638,14 +645,19 @@ actor EngineCore {
     ///
     /// - Parameters:
     ///   - track: The prepared next track.
+    ///   - seed: The pump's seed; a newer pump stops this one.
     ///   - gen: The generation that owns the pump.
     /// - Returns: True when the song's first chunk was handled; false when the track was
     ///   dropped or failed before it had audio.
-    private func beginNext(_ track: Track, generation gen: Int) async -> Bool {
+    private func beginNext(_ track: Track, seed: Int, generation gen: Int) async -> Bool {
         while true {
-            guard gen == generation, next === track, !track.isDropped else { return false }
+            guard gen == generation, seed == pumpSeed, next === track, !track.isDropped else {
+                return false
+            }
             let event = await track.queue.next()
-            guard gen == generation, next === track, !track.isDropped else { return false }
+            guard gen == generation, seed == pumpSeed, next === track, !track.isDropped else {
+                return false
+            }
             switch event {
             case .metadata(let metadata):
                 apply(metadata, to: track)
@@ -729,14 +741,19 @@ actor EngineCore {
                 recordQueued(chunk, of: track, at: timestamp)
                 await evaluate(generation: gen, emitPosition: false)
             case .flushSuggested(let reasons):
-                if heard {
+                let autoFlushed = reasons.contains { reason in
+                    if case .wasFlushedAutomatically = reason { return true }
+                    return false
+                }
+                let configurationChanged = reasons.contains { reason in
+                    if case .outputConfigurationChanged = reason { return true }
+                    return false
+                }
+                if heard || autoFlushed {
                     await reloadAtCurrentPosition(generation: gen)
                 } else {
                     recordQueued(chunk, of: track, at: timestamp)
-                    if reasons.contains(where: { reason in
-                        if case .outputConfigurationChanged = reason { return true }
-                        return false
-                    }) {
+                    if configurationChanged {
                         configurationReload = true
                     }
                     await evaluate(generation: gen, emitPosition: false)
@@ -1028,6 +1045,9 @@ actor EngineCore {
 
     /// Flushes the output, restarts the heard song at a source-relative offset and
     /// prepares the next item again from its start.
+    ///
+    /// The new tracks take over before the flush, so a pause, play, seek, stop or
+    /// `setNext` that arrives while the output flushes still finds the song loaded.
     private func restartDecoder(at targetOffset: TimeInterval, generation gen: Int) async {
         guard gen == generation, let heardSegment = segments.first else { return }
         let item = heardSegment.track.item
@@ -1037,21 +1057,20 @@ actor EngineCore {
         }
         generation += 1
         let newGen = generation
+        isRestarting = true
         stopPump()
         tickerTask?.cancel()
         tickerTask = nil
         for segment in segments {
             segment.track.isDropped = true
             segment.track.queue.cancel()
+            segment.track.item.source.wakeReaders()
         }
         if let pending = next {
             pending.isDropped = true
             pending.queue.cancel()
+            pending.item.source.wakeReaders()
         }
-        segments = []
-        writing = nil
-        next = nil
-        timelineEnd = .zero
         started = false
         starved = false
         clockRunning = false
@@ -1060,21 +1079,25 @@ actor EngineCore {
         durationSeconds = nil
         configurationReload = false
         builder.reset()
+        let track = makeTrack(item: item, startOffset: targetOffset)
+        segments = [Segment(track: track, start: .zero, songStart: item.timeBase + targetOffset)]
+        writing = track
+        next = nil
+        timelineEnd = .zero
+        if let pendingItem {
+            next = makeTrack(item: pendingItem, startOffset: 0)
+        }
         await output.flush()
+        guard newGen == generation else { return }
         await output.setRate(0, at: .zero)
         guard newGen == generation else { return }
+        currentToken = item.token
         if intentToPlay {
             emit(.buffering)
         } else {
             emit(.paused)
         }
-        let track = makeTrack(item: item, startOffset: targetOffset)
-        segments = [Segment(track: track, start: .zero, songStart: item.timeBase + targetOffset)]
-        writing = track
-        currentToken = item.token
-        if let pendingItem {
-            next = makeTrack(item: pendingItem, startOffset: 0)
-        }
+        isRestarting = false
         startTicker(generation: newGen)
         ensurePump(generation: newGen)
     }
@@ -1094,6 +1117,7 @@ actor EngineCore {
             writing = heardTrack
         }
         timelineEnd = boundary
+        configurationReload = false
         stopPump()
         let flushed = await output.flush(from: boundary)
         guard gen == generation else { return }

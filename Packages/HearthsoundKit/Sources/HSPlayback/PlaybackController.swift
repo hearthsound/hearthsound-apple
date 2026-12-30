@@ -830,6 +830,7 @@ public final class PlaybackController: MediaCommandHandling {
             pendingPlan = .newQueue(songs: songs, originalIndex: originalIndex, shuffled: shuffled, source: source)
         }
         if availability.isStored {
+            refusedPreparation = nil
             prepareNextIfNeeded()
         }
     }
@@ -1306,6 +1307,7 @@ public final class PlaybackController: MediaCommandHandling {
             guard let file else {
                 preparingIndex = nil
                 prepareTask = nil
+                refusedPreparation = index
                 return
             }
             let playable = try makeSource(for: file, songID: song.id, at: 0)
@@ -1384,10 +1386,12 @@ public final class PlaybackController: MediaCommandHandling {
         position = 0
         received = nil
         duration = song.song.duration
-        cancelDeactivation()
+        if isPlayRequested {
+            cancelDeactivation()
+            reporter.started(token: token, song: song.song)
+        }
         publishNowPlaying()
         reportQueue()
-        reporter.started(token: token, song: song.song)
         prepareNextIfNeeded()
     }
 
@@ -1416,6 +1420,7 @@ public final class PlaybackController: MediaCommandHandling {
     /// Withdraws the prepared song and prepares another after a change of the play order.
     private func upcomingChanged() {
         withdrawPrepared()
+        refusedPreparation = nil
         prepareNextIfNeeded()
     }
 
