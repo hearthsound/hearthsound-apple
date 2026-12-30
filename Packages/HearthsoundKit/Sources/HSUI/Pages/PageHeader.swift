@@ -185,17 +185,8 @@ struct EntityToolbar: ToolbarContent {
                     }
                     Divider()
                 }
-                Picker(selection: ratingBinding) {
-                    Text("No Rating", bundle: #bundle).tag(0)
-                    ForEach(1...5, id: \.self) { star in
-                        Text(verbatim: "\(star)").tag(star)
-                    }
-                } label: {
-                    Label {
-                        Text("Rating", bundle: #bundle)
-                    } icon: {
-                        Image(systemName: "star")
-                    }
+                RatingStars(rating: feedback.rating) { newRating in
+                    session.actions.setRating(newRating, id: id, feedback: feedback)
                 }
                 Button {
                     session.actions.setInLibrary(!inLibrary, id: id, current: inLibrary)
@@ -227,16 +218,5 @@ struct EntityToolbar: ToolbarContent {
             let error = await session.enqueue(collection, next: next)
             onFailure?(error)
         }
-    }
-
-    /// The rating picker's binding; picking the current rating clears it.
-    private var ratingBinding: Binding<Int> {
-        Binding(
-            get: { feedback.rating },
-            set: { newValue in
-                let target = newValue == feedback.rating ? 0 : newValue
-                session.actions.setRating(target, id: id, feedback: feedback)
-            }
-        )
     }
 }
