@@ -152,7 +152,7 @@ private struct AlbumContent: View {
                 Section {
                     Shelf(title: moreTitle, route: artistRoute) {
                         ForEach(more) { album in
-                            NavigationLink(value: Route.album(album.id)) {
+                            CardLink(to: Route.album(album.id)) {
                                 AlbumCard(
                                     album: album,
                                     title: album.title,
@@ -162,7 +162,6 @@ private struct AlbumContent: View {
                                     showsLibraryMark: true
                                 )
                             }
-                            .buttonStyle(.plain)
                         }
                     }
                     .listRowInsets(EdgeInsets())

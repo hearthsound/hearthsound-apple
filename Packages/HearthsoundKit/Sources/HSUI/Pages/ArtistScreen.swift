@@ -219,7 +219,7 @@ private struct ArtistContent: View {
                 Section {
                     Shelf(title: String(localized: "Similar Artists", bundle: #bundle)) {
                         ForEach(similar) { artist in
-                            NavigationLink(value: Route.artist(artist.id)) {
+                            CardLink(to: Route.artist(artist.id)) {
                                 ArtistCard(
                                     artist: artist,
                                     loader: session.artwork,
@@ -227,7 +227,6 @@ private struct ArtistContent: View {
                                     showsLibraryMark: true
                                 )
                             }
-                            .buttonStyle(.plain)
                         }
                     }
                     .listRowInsets(EdgeInsets())

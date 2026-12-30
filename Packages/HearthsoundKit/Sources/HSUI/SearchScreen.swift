@@ -122,7 +122,7 @@ struct SearchScreen: View {
                         route: .search(.albums, query)
                     ) {
                         ForEach(albums) { album in
-                            NavigationLink(value: Route.album(album.id)) {
+                            CardLink(to: Route.album(album.id)) {
                                 AlbumCard(
                                     album: album,
                                     title: labels.titles[album.id] ?? album.title,
@@ -132,7 +132,6 @@ struct SearchScreen: View {
                                     showsLibraryMark: true
                                 )
                             }
-                            .buttonStyle(.plain)
                         }
                     }
                     .listRowInsets(EdgeInsets())
@@ -146,7 +145,7 @@ struct SearchScreen: View {
                         route: .search(.artists, query)
                     ) {
                         ForEach(artists) { artist in
-                            NavigationLink(value: Route.artist(artist.id)) {
+                            CardLink(to: Route.artist(artist.id)) {
                                 ArtistCard(
                                     artist: artist,
                                     loader: session.artwork,
@@ -154,7 +153,6 @@ struct SearchScreen: View {
                                     showsLibraryMark: true
                                 )
                             }
-                            .buttonStyle(.plain)
                         }
                     }
                     .listRowInsets(EdgeInsets())

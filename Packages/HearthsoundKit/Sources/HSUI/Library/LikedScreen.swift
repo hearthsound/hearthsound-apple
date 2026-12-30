@@ -98,7 +98,7 @@ struct LikedScreen: View {
                         route: .likedAlbums
                     ) {
                         ForEach(page.albums) { album in
-                            NavigationLink(value: Route.album(album.id)) {
+                            CardLink(to: Route.album(album.id)) {
                                 AlbumCard(
                                     album: album,
                                     title: labels.titles[album.id] ?? album.title,
@@ -107,7 +107,6 @@ struct LikedScreen: View {
                                     width: 160
                                 )
                             }
-                            .buttonStyle(.plain)
                         }
                     }
                     .listRowInsets(EdgeInsets())
@@ -121,10 +120,9 @@ struct LikedScreen: View {
                         route: .likedArtists
                     ) {
                         ForEach(page.artists) { artist in
-                            NavigationLink(value: Route.artist(artist.id)) {
+                            CardLink(to: Route.artist(artist.id)) {
                                 ArtistCard(artist: artist, loader: session.artwork, width: 120)
                             }
-                            .buttonStyle(.plain)
                         }
                     }
                     .listRowInsets(EdgeInsets())
@@ -297,7 +295,7 @@ struct AlbumGridCells: View {
         ]
         LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
             ForEach(albums) { album in
-                NavigationLink(value: Route.album(album.id)) {
+                CardLink(to: Route.album(album.id)) {
                     AlbumCard(
                         album: album,
                         title: labels.titles[album.id] ?? album.title,
@@ -307,7 +305,6 @@ struct AlbumGridCells: View {
                         showsLibraryMark: showsLibraryMark
                     )
                 }
-                .buttonStyle(.plain)
             }
         }
     }
@@ -332,7 +329,7 @@ struct ArtistGrid: View {
         ScrollView {
             LazyVGrid(columns: columns, alignment: .center, spacing: 16) {
                 ForEach(artists) { artist in
-                    NavigationLink(value: Route.artist(artist.id)) {
+                    CardLink(to: Route.artist(artist.id)) {
                         ArtistCard(
                             artist: artist,
                             loader: session.artwork,
@@ -340,7 +337,6 @@ struct ArtistGrid: View {
                             showsLibraryMark: showsLibraryMark
                         )
                     }
-                    .buttonStyle(.plain)
                 }
             }
             .padding(.horizontal)

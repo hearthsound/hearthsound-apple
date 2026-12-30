@@ -102,7 +102,7 @@ struct SearchListScreen: View {
         return ScrollView {
             LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
                 ForEach(Array(model.albums.enumerated()), id: \.element.id) { index, album in
-                    NavigationLink(value: Route.album(album.id)) {
+                    CardLink(to: Route.album(album.id)) {
                         AlbumCard(
                             album: album,
                             title: labels.titles[album.id] ?? album.title,
@@ -112,7 +112,6 @@ struct SearchListScreen: View {
                             showsLibraryMark: true
                         )
                     }
-                    .buttonStyle(.plain)
                     .task {
                         if index == model.albums.count - 1 {
                             await model.loadNextIfNeeded()
@@ -138,7 +137,7 @@ struct SearchListScreen: View {
         return ScrollView {
             LazyVGrid(columns: columns, alignment: .center, spacing: 16) {
                 ForEach(Array(model.artists.enumerated()), id: \.element.id) { index, artist in
-                    NavigationLink(value: Route.artist(artist.id)) {
+                    CardLink(to: Route.artist(artist.id)) {
                         ArtistCard(
                             artist: artist,
                             loader: session.artwork,
@@ -146,7 +145,6 @@ struct SearchListScreen: View {
                             showsLibraryMark: true
                         )
                     }
-                    .buttonStyle(.plain)
                     .task {
                         if index == model.artists.count - 1 {
                             await model.loadNextIfNeeded()

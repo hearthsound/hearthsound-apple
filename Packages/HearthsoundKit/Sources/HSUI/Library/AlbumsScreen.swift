@@ -170,7 +170,7 @@ private struct AlbumsOrderView: View {
         return ScrollView {
             LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
                 ForEach(albums) { album in
-                    NavigationLink(value: Route.album(album.id)) {
+                    CardLink(to: Route.album(album.id)) {
                         AlbumCard(
                             album: album,
                             title: labels.titles[album.id] ?? album.title,
@@ -180,7 +180,6 @@ private struct AlbumsOrderView: View {
                             showsLibraryMark: false
                         )
                     }
-                    .buttonStyle(.plain)
                 }
             }
             .padding(.horizontal)

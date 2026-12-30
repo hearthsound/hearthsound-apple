@@ -188,7 +188,7 @@ private struct ShelfCards: View {
         ForEach(items) { item in
             switch item {
             case .album(let album):
-                NavigationLink(value: Route.album(album.id)) {
+                CardLink(to: Route.album(album.id)) {
                     AlbumCard(
                         album: album,
                         title: labels.titles[album.id] ?? album.title,
@@ -197,17 +197,14 @@ private struct ShelfCards: View {
                         width: 160
                     )
                 }
-                .buttonStyle(.plain)
             case .artist(let artist):
-                NavigationLink(value: Route.artist(artist.id)) {
+                CardLink(to: Route.artist(artist.id)) {
                     ArtistCard(artist: artist, loader: session.artwork, width: 120)
                 }
-                .buttonStyle(.plain)
             case .playlist(let playlist):
-                NavigationLink(value: Route.playlist(playlist.id)) {
+                CardLink(to: Route.playlist(playlist.id)) {
                     PlaylistCard(playlist: playlist, loader: session.artwork, width: 160)
                 }
-                .buttonStyle(.plain)
             }
         }
     }

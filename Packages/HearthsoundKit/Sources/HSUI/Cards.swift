@@ -163,6 +163,37 @@ private struct LibraryMarkBadge: View {
     }
 }
 
+/// A card that opens one page. Use it instead of `NavigationLink`: a list row
+/// fires every link it contains, so one tap would push them all.
+struct CardLink<Card: View>: View {
+    /// The route the card opens.
+    let route: Route
+    /// The card.
+    let card: Card
+
+    @Environment(Router.self) private var router
+
+    /// Creates a card link.
+    ///
+    /// - Parameters:
+    ///   - route: The route the card opens.
+    ///   - card: The card.
+    init(to route: Route, @ViewBuilder card: () -> Card) {
+        self.route = route
+        self.card = card()
+    }
+
+    /// The card, as a plain button opening its route.
+    var body: some View {
+        Button {
+            router.open(route)
+        } label: {
+            card.contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
 /// The title row of a shelf: the title, with a chevron when it opens a route.
 struct ShelfHeader: View {
     /// The shelf title.
