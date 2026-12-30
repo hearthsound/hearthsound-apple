@@ -124,6 +124,44 @@ private struct PlaylistContent: View {
         }
         .listSectionSpacing(16)
         .listStyle(.plain)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button {
+                        enqueue(next: true)
+                    } label: {
+                        Label {
+                            Text("Play Next", bundle: #bundle)
+                        } icon: {
+                            Image(systemName: "text.line.first.and.arrowtriangle.forward")
+                        }
+                    }
+                    Button {
+                        enqueue(next: false)
+                    } label: {
+                        Label {
+                            Text("Play Last", bundle: #bundle)
+                        } icon: {
+                            Image(systemName: "text.line.last.and.arrowtriangle.forward")
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                }
+                .accessibilityLabel(Text("More", bundle: #bundle))
+                .accessibilityIdentifier("page.more")
+            }
+        }
+    }
+
+    /// Adds the playlist to the queue with Play Next or Play Last, showing a failure under the buttons.
+    ///
+    /// - Parameter next: Whether the songs play next or last.
+    private func enqueue(next: Bool) {
+        Task {
+            playError = nil
+            playError = await session.enqueue(.playlist(page.playlist.id), next: next)
+        }
     }
 
     /// The song count and rounded-up minutes line.

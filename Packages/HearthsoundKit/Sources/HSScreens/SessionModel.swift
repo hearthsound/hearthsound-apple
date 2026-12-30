@@ -46,6 +46,8 @@ package final class SessionModel {
     package private(set) var requiresUpdate = false
     /// Whether sign-out is in progress.
     package private(set) var isSigningOut = false
+    /// How many times songs were added to the queue with Play Next or Play Last, for the light haptic.
+    package private(set) var queueAdditionCount = 0
     /// The playback controller.
     package let playback: PlaybackController
     /// The local library database.
@@ -265,29 +267,85 @@ package final class SessionModel {
     ///   - shuffled: Whether to start a shuffled queue.
     /// - Returns: Why nothing could be played, or nil on success.
     package func play(_ collection: SongCollection, shuffled: Bool) async -> HSError? {
-        let songs: [Song]
+        let list: [Song]
+        switch await songs(in: collection) {
+        case .success(let read):
+            list = read
+        case .failure(let error):
+            return error
+        }
+        guard !list.isEmpty else { return .notFound }
+        if shuffled {
+            guard list.contains(where: isPlayable) else { return .notFound }
+            playback.shuffle(list, source: collection.playSource(startingAt: nil))
+        } else {
+            guard let start = list.firstIndex(where: isPlayable) else { return .notFound }
+            playback.play(
+                list,
+                startingAt: start,
+                shuffled: false,
+                source: collection.playSource(startingAt: list[start])
+            )
+        }
+        return nil
+    }
+
+    /// Adds the songs of a collection to the queue with Play Next or Play Last, skipping songs that cannot play.
+    ///
+    /// The caller shows the failure where Play Next or Play Last was tapped.
+    ///
+    /// - Parameters:
+    ///   - collection: The collection to add.
+    ///   - next: Whether the songs play next or last.
+    /// - Returns: The error, or nil on success.
+    package func enqueue(_ collection: SongCollection, next: Bool) async -> HSError? {
+        let list: [Song]
+        switch await songs(in: collection) {
+        case .success(let read):
+            list = read.filter(isPlayable)
+        case .failure(let error):
+            return error
+        }
+        guard !list.isEmpty else { return .notFound }
+        if next {
+            playback.playNext(list)
+        } else {
+            playback.playLast(list)
+        }
+        queueAdditionCount += 1
+        return nil
+    }
+
+    /// Adds one song to the queue with Play Next or Play Last.
+    ///
+    /// - Parameters:
+    ///   - song: The song to add.
+    ///   - next: Whether the song plays next or last.
+    package func enqueue(_ song: Song, next: Bool) {
+        if next {
+            playback.playNext([song])
+        } else {
+            playback.playLast([song])
+        }
+        queueAdditionCount += 1
+    }
+
+    /// Reads the songs of a collection, falling back to the stored list when the server cannot answer.
+    ///
+    /// A refused key opens Sign In.
+    ///
+    /// - Parameter collection: The collection to read.
+    /// - Returns: The songs, or an error when nothing is stored.
+    private func songs(in collection: SongCollection) async -> Result<[Song], HSError> {
         do {
-            songs = try await native.songs(in: collection)
+            return .success(try await native.songs(in: collection))
         } catch {
             if let mapped = error as? HSError, mapped == .unauthorized {
                 openReauthentication()
             }
-            songs = library.songs(in: collection) ?? []
+            let stored = library.songs(in: collection) ?? []
+            return stored.isEmpty ? .failure(.notFound) : .success(stored)
         }
-        guard !songs.isEmpty else { return .notFound }
-        if shuffled {
-            guard songs.contains(where: isPlayable) else { return .notFound }
-            playback.shuffle(songs, source: collection.playSource(startingAt: nil))
-        } else {
-            guard let start = songs.firstIndex(where: isPlayable) else { return .notFound }
-            playback.play(
-                songs,
-                startingAt: start,
-                shuffled: false,
-                source: collection.playSource(startingAt: songs[start])
-            )
-        }
-        return nil
     }
 
     /// Creates the paged search list model of one kind and query.

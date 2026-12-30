@@ -16,6 +16,15 @@ struct PlayerView: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var showDetails = false
+    @State private var panel: Panel = .artwork
+
+    /// Which panel the player shows under the header.
+    private enum Panel {
+        /// The large cover with the song info.
+        case artwork
+        /// The queue.
+        case queue
+    }
 
     /// The background and the layout for the current song.
     var body: some View {
@@ -44,7 +53,7 @@ struct PlayerView: View {
         #endif
     }
 
-    /// The upright layout: header, cover, info and the controls at the bottom.
+    /// The upright layout: header, cover or queue, info and the controls at the bottom.
     ///
     /// - Parameter song: The current song.
     /// - Returns: The layout.
@@ -53,11 +62,17 @@ struct PlayerView: View {
             let side = max(min(proxy.size.width - 72, proxy.size.height * 0.4), 120)
             VStack(spacing: 0) {
                 header
-                Spacer(minLength: 8)
-                artwork(song, side: side)
-                Spacer(minLength: 8)
-                info(song)
-                Spacer(minLength: 12)
+                if panel == .queue {
+                    compactHeader(song)
+                        .padding(.top, 4)
+                    QueueList(session: session)
+                } else {
+                    Spacer(minLength: 8)
+                    artwork(song, side: side)
+                    Spacer(minLength: 8)
+                    info(song)
+                    Spacer(minLength: 12)
+                }
                 bottom(song)
             }
             .padding(.horizontal, 24)
@@ -83,15 +98,26 @@ struct PlayerView: View {
                     ScrollView {
                         VStack(spacing: 10) {
                             header
-                            info(song, draggable: false)
+                            if panel == .queue {
+                                compactHeader(song)
+                                QueueList(session: session)
+                                    .frame(minHeight: 220)
+                            } else {
+                                info(song, draggable: false)
+                            }
                             bottom(song)
                         }
                     }
                 } else {
                     VStack(spacing: 10) {
                         header
-                        info(song)
-                        Spacer(minLength: 0)
+                        if panel == .queue {
+                            compactHeader(song)
+                            QueueList(session: session)
+                        } else {
+                            info(song)
+                            Spacer(minLength: 0)
+                        }
                         bottom(song)
                     }
                 }
@@ -104,19 +130,62 @@ struct PlayerView: View {
 
     /// The accessibility-size layout: everything stacked in a scroll view with a smaller cover.
     ///
+    /// With the queue open, the list scrolls itself and fills the height.
+    ///
     /// - Parameter song: The current song.
     /// - Returns: The layout.
+    @ViewBuilder
     private func accessibilityLayout(_ song: Song) -> some View {
-        ScrollView {
-            VStack(spacing: 20) {
+        if panel == .queue {
+            VStack(spacing: 12) {
                 header
-                artwork(song, side: 200, draggable: false)
-                info(song, draggable: false)
+                compactHeader(song)
+                QueueList(session: session)
                 bottom(song)
             }
             .padding(.horizontal, 24)
             .padding(.top, 4)
             .padding(.bottom, 24)
+        } else {
+            ScrollView {
+                VStack(spacing: 20) {
+                    header
+                    artwork(song, side: 200, draggable: false)
+                    info(song, draggable: false)
+                    bottom(song)
+                }
+                .padding(.horizontal, 24)
+                .padding(.top, 4)
+                .padding(.bottom, 24)
+            }
+        }
+    }
+
+    /// The compact header shown with a panel open: small artwork, title, artist and heart.
+    ///
+    /// - Parameter song: The current song.
+    /// - Returns: The header row.
+    private func compactHeader(_ song: Song) -> some View {
+        HStack(spacing: 12) {
+            ArtworkView(
+                id: song.hasImage ? song.artworkID : nil,
+                symbol: "music.note",
+                loader: session.artwork,
+                pixelSize: 128,
+                side: 56
+            )
+            VStack(alignment: .leading, spacing: 2) {
+                Text(song.title)
+                    .font(.headline)
+                    .lineLimit(1)
+                    .accessibilityIdentifier("player.title")
+                Text(song.artistLine)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            likeButton(song)
         }
     }
 
@@ -235,7 +304,8 @@ struct PlayerView: View {
                 feedback: song.feedback,
                 inLibrary: song.inLibrary,
                 albumID: song.albumID,
-                artistID: song.artists.first?.id
+                artistID: song.artists.first?.id,
+                song: song
             )
         } label: {
             Image(systemName: "ellipsis")
@@ -276,16 +346,29 @@ struct PlayerView: View {
         }
     }
 
-    /// The bottom row of the player: the AirPlay picker while no other action is placed there yet.
+    /// The bottom row of the player: the AirPlay picker centered and the queue toggle on the trailing edge.
     private var actionsRow: some View {
-        HStack(spacing: 0) {
-            Spacer(minLength: 0)
+        ZStack {
             #if os(iOS)
             AirPlayButton()
                 .frame(width: 44, height: 44)
                 .accessibilityIdentifier("player.airPlay")
             #endif
-            Spacer(minLength: 0)
+            HStack(spacing: 0) {
+                Spacer(minLength: 0)
+                Button {
+                    panel = panel == .queue ? .artwork : .queue
+                } label: {
+                    Image(systemName: "list.bullet")
+                        .font(.body)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(panel == .queue ? Color.hsRunning : Color.primary)
+                .accessibilityLabel(Text("Queue", bundle: #bundle))
+                .accessibilityIdentifier("player.queue")
+            }
         }
     }
 

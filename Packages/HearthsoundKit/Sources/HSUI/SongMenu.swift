@@ -20,11 +20,36 @@ struct SongMenu: View {
     var albumID: String?
     /// The artist to open with Go to Artist, when any.
     var artistID: String?
+    /// The song the menu belongs to, when it is one song; adds Play Next and Play Last.
+    var song: Song?
 
     @Environment(Router.self) private var router
 
     /// The menu entries.
     var body: some View {
+        if let song {
+            Button {
+                session.enqueue(song, next: true)
+            } label: {
+                Label {
+                    Text("Play Next", bundle: #bundle)
+                } icon: {
+                    Image(systemName: "text.line.first.and.arrowtriangle.forward")
+                }
+            }
+            .disabled(!session.isPlayable(song))
+            Button {
+                session.enqueue(song, next: false)
+            } label: {
+                Label {
+                    Text("Play Last", bundle: #bundle)
+                } icon: {
+                    Image(systemName: "text.line.last.and.arrowtriangle.forward")
+                }
+            }
+            .disabled(!session.isPlayable(song))
+            Divider()
+        }
         Button {
             session.actions.toggleLike(id: id, feedback: feedback)
         } label: {

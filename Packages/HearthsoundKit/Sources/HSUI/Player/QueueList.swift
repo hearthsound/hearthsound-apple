@@ -1,0 +1,276 @@
+// SPDX-License-Identifier: MPL-2.0
+// QueueList: the player's queue with played songs, the current song and the upcoming songs.
+import Foundation
+import HSModel
+import HSPlayback
+import HSScreens
+import SwiftUI
+
+/// Where a queue row sits relative to the current song.
+private enum QueueRowPosition {
+    /// Before the current song: already played.
+    case played
+    /// The song that plays now.
+    case current
+    /// After the current song: plays next.
+    case upcoming
+}
+
+/// The queue inside the player: played songs dimmed, the current song, and the songs that play next with
+/// drag to reorder, swipe to remove and Clear.
+struct QueueList: View {
+    /// The signed-in session.
+    let session: SessionModel
+
+    @State private var isScrolling = false
+
+    /// The queue, following the current song unless the listener scrolls.
+    var body: some View {
+        let playback = session.playback
+        let parts = split(playback.queue.entries, currentIndex: playback.queue.currentIndex)
+        let played = parts.played
+        let upcoming = parts.upcoming
+        let currentEntry = playback.queue.currentEntry
+        ScrollViewReader { proxy in
+            List {
+                if !played.isEmpty {
+                    Section {
+                        ForEach(played) { entry in
+                            row(entry, at: .played)
+                                .id(entry.id)
+                        }
+                    } header: {
+                        Text("Played", bundle: #bundle)
+                    }
+                }
+                if let currentEntry {
+                    Section {
+                        row(currentEntry, at: .current)
+                            .id(currentEntry.id)
+                    } header: {
+                        Text("Now Playing", bundle: #bundle)
+                    }
+                }
+                Section {
+                    if upcoming.isEmpty {
+                        emptyUpcoming
+                    } else {
+                        ForEach(upcoming) { entry in
+                            row(entry, at: .upcoming)
+                                .id(entry.id)
+                                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                    Button(role: .destructive) {
+                                        playback.removeUpcoming([entry.id])
+                                    } label: {
+                                        Text("Remove", bundle: #bundle)
+                                    }
+                                }
+                                .accessibilityActions {
+                                    accessibilityActions(entry, in: upcoming)
+                                }
+                        }
+                        .reorderable()
+                    }
+                } header: {
+                    upcomingHeader(upcoming)
+                }
+            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .onScrollPhaseChange { _, phase, _ in
+                isScrolling = phase.isScrolling
+            }
+            .reorderContainer(for: PlaybackController.QueueEntry.self) { difference in
+                let before: Int?
+                switch difference.destination.position {
+                case .before(let id):
+                    before = id
+                case .end:
+                    before = nil
+                }
+                playback.moveUpcoming(difference.sources, before: before)
+            }
+            .onAppear {
+                scroll(to: currentEntry?.id, proxy: proxy, animated: false)
+            }
+            .onChange(of: currentEntry?.id) { _, id in
+                if !isScrolling {
+                    scroll(to: id, proxy: proxy, animated: true)
+                }
+            }
+        }
+    }
+
+    /// Splits the entries into the songs before the current one and the songs after it.
+    ///
+    /// - Parameters:
+    ///   - entries: All queue entries in order.
+    ///   - currentIndex: The index of the current entry, when one plays.
+    /// - Returns: The played entries and the upcoming entries.
+    private func split(
+        _ entries: [PlaybackController.QueueEntry],
+        currentIndex: Int?
+    ) -> (played: [PlaybackController.QueueEntry], upcoming: [PlaybackController.QueueEntry]) {
+        guard let currentIndex, entries.indices.contains(currentIndex) else {
+            return ([], [])
+        }
+        return (Array(entries[..<currentIndex]), Array(entries[(currentIndex + 1)...]))
+    }
+
+    /// The upcoming section header with its Clear button.
+    ///
+    /// - Parameter upcoming: The upcoming entries.
+    /// - Returns: The header.
+    private func upcomingHeader(_ upcoming: [PlaybackController.QueueEntry]) -> some View {
+        HStack {
+            Text("Playing Next", bundle: #bundle)
+            Spacer()
+            if !upcoming.isEmpty {
+                Button {
+                    session.playback.clearUpcoming()
+                } label: {
+                    Text("Clear", bundle: #bundle)
+                        .textCase(nil)
+                }
+                .accessibilityIdentifier("queue.clear")
+            }
+        }
+    }
+
+    /// One queue row: a button playing the song at once, except for the current song.
+    ///
+    /// - Parameters:
+    ///   - entry: The queue entry.
+    ///   - position: Where the entry sits in the queue.
+    /// - Returns: The row.
+    @ViewBuilder
+    private func row(_ entry: PlaybackController.QueueEntry, at position: QueueRowPosition) -> some View {
+        if position == .current {
+            QueueRow(session: session, entry: entry, position: position)
+        } else {
+            Button {
+                session.playback.jump(to: entry.id)
+            } label: {
+                QueueRow(session: session, entry: entry, position: position)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    /// The VoiceOver actions of an upcoming row: Remove, Move Up and Move Down.
+    ///
+    /// - Parameters:
+    ///   - entry: The row's entry.
+    ///   - upcoming: The upcoming entries in order.
+    /// - Returns: The actions.
+    @ViewBuilder
+    private func accessibilityActions(
+        _ entry: PlaybackController.QueueEntry,
+        in upcoming: [PlaybackController.QueueEntry]
+    ) -> some View {
+        let playback = session.playback
+        Button {
+            playback.removeUpcoming([entry.id])
+        } label: {
+            Text("Remove", bundle: #bundle)
+        }
+        if let index = upcoming.firstIndex(where: { $0.id == entry.id }) {
+            if index > 0 {
+                Button {
+                    playback.moveUpcoming([entry.id], before: upcoming[index - 1].id)
+                } label: {
+                    Text("Move Up", bundle: #bundle)
+                }
+            }
+            if index + 1 < upcoming.count {
+                let before = index + 2 < upcoming.count ? upcoming[index + 2].id : nil
+                Button {
+                    playback.moveUpcoming([entry.id], before: before)
+                } label: {
+                    Text("Move Down", bundle: #bundle)
+                }
+            }
+        }
+    }
+
+    /// Shown under Playing Next while nothing follows the current song.
+    private var emptyUpcoming: some View {
+        ContentUnavailableView {
+            Label {
+                Text("Nothing Up Next", bundle: #bundle)
+            } icon: {
+                Image(systemName: "text.line.last.and.arrowtriangle.forward")
+            }
+        } description: {
+            Text("Songs you add with Play Next or Play Last show up here.", bundle: #bundle)
+        }
+        .listRowSeparator(.hidden)
+        .listRowBackground(Color.clear)
+    }
+
+    /// Scrolls the list to one entry.
+    ///
+    /// - Parameters:
+    ///   - id: The entry to show, when any.
+    ///   - proxy: The scroll proxy of the list.
+    ///   - animated: Whether the scroll is animated.
+    private func scroll(to id: Int?, proxy: ScrollViewProxy, animated: Bool) {
+        guard let id else { return }
+        if animated {
+            withAnimation(.easeInOut(duration: 0.25)) {
+                proxy.scrollTo(id, anchor: .center)
+            }
+        } else {
+            proxy.scrollTo(id, anchor: .center)
+        }
+    }
+}
+
+/// One row of the queue: artwork, title, artist, duration and the fetch mark.
+private struct QueueRow: View {
+    /// The signed-in session.
+    let session: SessionModel
+    /// The entry the row shows.
+    let entry: PlaybackController.QueueEntry
+    /// Where the entry sits in the queue.
+    let position: QueueRowPosition
+
+    /// The row content.
+    var body: some View {
+        let song = entry.song
+        let state = SongRowState.resolve(
+            song: song,
+            acquisition: session.acquisitions.acquisitions[song.id]
+        )
+        HStack(spacing: 12) {
+            ArtworkView(
+                id: song.hasImage ? song.artworkID : nil,
+                symbol: "music.note",
+                loader: session.artwork,
+                pixelSize: 200,
+                side: 44
+            )
+            VStack(alignment: .leading, spacing: 2) {
+                Text(song.title)
+                    .font(.body)
+                    .fontWeight(position == .current ? .semibold : .regular)
+                    .lineLimit(1)
+                Text(song.artistLine)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            SongStateMark(state: state)
+            if let duration = song.duration, duration > 0 {
+                Text(verbatim: TimeText.string(duration))
+                    .font(.subheadline.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .opacity(position == .played ? 0.55 : 1)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(Text(state.accessibilityText))
+    }
+}

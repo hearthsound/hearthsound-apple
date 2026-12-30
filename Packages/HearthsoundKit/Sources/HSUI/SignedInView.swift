@@ -96,6 +96,7 @@ struct SignedInView: View {
             }
         }
         .environment(router)
+        .sensoryFeedback(.impact(weight: .light), trigger: session.queueAdditionCount)
         .fullScreenCover(isPresented: playerShown, onDismiss: {
             playerCovering = false
             router.showsPlayer = false

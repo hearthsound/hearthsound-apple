@@ -13,6 +13,7 @@ struct AlbumScreen: View {
     let albumID: String
 
     @State private var part: LibraryPart<AlbumDetail>
+    @State private var playError: HSError?
 
     /// Creates the page and its part.
     init(session: SessionModel, albumID: String) {
@@ -48,7 +49,7 @@ struct AlbumScreen: View {
             notFoundTitle: "Album Not Found",
             notFoundMessage: "It may have been removed, or the link is wrong."
         ) { value in
-            AlbumContent(session: session, detail: value)
+            AlbumContent(session: session, detail: value, playError: $playError)
         }
         .navigationTitle(Text("Album", bundle: #bundle))
         .navigationBarTitleDisplayMode(.inline)
@@ -58,7 +59,9 @@ struct AlbumScreen: View {
                     session: session,
                     id: detail.id,
                     feedback: detail.feedback,
-                    inLibrary: detail.inLibrary
+                    inLibrary: detail.inLibrary,
+                    collection: .album(detail.id),
+                    onFailure: { playError = $0 }
                 )
             }
         }
@@ -83,9 +86,9 @@ struct AlbumScreen: View {
 private struct AlbumContent: View {
     let session: SessionModel
     let detail: AlbumDetail
+    @Binding var playError: HSError?
 
     @State private var songs: [Song] = []
-    @State private var playError: HSError?
 
     /// The page content.
     var body: some View {

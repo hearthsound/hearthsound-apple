@@ -13,6 +13,7 @@ struct ArtistScreen: View {
     let artistID: String
 
     @State private var part: LibraryPart<ArtistDetail>
+    @State private var playError: HSError?
 
     /// Creates the page and its part.
     init(session: SessionModel, artistID: String) {
@@ -48,7 +49,7 @@ struct ArtistScreen: View {
             notFoundTitle: "Artist Not Found",
             notFoundMessage: "It may have been removed, or the link is wrong."
         ) { value in
-            ArtistContent(session: session, detail: value)
+            ArtistContent(session: session, detail: value, playError: $playError)
         }
         .navigationTitle(Text("Artist", bundle: #bundle))
         .navigationBarTitleDisplayMode(.inline)
@@ -58,7 +59,9 @@ struct ArtistScreen: View {
                     session: session,
                     id: detail.id,
                     feedback: detail.feedback,
-                    inLibrary: detail.inLibrary
+                    inLibrary: detail.inLibrary,
+                    collection: .artist(detail.id),
+                    onFailure: { playError = $0 }
                 )
             }
         }
@@ -83,9 +86,9 @@ struct ArtistScreen: View {
 private struct ArtistContent: View {
     let session: SessionModel
     let detail: ArtistDetail
+    @Binding var playError: HSError?
 
     @State private var topSongs: [Song] = []
-    @State private var playError: HSError?
     @State private var biographyExpanded = false
 
     @Environment(Router.self) private var router

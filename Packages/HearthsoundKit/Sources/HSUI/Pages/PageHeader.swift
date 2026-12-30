@@ -135,7 +135,7 @@ struct ShuffleLabel: View {
 }
 
 /// The trailing toolbar of an album or artist page: a like toggle and a menu
-/// with the rating and Add to or Remove from Library.
+/// with Play Next, Play Last, the rating and Add to or Remove from Library.
 struct EntityToolbar: ToolbarContent {
     /// The signed-in session.
     let session: SessionModel
@@ -145,6 +145,10 @@ struct EntityToolbar: ToolbarContent {
     let feedback: Feedback
     /// Whether the library holds the entity.
     let inLibrary: Bool
+    /// The collection the page holds, for Play Next and Play Last; nil to leave them out.
+    var collection: SongCollection?
+    /// Called with the failure of Play Next or Play Last, or nil on success.
+    var onFailure: ((HSError?) -> Void)?
 
     /// The heart button and the more menu.
     var body: some ToolbarContent {
@@ -160,6 +164,27 @@ struct EntityToolbar: ToolbarContent {
             )
             .accessibilityIdentifier("page.like")
             Menu {
+                if let collection {
+                    Button {
+                        enqueue(collection, next: true)
+                    } label: {
+                        Label {
+                            Text("Play Next", bundle: #bundle)
+                        } icon: {
+                            Image(systemName: "text.line.first.and.arrowtriangle.forward")
+                        }
+                    }
+                    Button {
+                        enqueue(collection, next: false)
+                    } label: {
+                        Label {
+                            Text("Play Last", bundle: #bundle)
+                        } icon: {
+                            Image(systemName: "text.line.last.and.arrowtriangle.forward")
+                        }
+                    }
+                    Divider()
+                }
                 Picker(selection: ratingBinding) {
                     Text("No Rating", bundle: #bundle).tag(0)
                     ForEach(1...5, id: \.self) { star in
@@ -189,6 +214,18 @@ struct EntityToolbar: ToolbarContent {
             }
             .accessibilityLabel(Text("More", bundle: #bundle))
             .accessibilityIdentifier("page.more")
+        }
+    }
+
+    /// Adds the page's collection to the queue with Play Next or Play Last.
+    ///
+    /// - Parameters:
+    ///   - collection: The collection to add.
+    ///   - next: Whether the songs play next or last.
+    private func enqueue(_ collection: SongCollection, next: Bool) {
+        Task {
+            let error = await session.enqueue(collection, next: next)
+            onFailure?(error)
         }
     }
 

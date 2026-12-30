@@ -138,7 +138,7 @@ struct SongRow: View {
                         }
                     }
                     Spacer(minLength: 8)
-                    stateView(state)
+                    SongStateMark(state: state)
                     marks
                 }
                 .contentShape(Rectangle())
@@ -174,7 +174,8 @@ struct SongRow: View {
             feedback: song.feedback,
             inLibrary: song.inLibrary,
             albumID: song.albumID,
-            artistID: song.artists.first?.id
+            artistID: song.artists.first?.id,
+            song: song
         )
     }
 
@@ -204,9 +205,16 @@ struct SongRow: View {
         }
     }
 
-    /// The trailing symbol or progress ring for a row state.
-    @ViewBuilder
-    private func stateView(_ state: SongRowState) -> some View {
+}
+
+/// The trailing fetch mark of a song row: a cloud when remote, an hourglass while waiting for a source,
+/// a ring while acquiring and an exclamation mark when the fetch failed.
+struct SongStateMark: View {
+    /// The row state to draw.
+    let state: SongRowState
+
+    /// The symbol or progress ring for the state.
+    var body: some View {
         switch state {
         case .stored:
             EmptyView()
