@@ -46,6 +46,9 @@ final class ChunkQueue: @unchecked Sendable {
     }
 
     /// Publishes decoder metadata, waking a waiting consumer.
+    ///
+    /// The metadata goes to the waiting consumer when there is one, and is kept
+    /// for the next read otherwise, never both.
     func pushMetadata(format: PCMFormat, duration: TimeInterval?) -> Bool {
         let metadata = PCMChunkMetadata(format: format, duration: duration)
         condition.lock()
@@ -53,13 +56,15 @@ final class ChunkQueue: @unchecked Sendable {
             condition.unlock()
             return false
         }
-        pendingMetadata = metadata
         let waiting = waiter
         if waiting != nil {
             waiter = nil
+            condition.unlock()
+            waiting?.resume(returning: .metadata(metadata))
+        } else {
+            pendingMetadata = metadata
+            condition.unlock()
         }
-        condition.unlock()
-        waiting?.resume(returning: .metadata(metadata))
         return true
     }
 
@@ -191,25 +196,80 @@ final class ChunkQueue: @unchecked Sendable {
     }
 }
 
-/// The actor owning playback state, the decode thread and the output.
+/// One song decoded for the engine's output timeline.
+///
+/// A track owns its decode thread, the queue between that thread and the pump,
+/// and how many of its frames were queued to the output already.
+final class Track {
+    /// The item handed to the engine.
+    let item: EngineItem
+    /// The queue carrying the decoder's events and chunks.
+    let queue: ChunkQueue
+    /// How far the decoder has read and produced, for growing streams.
+    let progress: DecoderProgress
+    /// The source-relative position the decoder started at.
+    let startOffset: TimeInterval
+    /// The PCM layout the decoder reported.
+    var format: PCMFormat?
+    /// The source duration the decoder reported, when known.
+    var sourceDuration: TimeInterval?
+    /// How many frames of this track are queued to the output.
+    var queuedFrames: Int64 = 0
+    /// Whether the decoder reached its end and every chunk is queued.
+    var isFinished = false
+    /// The decoder's failure, kept until the song is heard.
+    var failure: HSError?
+    /// Whether the track left the timeline; answers that arrive later are ignored.
+    var isDropped = false
+
+    /// Creates a track around an item and its decoder's queue.
+    ///
+    /// - Parameters:
+    ///   - item: The item to decode.
+    ///   - queue: The queue from the decode thread.
+    ///   - progress: The decoder's byte and frame counters.
+    ///   - startOffset: The source-relative offset the decoder started at.
+    init(item: EngineItem, queue: ChunkQueue, progress: DecoderProgress, startOffset: TimeInterval) {
+        self.item = item
+        self.queue = queue
+        self.progress = progress
+        self.startOffset = startOffset
+    }
+}
+
+/// The actor owning playback state, the songs on the output timeline, the decode
+/// threads and the output.
 actor EngineCore {
+    /// One song on the output timeline.
+    private struct Segment {
+        /// The decoded song.
+        let track: Track
+        /// The timeline time where the song's first frame plays.
+        let start: CMTime
+        /// The song position at `start`.
+        let songStart: TimeInterval
+    }
+
     private let output: any PCMOutput
     private let clock: any HSTiming
     private let relay: EventRelay<EngineEvent>
     private let builder = SampleBufferBuilder()
 
-    private var item: EngineItem?
-    private var source: (any ByteSource)?
-    private var queue: ChunkQueue?
-    private var progress: DecoderProgress?
+    /// The songs on the timeline; the first is the one heard now.
+    private var segments: [Segment] = []
+    /// The track whose chunks are being queued to the output.
+    private var writing: Track?
+    /// The track prepared to follow, whose audio is not on the timeline yet.
+    private var next: Track?
+    /// The timeline time just after the last queued frame.
+    private var timelineEnd: CMTime = .zero
     private var pumpTask: Task<Void, Never>?
+    private var pumpSeed = 0
     private var tickerTask: Task<Void, Never>?
     private var outputTask: Task<Void, Never>?
 
     private var generation = 0
     private var currentToken = 0
-    private var timeBase: TimeInterval = 0
-    private var segmentStart: TimeInterval = 0
     private var intentToPlay = false
     private var started = false
     private var starved = false
@@ -217,15 +277,9 @@ actor EngineCore {
     private var finished = false
     private var failed = false
     private var outputRestarted = false
-    private var decoderFinished = false
-    private var queuedFrames: Int64 = 0
-    private var queuedSeconds: TimeInterval = 0
-    private var sampleRate: Double = 0
-    private var channels = 0
-    private var currentFormat: PCMFormat?
     private var durationEmitted = false
     private var durationSeconds: TimeInterval?
-    private var sourceDuration: TimeInterval?
+    private var configurationReload = false
 
     /// Creates the core around an output and a clock.
     init(
@@ -255,36 +309,16 @@ actor EngineCore {
     /// Loads an item and starts it at a song position, playing or paused.
     func load(_ item: EngineItem, at position: TimeInterval, playing: Bool) async {
         start()
-        teardown(closeSource: true)
+        teardown()
         let gen = generation
         currentToken = item.token
-        self.item = item
-        timeBase = item.timeBase
         let offset = max(0, position)
-        segmentStart = item.timeBase + offset
         intentToPlay = playing
-        started = false
-        starved = false
-        clockRunning = false
-        finished = false
-        failed = false
-        outputRestarted = false
-        decoderFinished = false
-        queuedFrames = 0
-        queuedSeconds = 0
-        sampleRate = 0
-        channels = 0
-        currentFormat = nil
-        durationEmitted = false
-        durationSeconds = nil
-        sourceDuration = nil
-        builder.reset()
-        let source = item.source
-        self.source = source
-        let queue = ChunkQueue()
-        self.queue = queue
-        let progress = DecoderProgress()
-        self.progress = progress
+        resetSongState()
+        let track = makeTrack(item: item, startOffset: offset)
+        segments = [Segment(track: track, start: .zero, songStart: item.timeBase + offset)]
+        writing = track
+        timelineEnd = .zero
         await output.flush()
         await output.setRate(0, at: .zero)
         guard gen == generation else { return }
@@ -293,27 +327,28 @@ actor EngineCore {
         } else {
             emit(.paused)
         }
-        startDecoder(source: source, startOffset: offset, queue: queue, progress: progress, generation: gen)
+        startTicker(generation: gen)
+        ensurePump(generation: gen)
     }
 
     /// Resumes playback.
     func play() async {
-        guard item != nil, !failed, !finished else { return }
+        guard !segments.isEmpty, !failed, !finished else { return }
         if intentToPlay && clockRunning {
             return
         }
         intentToPlay = true
         if started && !starved && !clockRunning {
             let current = await output.currentTime()
-            guard item != nil, !failed, !finished else { return }
+            guard !segments.isEmpty, !failed, !finished else { return }
             clockRunning = true
             await output.setRate(1, at: current)
-            guard item != nil, !failed, !finished else { return }
+            guard !segments.isEmpty, !failed, !finished else { return }
             emit(.playing)
         } else {
             let gen = generation
             await evaluate(generation: gen, emitPosition: false)
-            guard gen == generation, item != nil, intentToPlay, !clockRunning, !finished, !failed else {
+            guard gen == generation, !segments.isEmpty, intentToPlay, !clockRunning, !finished, !failed else {
                 return
             }
             emit(.buffering)
@@ -322,38 +357,94 @@ actor EngineCore {
 
     /// Pauses playback.
     func pause() async {
-        guard item != nil, !failed, !finished else { return }
+        guard !segments.isEmpty, !failed, !finished else { return }
         if !intentToPlay && !clockRunning {
             return
         }
         intentToPlay = false
         if clockRunning {
             let current = await output.currentTime()
-            guard item != nil else { return }
+            guard !segments.isEmpty else { return }
             clockRunning = false
             await output.setRate(0, at: current)
-            guard item != nil else { return }
+            guard !segments.isEmpty else { return }
         }
         emit(.paused)
     }
 
-    /// Seeks to a song position; returns false when the source cannot reach it.
-    func seek(to position: TimeInterval) async -> Bool {
-        await seekInternal(to: position)
+    /// Seeks to a song position; returns false when the token is not the heard
+    /// song's or the source cannot reach the position.
+    func seek(to position: TimeInterval, token: Int) async -> Bool {
+        let gen = generation
+        await advanceIfNeeded(generation: gen)
+        guard gen == generation, let segment = segments.first, segment.track.item.token == token,
+              !failed else { return false }
+        let item = segment.track.item
+        let targetOffset = position - item.timeBase
+        if targetOffset < -0.001 {
+            return false
+        }
+        let target = max(0, targetOffset)
+        if item.source.isRandomAccess {
+            if let duration = segment.track.sourceDuration, target > duration + 0.05 {
+                return false
+            }
+        } else if !item.source.isComplete {
+            let consumed = segment.track.progress.bytesConsumed
+            let frames = segment.track.progress.decodedFrames
+            guard let rate = segment.track.format?.sampleRate, rate > 0, consumed > 0, frames > 0 else {
+                return false
+            }
+            let decodedSeconds = Double(frames) / rate
+            let estimate = decodedSeconds * Double(item.source.receivedBytes) / Double(consumed) * 0.95
+            guard target <= estimate else { return false }
+        }
+        await restartDecoder(at: target, generation: gen)
+        return true
     }
 
-    /// Stops playback and releases the current item.
+    /// Prepares the item that follows the loaded one without a gap, or removes it.
+    ///
+    /// - Parameter item: The next song, or nil to remove the prepared one.
+    func setNext(_ item: EngineItem?) async {
+        guard !failed, !finished, !segments.isEmpty else {
+            item?.source.close()
+            return
+        }
+        let gen = generation
+        await advanceIfNeeded(generation: gen)
+        guard gen == generation, !failed, !finished, !segments.isEmpty else {
+            item?.source.close()
+            return
+        }
+        if segments.count > 1 {
+            await dropQueuedNext(generation: gen)
+            guard gen == generation, !failed, !finished, !segments.isEmpty else {
+                item?.source.close()
+                return
+            }
+        }
+        if let pending = next {
+            next = nil
+            pending.isDropped = true
+            pending.queue.cancel()
+            pending.item.source.close()
+        }
+        if let item {
+            next = makeTrack(item: item, startOffset: 0)
+            ensurePump(generation: gen)
+        }
+    }
+
+    /// Stops playback and releases every item.
     func stop() async {
-        teardown(closeSource: true)
+        teardown()
         started = false
         starved = false
         clockRunning = false
         finished = false
         failed = false
-        decoderFinished = false
         intentToPlay = false
-        queuedFrames = 0
-        queuedSeconds = 0
         await output.flush()
         await output.setRate(0, at: .zero)
     }
@@ -364,61 +455,57 @@ actor EngineCore {
         await output.rebuild()
     }
 
-    /// Stops the clock, reports the last position and fails the current item.
-    private func fail(_ error: HSError, generation gen: Int) async {
-        guard gen == generation, !failed else { return }
-        failed = true
-        clockRunning = false
-        tickerTask?.cancel()
-        tickerTask = nil
-        let current = await output.currentTime()
-        guard gen == generation else { return }
-        let seconds = current.seconds
-        let now = seconds.isFinite ? max(0, seconds) : 0
-        await output.setRate(0, at: current)
-        guard gen == generation else { return }
-        let position = segmentStart + min(max(0, now), queuedSeconds)
-        emit(.position(position, received: receivedSeconds()))
-        emit(.failed(error))
-    }
-
-    /// Reloads the current position once for an output failure, then fails on repeat.
-    private func outputFailed(_ error: HSError, generation gen: Int) async {
-        if !outputRestarted {
-            outputRestarted = true
-            await reloadAtCurrentPosition(generation: gen)
-        } else {
-            await fail(error, generation: gen)
-        }
-    }
-
     // MARK: - Lifecycle helpers
 
-    /// Invalidates current tasks, optionally closes the source, and forgets the item.
-    private func teardown(closeSource: Bool) {
-        generation += 1
-        pumpTask?.cancel()
-        pumpTask = nil
-        tickerTask?.cancel()
-        tickerTask = nil
-        queue?.cancel()
-        queue = nil
-        progress = nil
-        if closeSource {
-            source?.close()
-        }
-        source = nil
-        item = nil
+    /// Clears the playback flags that belong to one song.
+    private func resetSongState() {
+        started = false
+        starved = false
+        clockRunning = false
+        finished = false
+        failed = false
+        outputRestarted = false
+        durationEmitted = false
+        durationSeconds = nil
+        configurationReload = false
     }
 
-    /// Spawns the blocking decode thread and its pump and ticker tasks.
-    private func startDecoder(
-        source: any ByteSource,
-        startOffset: TimeInterval,
-        queue: ChunkQueue,
-        progress: DecoderProgress,
-        generation gen: Int
-    ) {
+    /// Invalidates current tasks, drops every track and closes their sources.
+    private func teardown() {
+        generation += 1
+        stopPump()
+        tickerTask?.cancel()
+        tickerTask = nil
+        for segment in segments {
+            segment.track.isDropped = true
+            segment.track.queue.cancel()
+            segment.track.item.source.close()
+        }
+        if let pending = next {
+            pending.isDropped = true
+            pending.queue.cancel()
+            pending.item.source.close()
+        }
+        segments = []
+        writing = nil
+        next = nil
+        timelineEnd = .zero
+        builder.reset()
+    }
+
+    /// Stops the pump task, so a new pump can start afterwards.
+    private func stopPump() {
+        pumpSeed += 1
+        pumpTask?.cancel()
+        pumpTask = nil
+    }
+
+    /// Creates a track and starts its decode thread.
+    private func makeTrack(item: EngineItem, startOffset: TimeInterval) -> Track {
+        let queue = ChunkQueue()
+        let progress = DecoderProgress()
+        let track = Track(item: item, queue: queue, progress: progress, startOffset: startOffset)
+        let source = item.source
         let thread = Thread {
             EngineCore.decodeLoop(
                 source: source,
@@ -430,14 +517,7 @@ actor EngineCore {
         thread.name = "HearthsoundAudioDecoder"
         thread.stackSize = 512 * 1024
         thread.start()
-        pumpTask = Task { [weak self] in
-            guard let self else { return }
-            await self.pump(queue: queue, generation: gen)
-        }
-        tickerTask = Task { [weak self] in
-            guard let self else { return }
-            await self.runTicker(generation: gen)
-        }
+        return track
     }
 
     /// Decodes chunks on a dedicated thread and pushes them into the queue.
@@ -495,63 +575,144 @@ actor EngineCore {
         }
     }
 
+    /// Starts the periodic ticker for position events and timer-driven transitions.
+    private func startTicker(generation gen: Int) {
+        tickerTask?.cancel()
+        tickerTask = Task { [weak self] in
+            await self?.runTicker(generation: gen)
+        }
+    }
+
+    /// Starts the pump task when it is not running.
+    private func ensurePump(generation gen: Int) {
+        guard pumpTask == nil else { return }
+        pumpSeed += 1
+        let seed = pumpSeed
+        pumpTask = Task { [weak self] in
+            await self?.pump(seed: seed, generation: gen)
+        }
+    }
+
     // MARK: - Pump and ticker
 
-    /// Drains the chunk queue into the output.
-    private func pump(queue: ChunkQueue, generation gen: Int) async {
+    /// Drains the writing track's chunks into the output, then the next track, until there is nothing to write.
+    private func pump(seed: Int, generation gen: Int) async {
+        defer {
+            if seed == pumpSeed {
+                pumpTask = nil
+            }
+        }
         while true {
-            let event = await queue.next()
-            guard gen == generation else { return }
+            guard gen == generation, !failed, !finished, let track = writing else { return }
+            if track.isFinished {
+                guard let pending = next else { return }
+                let begun = await beginNext(pending, generation: gen)
+                guard gen == generation, !failed, !finished else { return }
+                if begun {
+                    continue
+                }
+                if next == nil {
+                    return
+                }
+                continue
+            }
+            let event = await track.queue.next()
+            guard gen == generation, writing === track, !track.isDropped else { return }
             switch event {
             case .metadata(let metadata):
-                apply(metadata)
+                apply(metadata, to: track)
             case .chunk(let chunk):
-                await enqueue(chunk, generation: gen)
-                if gen != generation { return }
+                await enqueue(chunk, of: track, generation: gen)
             case .finished:
-                await decoderDidFinish(generation: gen)
-                return
+                track.isFinished = true
+                await trackDidFinish(track, generation: gen)
             case .failed(let error):
-                decoderFinished = true
-                await fail(error, generation: gen)
-                return
+                await trackFailed(error, track, generation: gen)
             case .cancelled:
                 return
             }
         }
     }
 
-    /// Stores decoder metadata and reports the duration when known.
-    private func apply(_ metadata: PCMChunkMetadata) {
-        currentFormat = metadata.format
-        sampleRate = metadata.format.sampleRate
-        channels = metadata.format.channels
-        if let duration = metadata.duration {
-            sourceDuration = duration
-            if !durationEmitted {
-                durationEmitted = true
-                let total = timeBase + duration
-                durationSeconds = total
-                emit(.duration(total))
+    /// Waits for the first chunk of the next track and puts its segment on the timeline.
+    ///
+    /// - Parameters:
+    ///   - track: The prepared next track.
+    ///   - gen: The generation that owns the pump.
+    /// - Returns: True when the song's first chunk was handled; false when the track was
+    ///   dropped or failed before it had audio.
+    private func beginNext(_ track: Track, generation gen: Int) async -> Bool {
+        while true {
+            guard gen == generation, next === track, !track.isDropped else { return false }
+            let event = await track.queue.next()
+            guard gen == generation, next === track, !track.isDropped else { return false }
+            switch event {
+            case .metadata(let metadata):
+                apply(metadata, to: track)
+            case .chunk(let chunk):
+                next = nil
+                writing = track
+                segments.append(
+                    Segment(track: track, start: timelineEnd, songStart: track.item.timeBase)
+                )
+                await enqueue(chunk, of: track, generation: gen)
+                return true
+            case .finished:
+                next = nil
+                writing = track
+                track.isFinished = true
+                segments.append(
+                    Segment(track: track, start: timelineEnd, songStart: track.item.timeBase)
+                )
+                return true
+            case .failed(let error):
+                next = nil
+                await trackFailed(error, track, generation: gen)
+                return false
+            case .cancelled:
+                return false
             }
         }
     }
 
-    /// Builds a sample buffer for one chunk and enqueues it.
-    private func enqueue(_ chunk: PCMChunk, generation gen: Int) async {
-        guard gen == generation, !failed, !finished else { return }
+    /// Stores a track's decoder metadata and reports the heard song's duration once it is known.
+    private func apply(_ metadata: PCMChunkMetadata, to track: Track) {
+        track.format = metadata.format
+        if let duration = metadata.duration {
+            track.sourceDuration = duration
+        }
+        if segments.first?.track === track {
+            emitHeardDuration()
+        }
+    }
+
+    /// Emits the heard song's duration once its decoder metadata has arrived.
+    private func emitHeardDuration() {
+        guard !durationEmitted, let segment = segments.first,
+              let sourceDuration = segment.track.sourceDuration else { return }
+        durationEmitted = true
+        let total = segment.songStart - segment.track.startOffset + sourceDuration
+        durationSeconds = total
+        emit(.duration(total))
+    }
+
+    /// Builds a sample buffer for one chunk and enqueues it at the track's place on the timeline.
+    private func enqueue(_ chunk: PCMChunk, of track: Track, generation gen: Int) async {
+        guard gen == generation, !track.isDropped, !failed, !finished else { return }
+        guard let index = segments.firstIndex(where: { $0.track === track }) else { return }
         let format = PCMFormat(sampleRate: chunk.sampleRate, channels: chunk.channels)
-        if currentFormat != format {
-            currentFormat = format
-            sampleRate = chunk.sampleRate
-            channels = chunk.channels
+        if track.format != format {
+            track.format = format
         }
         let timescale = CMTimeScale(chunk.sampleRate.rounded())
         guard timescale > 0 else {
-            await fail(.decoding, generation: gen)
+            await trackFailed(.decoding, track, generation: gen)
             return
         }
-        let timestamp = CMTime(value: CMTimeValue(queuedFrames), timescale: timescale)
+        let timestamp = CMTimeAdd(
+            segments[index].start,
+            CMTime(value: CMTimeValue(track.queuedFrames), timescale: timescale)
+        )
         do {
             let buffer = try builder.makeReadyBuffer(
                 data: chunk.data,
@@ -560,59 +721,132 @@ actor EngineCore {
                 presentationTimeStamp: timestamp
             )
             let result = await output.enqueue(buffer)
-            guard gen == generation else { return }
+            guard gen == generation, !track.isDropped, !failed else { return }
+            guard let current = segments.firstIndex(where: { $0.track === track }) else { return }
+            let heard = current == 0
             switch result {
             case .enqueued:
-                queuedFrames += Int64(chunk.frameCount)
-                queuedSeconds += Double(chunk.frameCount) / chunk.sampleRate
+                recordQueued(chunk, of: track, at: timestamp)
                 await evaluate(generation: gen, emitPosition: false)
-            case .flushSuggested:
-                await reloadAtCurrentPosition(generation: gen)
+            case .flushSuggested(let reasons):
+                if heard {
+                    await reloadAtCurrentPosition(generation: gen)
+                } else {
+                    recordQueued(chunk, of: track, at: timestamp)
+                    if reasons.contains(where: { reason in
+                        if case .outputConfigurationChanged = reason { return true }
+                        return false
+                    }) {
+                        configurationReload = true
+                    }
+                    await evaluate(generation: gen, emitPosition: false)
+                }
             case .cancelled:
                 await reloadAtCurrentPosition(generation: gen)
             case .failed(let error):
                 await outputFailed(error, generation: gen)
             }
         } catch let error as HSError {
-            guard gen == generation else { return }
+            guard gen == generation, !track.isDropped else { return }
             await outputFailed(error, generation: gen)
         } catch {
-            guard gen == generation else { return }
+            guard gen == generation, !track.isDropped else { return }
             await outputFailed(.invalid(detail: "The audio output failed."), generation: gen)
         }
     }
 
-    /// Notes that the decoder reached the end and updates the duration.
-    private func decoderDidFinish(generation gen: Int) async {
-        guard gen == generation else { return }
-        decoderFinished = true
-        if !durationEmitted {
-            durationEmitted = true
-            let total = segmentStart + queuedSeconds
-            durationSeconds = total
-            emit(.duration(total))
+    /// Records one queued chunk on its track and on the timeline end.
+    private func recordQueued(_ chunk: PCMChunk, of track: Track, at timestamp: CMTime) {
+        let timescale = CMTimeScale(chunk.sampleRate.rounded())
+        track.queuedFrames += Int64(chunk.frameCount)
+        let end = CMTimeAdd(
+            timestamp,
+            CMTime(value: CMTimeValue(chunk.frameCount), timescale: timescale)
+        )
+        if CMTimeCompare(end, timelineEnd) > 0 {
+            timelineEnd = end
         }
-        await evaluate(generation: gen, emitPosition: false)
     }
 
-    /// Emits position events and drives start, starvation and end transitions.
+    /// Notes that a track's decoder reached its end and every chunk is queued.
+    private func trackDidFinish(_ track: Track, generation gen: Int) async {
+        guard gen == generation else { return }
+        if segments.first?.track === track {
+            if !durationEmitted, let segment = segments.first {
+                durationEmitted = true
+                let total = segment.songStart + queuedSeconds(of: segment)
+                durationSeconds = total
+                emit(.duration(total))
+            }
+            await evaluate(generation: gen, emitPosition: false)
+        }
+    }
+
+    /// Handles a decoder failure: the heard song fails, a later song keeps its
+    /// failure until it is heard or is dropped when it has no audio queued.
+    private func trackFailed(_ error: HSError, _ track: Track, generation gen: Int) async {
+        track.isFinished = true
+        if segments.first?.track === track {
+            await fail(error, generation: gen)
+            return
+        }
+        if let index = segments.firstIndex(where: { $0.track === track }) {
+            if track.queuedFrames > 0 {
+                track.failure = error
+                return
+            }
+            segments.remove(at: index)
+        }
+        if next === track {
+            next = nil
+        }
+        track.isDropped = true
+        track.item.source.close()
+        if writing === track {
+            writing = segments.last?.track
+        }
+        relay.yield(EngineEvent(token: track.item.token, kind: .failed(error)))
+    }
+
+    /// The queued audio of one segment, in seconds.
+    private func queuedSeconds(of segment: Segment) -> TimeInterval {
+        let seconds = CMTimeSubtract(segmentEnd(segment), segment.start).seconds
+        return seconds.isFinite ? max(0, seconds) : 0
+    }
+
+    /// Where one segment's queued audio ends on the timeline.
+    private func segmentEnd(_ segment: Segment) -> CMTime {
+        guard let index = segments.firstIndex(where: { $0.track === segment.track }) else {
+            return segment.start
+        }
+        if index + 1 < segments.count {
+            return CMTimeMinimum(segments[index + 1].start, timelineEnd)
+        }
+        return CMTimeMaximum(timelineEnd, segment.start)
+    }
+
+    /// Emits position events and drives the advance, start, starvation and end transitions.
     private func evaluate(generation gen: Int, emitPosition: Bool) async {
-        guard gen == generation, item != nil, !failed, !finished else { return }
+        guard gen == generation, !segments.isEmpty, !failed, !finished else { return }
+        if await advanceIfNeeded(generation: gen) {
+            guard gen == generation, !segments.isEmpty, !failed, !finished else { return }
+        }
         let startedBefore = started
         let current = await output.currentTime()
-        guard gen == generation, item != nil, !failed, !finished else { return }
-        let rawSeconds = current.seconds
-        let now = rawSeconds.isFinite ? max(0, rawSeconds) : 0
+        guard gen == generation, let segment = segments.first, !failed, !finished else { return }
+        let now = current.seconds.isFinite ? max(0, current.seconds) : 0
         if now >= 5 {
             outputRestarted = false
         }
         if emitPosition {
-            let songPosition = segmentStart + now
+            let songPosition = segment.songStart + elapsed(current, since: segment.start)
             emit(.position(songPosition, received: receivedSeconds()))
         }
+        let end = timelineEnd.seconds
+        let writingDone = writing?.isFinished ?? true
         if intentToPlay {
             if !started {
-                if queuedSeconds >= 0.5 || decoderFinished {
+                if end >= 0.5 || writingDone {
                     started = true
                     starved = false
                     clockRunning = true
@@ -621,37 +855,43 @@ actor EngineCore {
                     emit(.playing)
                 }
             } else if starved {
-                if queuedSeconds - now >= 0.5 || decoderFinished {
+                if end - now >= 0.5 || writingDone {
                     starved = false
                     clockRunning = true
                     await output.setRate(1, at: current)
                     guard gen == generation, !failed, !finished else { return }
                     emit(.playing)
                 }
-            } else if clockRunning && !decoderFinished && queuedSeconds > 0
-                && now >= queuedSeconds - 0.1 {
+            } else if clockRunning && !writingDone && end > 0 && now >= end - 0.1 {
                 starved = true
                 clockRunning = false
-                let freeze = CMTimeMinimum(
-                    current,
-                    CMTime(seconds: queuedSeconds, preferredTimescale: 90_000)
-                )
+                let freeze = CMTimeMinimum(current, timelineEnd)
                 await output.setRate(0, at: freeze)
                 guard gen == generation, !failed, !finished else { return }
                 emit(.buffering)
             }
         }
-        if intentToPlay && started && decoderFinished && !finished {
-            if queuedSeconds == 0 || (startedBefore && now >= queuedSeconds - 0.02) {
+        if intentToPlay && started && writingDone && !finished {
+            if CMTimeCompare(timelineEnd, .zero) <= 0 || (startedBefore && now >= end - 0.02) {
                 finished = true
                 clockRunning = false
                 await output.setRate(0, at: current)
                 guard gen == generation else { return }
                 tickerTask?.cancel()
                 tickerTask = nil
+                dropNextWithoutAudio()
                 emit(.ended)
             }
         }
+    }
+
+    /// Drops the prepared next track when the heard song ended before its first chunk arrived.
+    private func dropNextWithoutAudio() {
+        guard let pending = next else { return }
+        next = nil
+        pending.isDropped = true
+        pending.queue.cancel()
+        pending.item.source.close()
     }
 
     /// Runs the periodic ticker for position events and timer-driven transitions.
@@ -669,15 +909,18 @@ actor EngineCore {
 
     /// The received extent in song seconds for a linear source.
     private func receivedSeconds() -> TimeInterval? {
-        guard let item, let source, !item.source.isRandomAccess else { return nil }
-        let consumed = progress?.bytesConsumed ?? 0
-        let frames = progress?.decodedFrames ?? 0
-        guard consumed > 0, sampleRate > 0, frames > 0 else {
-            return source.isComplete ? durationSeconds : nil
+        guard let segment = segments.first else { return nil }
+        let track = segment.track
+        let item = track.item
+        guard !item.source.isRandomAccess else { return nil }
+        let consumed = track.progress.bytesConsumed
+        let frames = track.progress.decodedFrames
+        guard consumed > 0, let rate = track.format?.sampleRate, rate > 0, frames > 0 else {
+            return item.source.isComplete ? durationSeconds : nil
         }
-        let decodedSeconds = Double(frames) / sampleRate
-        let estimate = item.timeBase + decodedSeconds * Double(source.receivedBytes) / Double(consumed)
-        if source.isComplete {
+        let decodedSeconds = Double(frames) / rate
+        let estimate = item.timeBase + decodedSeconds * Double(item.source.receivedBytes) / Double(consumed)
+        if item.source.isComplete {
             return durationSeconds ?? estimate
         }
         if let total = durationSeconds {
@@ -686,82 +929,182 @@ actor EngineCore {
         return estimate
     }
 
-    // MARK: - Seeking and recovery
+    // MARK: - Advancing, seeking and recovery
 
-    /// Performs a seek, restarting the decoder at the reached position.
-    private func seekInternal(to position: TimeInterval) async -> Bool {
-        guard let item, let currentSource = source, item.source === currentSource, !failed else {
-            return false
-        }
-        let targetOffset = position - item.timeBase
-        if targetOffset < -0.001 {
-            return false
-        }
-        let target = max(0, targetOffset)
-        if item.source.isRandomAccess {
-            if let duration = sourceDuration, target > duration + 0.05 {
-                return false
-            }
-        } else if !item.source.isComplete {
-            let consumed = progress?.bytesConsumed ?? 0
-            let frames = progress?.decodedFrames ?? 0
-            guard consumed > 0, sampleRate > 0, frames > 0 else { return false }
-            let decodedSeconds = Double(frames) / sampleRate
-            let estimate = decodedSeconds * Double(item.source.receivedBytes) / Double(consumed) * 0.95
-            guard target <= estimate else { return false }
-        }
-        await restartDecoder(at: target)
+    /// Drops the heard segment when the output clock has reached the next song.
+    ///
+    /// - Parameter gen: The generation that owns the caller.
+    /// - Returns: True when the heard song changed.
+    @discardableResult
+    private func advanceIfNeeded(generation gen: Int) async -> Bool {
+        guard gen == generation, segments.count > 1 else { return false }
+        let now = await output.currentTime()
+        guard gen == generation, segments.count > 1 else { return false }
+        guard CMTimeCompare(now, segments[1].start) >= 0 else { return false }
+        await advance(generation: gen)
         return true
+    }
+
+    /// Drops the heard segment and reports the song that is heard now.
+    private func advance(generation gen: Int) async {
+        guard segments.count > 1 else { return }
+        let old = segments.removeFirst()
+        old.track.item.source.close()
+        let segment = segments[0]
+        currentToken = segment.track.item.token
+        durationEmitted = false
+        durationSeconds = nil
+        relay.yield(EngineEvent(token: currentToken, kind: .advanced))
+        emitHeardDuration()
+        let current = await output.currentTime()
+        guard gen == generation, let heard = segments.first, !failed else { return }
+        let songPosition = heard.songStart + elapsed(current, since: heard.start)
+        emit(.position(songPosition, received: receivedSeconds()))
+        if let failure = heard.track.failure {
+            await fail(failure, generation: gen)
+            return
+        }
+        if configurationReload {
+            configurationReload = false
+            await reloadAtCurrentPosition(generation: gen)
+        }
+    }
+
+    /// The time since a timeline point, in seconds, never negative.
+    private func elapsed(_ time: CMTime, since start: CMTime) -> TimeInterval {
+        let seconds = CMTimeSubtract(time, start).seconds
+        return seconds.isFinite ? max(0, seconds) : 0
+    }
+
+    /// Stops the clock, reports the last position and fails the heard song.
+    private func fail(_ error: HSError, generation gen: Int) async {
+        guard gen == generation, !failed else { return }
+        failed = true
+        clockRunning = false
+        tickerTask?.cancel()
+        tickerTask = nil
+        let current = await output.currentTime()
+        guard gen == generation else { return }
+        await output.setRate(0, at: current)
+        guard gen == generation else { return }
+        emit(.position(heardPosition(at: current), received: receivedSeconds()))
+        emit(.failed(error))
+    }
+
+    /// The heard song's position at a timeline time, clamped to its queued audio.
+    private func heardPosition(at time: CMTime) -> TimeInterval {
+        guard let segment = segments.first else { return 0 }
+        let limit = CMTimeSubtract(segmentEnd(segment), segment.start)
+        let clamped = CMTimeMinimum(
+            CMTimeMaximum(CMTimeSubtract(time, segment.start), .zero),
+            CMTimeMaximum(limit, .zero)
+        )
+        return segment.songStart + clamped.seconds
+    }
+
+    /// Reloads the current position once for an output failure, then fails on repeat.
+    private func outputFailed(_ error: HSError, generation gen: Int) async {
+        if !outputRestarted {
+            outputRestarted = true
+            await reloadAtCurrentPosition(generation: gen)
+        } else {
+            await fail(error, generation: gen)
+        }
     }
 
     /// Seeks to the output clock's current position after a flush.
     private func reloadAtCurrentPosition(generation gen: Int) async {
-        guard gen == generation, item != nil, !failed, !finished else { return }
+        guard gen == generation, !segments.isEmpty, !failed, !finished else { return }
+        if await advanceIfNeeded(generation: gen) {
+            guard gen == generation, !segments.isEmpty, !failed, !finished else { return }
+        }
         let current = await output.currentTime()
-        guard gen == generation, let item, !failed, !finished else { return }
-        let seconds = current.seconds
-        let now = seconds.isFinite ? max(0, seconds) : 0
-        await restartDecoder(at: max(0, segmentStart + now - item.timeBase))
+        guard gen == generation, let segment = segments.first, !failed, !finished else { return }
+        await restartDecoder(
+            at: max(0, segment.track.startOffset + elapsed(current, since: segment.start)),
+            generation: gen
+        )
     }
 
-    /// Flushes the output and restarts decoding at a source-relative offset.
-    private func restartDecoder(at targetOffset: TimeInterval) async {
-        guard let item, let source else { return }
+    /// Flushes the output, restarts the heard song at a source-relative offset and
+    /// prepares the next item again from its start.
+    private func restartDecoder(at targetOffset: TimeInterval, generation gen: Int) async {
+        guard gen == generation, let heardSegment = segments.first else { return }
+        let item = heardSegment.track.item
+        var pendingItem = segments.dropFirst().first?.track.item
+        if pendingItem == nil {
+            pendingItem = next?.item
+        }
         generation += 1
-        let gen = generation
-        pumpTask?.cancel()
-        pumpTask = nil
+        let newGen = generation
+        stopPump()
         tickerTask?.cancel()
         tickerTask = nil
-        queue?.cancel()
-        queue = nil
-        source.wakeReaders()
+        for segment in segments {
+            segment.track.isDropped = true
+            segment.track.queue.cancel()
+        }
+        if let pending = next {
+            pending.isDropped = true
+            pending.queue.cancel()
+        }
+        segments = []
+        writing = nil
+        next = nil
+        timelineEnd = .zero
         started = false
         starved = false
         clockRunning = false
         finished = false
-        decoderFinished = false
-        queuedFrames = 0
-        queuedSeconds = 0
-        segmentStart = item.timeBase + targetOffset
-        let queue = ChunkQueue()
-        self.queue = queue
-        let progress = DecoderProgress()
-        self.progress = progress
+        durationEmitted = false
+        durationSeconds = nil
+        configurationReload = false
+        builder.reset()
         await output.flush()
         await output.setRate(0, at: .zero)
-        guard gen == generation else { return }
+        guard newGen == generation else { return }
         if intentToPlay {
             emit(.buffering)
         } else {
             emit(.paused)
         }
-        startDecoder(source: source, startOffset: targetOffset, queue: queue, progress: progress, generation: gen)
+        let track = makeTrack(item: item, startOffset: targetOffset)
+        segments = [Segment(track: track, start: .zero, songStart: item.timeBase + targetOffset)]
+        writing = track
+        currentToken = item.token
+        if let pendingItem {
+            next = makeTrack(item: pendingItem, startOffset: 0)
+        }
+        startTicker(generation: newGen)
+        ensurePump(generation: newGen)
+    }
+
+    /// Drops the queued audio of a next song that is not heard yet.
+    private func dropQueuedNext(generation gen: Int) async {
+        guard segments.count > 1 else { return }
+        let boundary = segments[1].start
+        let heardTrack = segments[0].track
+        for segment in segments.dropFirst() {
+            segment.track.isDropped = true
+            segment.track.queue.cancel()
+            segment.track.item.source.close()
+        }
+        segments = [segments[0]]
+        if let w = writing, w.isDropped {
+            writing = heardTrack
+        }
+        timelineEnd = boundary
+        stopPump()
+        let flushed = await output.flush(from: boundary)
+        guard gen == generation else { return }
+        if !flushed {
+            await reloadAtCurrentPosition(generation: gen)
+        }
     }
 
     /// Reacts to an unsolicited output event.
     private func handleOutputEvent(_ event: PCMOutputEvent) async {
-        guard item != nil, !failed, !finished else { return }
+        guard !segments.isEmpty, !failed, !finished else { return }
         switch event {
         case .wasFlushedAutomatically, .outputConfigurationChanged:
             await reloadAtCurrentPosition(generation: generation)
@@ -770,7 +1113,7 @@ actor EngineCore {
         }
     }
 
-    /// Emits an engine event for the current item token.
+    /// Emits an engine event for the heard song's token.
     private func emit(_ kind: EngineEvent.Kind) {
         relay.yield(EngineEvent(token: currentToken, kind: kind))
     }
@@ -814,9 +1157,14 @@ public final class SampleBufferEngine: AudioEngine, Sendable {
         await core.pause()
     }
 
-    /// Seeks to a song position; returns false when the position is not in the source.
-    public func seek(to position: TimeInterval) async -> Bool {
-        await core.seek(to: position)
+    /// Seeks a song position for one token; answers false when that token is not the heard song.
+    public func seek(to position: TimeInterval, token: Int) async -> Bool {
+        await core.seek(to: position, token: token)
+    }
+
+    /// Prepares the item that follows the loaded one without a gap, or removes it.
+    public func setNext(_ item: EngineItem?) async {
+        await core.setNext(item)
     }
 
     /// Stops playback and releases the loaded item.

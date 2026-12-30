@@ -263,21 +263,33 @@ actor FakePCMOutput: PCMOutput {
     nonisolated let events: AsyncStream<PCMOutputEvent>
     private let continuation: AsyncStream<PCMOutputEvent>.Continuation
     private let clock: ManualClock
+    private let capacity: TimeInterval?
     private var rate: Double = 0
     private var baseTime: TimeInterval = 0
     private var rateStartClock: TimeInterval = 0
     private(set) var flushCount = 0
+    private(set) var flushFromCount = 0
     private(set) var rebuildCount = 0
     private(set) var setRateCalls: [RateCall] = []
     private(set) var enqueued: [EnqueuedBuffer] = []
     private(set) var totalQueuedSeconds: TimeInterval = 0
     private var suggestFlushNext = false
+    private var suggestConfigChangeNext = false
     private var failEnqueueCount = 0
     private var needsRebuild = false
+    private var flushMark = 0
+    private var flushFromAnswer = true
+    private var capacityWaiter: Task<Void, Never>?
 
     /// Creates a fake output driven by `clock`.
-    init(clock: ManualClock) {
+    ///
+    /// - Parameters:
+    ///   - clock: The manual clock the output and its tests share.
+    ///   - capacity: The seconds of audio ahead of the clock at which `enqueue`
+    ///     suspends until the clock moves on; nil never suspends.
+    init(clock: ManualClock, capacity: TimeInterval? = nil) {
         self.clock = clock
+        self.capacity = capacity
         let (stream, continuation) = AsyncStream<PCMOutputEvent>.makeStream()
         events = stream
         self.continuation = continuation
@@ -293,6 +305,15 @@ actor FakePCMOutput: PCMOutput {
         let frames = Int(buffer.sampleCount)
         let pts = buffer.presentationTimeStamp.seconds
         let duration = buffer.duration.seconds
+        if let capacity {
+            let mark = flushMark
+            while pts + duration - clock.currentSeconds >= capacity {
+                let moved = await waitForClockOrFlush(past: mark)
+                if !moved {
+                    return .cancelled
+                }
+            }
+        }
         enqueued.append(EnqueuedBuffer(frames: frames, pts: pts, duration: duration, afterFlush: flushCount))
         if duration.isFinite {
             totalQueuedSeconds += duration
@@ -301,7 +322,28 @@ actor FakePCMOutput: PCMOutput {
             suggestFlushNext = false
             return .flushSuggested([.wasFlushedAutomatically(at: currentTimeValue())])
         }
+        if suggestConfigChangeNext {
+            suggestConfigChangeNext = false
+            return .flushSuggested([.outputConfigurationChanged])
+        }
         return .enqueued
+    }
+
+    /// Waits until the manual clock moves on, or the output is flushed while waiting.
+    ///
+    /// - Parameter mark: The flush mark before the wait.
+    /// - Returns: True when the clock moved on without a flush; false when the output flushed.
+    private func waitForClockOrFlush(past mark: Int) async -> Bool {
+        if flushMark != mark {
+            return false
+        }
+        let sleeper = Task { [clock] in
+            _ = try? await clock.sleep(for: 0.05)
+        }
+        capacityWaiter = sleeper
+        await sleeper.value
+        capacityWaiter = nil
+        return flushMark == mark
     }
 
     /// Counts a flush, rebuilding first when the output failed.
@@ -310,6 +352,34 @@ actor FakePCMOutput: PCMOutput {
             await rebuild()
         }
         flushCount += 1
+        flushMark += 1
+        capacityWaiter?.cancel()
+        capacityWaiter = nil
+    }
+
+    /// Drops recorded buffers at or after a timeline time, answering as configured.
+    ///
+    /// - Parameter time: The timeline time from which buffers are dropped.
+    /// - Returns: The configured answer; false leaves the recorded buffers in place.
+    func flush(from time: CMTime) async -> Bool {
+        flushFromCount += 1
+        flushMark += 1
+        capacityWaiter?.cancel()
+        capacityWaiter = nil
+        guard flushFromAnswer else { return false }
+        let boundary = time.seconds
+        enqueued.removeAll { $0.pts >= boundary - 1e-9 }
+        return true
+    }
+
+    /// Makes `flush(from:)` answer the given result; false leaves the buffers queued.
+    func setFlushFromAnswer(_ answer: Bool) {
+        flushFromAnswer = answer
+    }
+
+    /// Makes the next enqueue suggest a flush because the output configuration changed.
+    func setSuggestConfigChangeNext() {
+        suggestConfigChangeNext = true
     }
 
     /// Counts a rebuild.

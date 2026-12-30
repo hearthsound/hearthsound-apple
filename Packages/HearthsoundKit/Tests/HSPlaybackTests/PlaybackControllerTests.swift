@@ -1366,4 +1366,245 @@ struct PlaybackControllerTests {
         await poll { second.phase == .paused }
         #expect(second.phase == .paused)
     }
+
+    // MARK: - Prepared next song
+
+    /// A form value of a request, when present.
+    private func formValue(_ request: StubRequest, _ name: String) -> String? {
+        request.formValues.first { $0.name == name }?.value
+    }
+
+    /// A stub handler answering stored-file lookups, streams and the reporting endpoints for any song id.
+    private func storedSongsHandler() -> @Sendable (StubRequest) -> StubResponse {
+        { request in
+            if request.path.hasSuffix("/rest/getSong") {
+                return songResponse(
+                    id: requestID(request) ?? "",
+                    contentType: "audio/flac",
+                    suffix: "flac"
+                )
+            }
+            if request.path.hasSuffix("/rest/stream") {
+                return audioResponse()
+            }
+            return envelope("")
+        }
+    }
+
+    /// The next song is prepared at 30 seconds left and not at 31.
+    @MainActor
+    @Test func preparesTheNextSongThirtySecondsBeforeTheEnd() async throws {
+        let harness = try PlaybackHarness(handler: storedSongsHandler())
+        defer { harness.shutdown() }
+        let songs = [
+            Song(id: "tr_1", title: "One", artists: [], duration: 120, availability: .local),
+            Song(id: "tr_2", title: "Two", artists: [], duration: 100, availability: .local),
+        ]
+        harness.controller.play(songs, startingAt: 0)
+        await poll { harness.engine.loadRecords.count == 1 }
+        let first = try #require(harness.engine.loadRecords.first)
+        harness.engine.emit(.playing, token: first.item.token)
+        await poll { harness.controller.phase == .playing }
+
+        harness.engine.emit(.position(89, received: nil), token: first.item.token)
+        await poll { harness.controller.position == 89 }
+        try? await Task.sleep(for: .milliseconds(120))
+        #expect(harness.engine.nextCalls.isEmpty)
+
+        harness.engine.emit(.position(90, received: nil), token: first.item.token)
+        await poll { harness.engine.nextCalls.count == 1 }
+        let prepared = try #require(harness.engine.nextCalls.first ?? nil)
+        #expect(prepared.token == 2)
+        #expect(prepared.contentType == "audio/flac")
+        #expect(prepared.timeBase == 0)
+        #expect(harness.controller.phase == .playing)
+        #expect(harness.controller.queue.currentIndex == 0)
+    }
+
+    /// A growing stream prepares nothing, because it may be cut off.
+    @MainActor
+    @Test func growingStreamPreparesNothing() async throws {
+        let harness = try PlaybackHarness { request in
+            if request.path.hasSuffix("/rest/getSong") {
+                let id = requestID(request) ?? ""
+                if id == "tr_g" {
+                    return songResponse(id: id, contentType: "", suffix: "")
+                }
+                return songResponse(id: id, contentType: "audio/flac", suffix: "flac")
+            }
+            if request.path.hasSuffix("/rest/hsAcquire") {
+                return acquireResponse([
+                    #"{"id":"ac_g","targetId":"tr_g","state":"downloading","progressive":true}"#,
+                ])
+            }
+            if request.path.hasSuffix("/rest/stream") {
+                return audioResponse()
+            }
+            return envelope("")
+        }
+        defer { harness.shutdown() }
+        let songs = [
+            Song(id: "tr_g", title: "Growing", artists: [], duration: 181, availability: .acquiring),
+            Song(id: "tr_next", title: "Next", artists: [], duration: 120, availability: .local),
+        ]
+        harness.controller.play(songs, startingAt: 0)
+        await poll { harness.engine.loadRecords.count == 1 }
+        let first = try #require(harness.engine.loadRecords.first)
+        harness.engine.emit(.playing, token: first.item.token)
+        await poll { harness.controller.phase == .playing }
+        harness.engine.emit(.position(170, received: 171), token: first.item.token)
+        await poll { harness.controller.position == 170 }
+        try? await Task.sleep(for: .milliseconds(120))
+        #expect(harness.engine.nextCalls.isEmpty)
+    }
+
+    /// The engine moving to the prepared song counts the first play once and starts reporting the second song.
+    @MainActor
+    @Test func preparedAdvanceReportsTheNewSong() async throws {
+        let harness = try PlaybackHarness(handler: storedSongsHandler())
+        defer { harness.shutdown() }
+        let songs = [
+            Song(id: "tr_1", title: "One", artists: [], duration: 120, availability: .local),
+            Song(id: "tr_2", title: "Two", artists: [], duration: 100, availability: .local),
+        ]
+        harness.controller.play(songs, startingAt: 0)
+        await poll { harness.engine.loadRecords.count == 1 }
+        let first = try #require(harness.engine.loadRecords.first)
+        harness.engine.emit(.playing, token: first.item.token)
+        await poll { harness.controller.phase == .playing }
+        harness.engine.emit(.position(90, received: nil), token: first.item.token)
+        await poll { harness.engine.nextCalls.count == 1 }
+        let prepared = try #require(harness.engine.nextCalls.last ?? nil)
+        await poll {
+            harness.server.requests.contains {
+                $0.path.hasSuffix("/rest/scrobble") && requestID($0) == "tr_1"
+                    && self.formValue($0, "submission") == "true"
+            }
+        }
+
+        harness.engine.emit(.advanced, token: prepared.token)
+        await poll { harness.controller.queue.currentIndex == 1 }
+        #expect(harness.controller.position == 0)
+        #expect(harness.controller.phase == .playing)
+        #expect(harness.media.lastState?.song.id == "tr_2")
+        await poll {
+            harness.server.requests.contains {
+                $0.path.hasSuffix("/rest/reportPlayback") && self.formValue($0, "mediaId") == "tr_2"
+                    && self.formValue($0, "state") == "playing"
+            }
+        }
+        let countedFirst = harness.server.requests.filter {
+            $0.path.hasSuffix("/rest/scrobble") && requestID($0) == "tr_1"
+                && self.formValue($0, "submission") == "true"
+        }
+        #expect(countedFirst.count == 1)
+        let stoppedFirst = harness.server.requests.filter {
+            $0.path.hasSuffix("/rest/reportPlayback") && self.formValue($0, "mediaId") == "tr_1"
+                && self.formValue($0, "state") == "stopped"
+        }
+        #expect(!stoppedFirst.isEmpty)
+
+        harness.engine.emit(.position(50, received: nil), token: prepared.token)
+        await poll {
+            harness.server.requests.contains {
+                $0.path.hasSuffix("/rest/scrobble") && requestID($0) == "tr_2"
+                    && self.formValue($0, "submission") == "true"
+            }
+        }
+    }
+
+    /// An advance to a song withdrawn while the queue changed is handled as the end of the current song.
+    @MainActor
+    @Test func advancedToWithdrawnSongActsAsEnded() async throws {
+        let harness = try PlaybackHarness(handler: storedSongsHandler())
+        defer { harness.shutdown() }
+        let songs = [
+            Song(id: "tr_1", title: "One", artists: [], duration: 120, availability: .local),
+            Song(id: "tr_2", title: "Two", artists: [], duration: 100, availability: .local),
+        ]
+        harness.controller.play(songs, startingAt: 0)
+        await poll { harness.engine.loadRecords.count == 1 }
+        let first = try #require(harness.engine.loadRecords.first)
+        harness.engine.emit(.playing, token: first.item.token)
+        await poll { harness.controller.phase == .playing }
+        harness.engine.emit(.position(90, received: nil), token: first.item.token)
+        await poll { harness.engine.nextCalls.count == 1 }
+        let prepared = try #require(harness.engine.nextCalls.last ?? nil)
+
+        // Changing the play order withdraws the prepared song and prepares another one.
+        harness.controller.setRepeatMode(.all)
+        await poll { harness.engine.nextCalls.count >= 3 }
+        #expect(harness.engine.nextCalls[1] == nil)
+
+        // The engine already moved on to the withdrawn song before the removal reached it.
+        harness.engine.emit(.advanced, token: prepared.token)
+        await poll { harness.controller.queue.currentIndex == 1 }
+        await poll { harness.engine.loadRecords.count == 2 }
+        #expect(harness.controller.position == 0)
+        #expect(harness.media.lastState?.song.id == "tr_2")
+    }
+
+    /// Repeat One prepares the same song again and plays it from its start when the engine advances.
+    @MainActor
+    @Test func repeatOnePreparesTheSameSongAgain() async throws {
+        let harness = try PlaybackHarness(handler: storedSongsHandler())
+        defer { harness.shutdown() }
+        let song = Song(id: "tr_1", title: "One", artists: [], duration: 120, availability: .local)
+        harness.controller.play([song], startingAt: 0)
+        await poll { harness.engine.loadRecords.count == 1 }
+        let first = try #require(harness.engine.loadRecords.first)
+        harness.engine.emit(.playing, token: first.item.token)
+        await poll { harness.controller.phase == .playing }
+        harness.controller.setRepeatMode(.one)
+        harness.engine.emit(.position(90, received: nil), token: first.item.token)
+        await poll { harness.engine.nextCalls.count == 1 }
+        let prepared = try #require(harness.engine.nextCalls.last ?? nil)
+
+        harness.engine.emit(.advanced, token: prepared.token)
+        await poll { harness.controller.position == 0 }
+        #expect(harness.controller.queue.currentIndex == 0)
+        #expect(harness.controller.phase == .playing)
+        #expect(harness.controller.duration == 120)
+        #expect(harness.media.lastState?.song.id == "tr_1")
+    }
+
+    /// A catalog song that becomes stored while the current song plays is still prepared.
+    @MainActor
+    @Test func upcomingCatalogSongBecomesStoredAndIsPrepared() async throws {
+        let stored = Locked(false)
+        let harness = try PlaybackHarness { request in
+            if request.path.hasSuffix("/rest/getSong") {
+                let id = requestID(request) ?? ""
+                if id == "tr_2", !stored.get() {
+                    return songResponse(id: id, contentType: "", suffix: "")
+                }
+                return songResponse(id: id, contentType: "audio/flac", suffix: "flac")
+            }
+            if request.path.hasSuffix("/rest/stream") {
+                return audioResponse()
+            }
+            return envelope("")
+        }
+        defer { harness.shutdown() }
+        let songs = [
+            Song(id: "tr_1", title: "One", artists: [], duration: 120, availability: .local),
+            Song(id: "tr_2", title: "Two", artists: [], duration: 100, availability: .remote),
+        ]
+        harness.controller.play(songs, startingAt: 0)
+        await poll { harness.engine.loadRecords.count == 1 }
+        let first = try #require(harness.engine.loadRecords.first)
+        harness.engine.emit(.playing, token: first.item.token)
+        await poll { harness.controller.phase == .playing }
+        harness.engine.emit(.position(95, received: nil), token: first.item.token)
+        await poll { harness.controller.position == 95 }
+        try? await Task.sleep(for: .milliseconds(120))
+        #expect(harness.engine.nextCalls.isEmpty)
+
+        stored.set(true)
+        harness.controller.apply(.trackAvailability(songID: "tr_2", availability: .local))
+        await poll { harness.engine.nextCalls.count == 1 }
+        let prepared = try #require(harness.engine.nextCalls.last ?? nil)
+        #expect(prepared.contentType == "audio/flac")
+        #expect(prepared.token != first.item.token)
+    }
 }

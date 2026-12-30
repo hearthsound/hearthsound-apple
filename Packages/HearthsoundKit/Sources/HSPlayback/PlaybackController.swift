@@ -104,6 +104,44 @@ public final class PlaybackController: MediaCommandHandling {
     }
 
     private static let earlyEndTolerance: TimeInterval = 15
+    /// How long before the end of the current song the next one is prepared.
+    private static let prepareLead: TimeInterval = 30
+
+    /// A song prepared to follow the current one in the engine.
+    private struct PreparedSong {
+        /// The token the prepared item carries in the engine.
+        let token: Int
+        /// The queue index of the song.
+        let index: Int
+        /// The song the item plays.
+        let song: Song
+        /// The stored file the source was built from.
+        let file: StoredFile
+        /// How the file is delivered.
+        let delivery: Delivery
+        /// The MIME type of the audio in the source.
+        let contentType: String
+        /// Whether a transcode is limited to stereo channels.
+        let limitsToStereo: Bool
+    }
+
+    /// One song's source built from its stored file.
+    private struct PlayableSource {
+        /// The source handed to the engine.
+        let source: any ByteSource
+        /// The MIME type of the audio in the source.
+        let contentType: String
+        /// The song position at which the source begins.
+        let timeBase: TimeInterval
+        /// The position the engine starts at within the source.
+        let offset: TimeInterval
+        /// How the file is delivered.
+        let delivery: Delivery
+        /// Whether a transcode is limited to stereo channels.
+        let limitsToStereo: Bool
+        /// The connection revision the source was built for.
+        let revision: Int
+    }
 
     private let engine: any AudioEngine
     private let session: any AudioSessionControlling
@@ -135,6 +173,7 @@ public final class PlaybackController: MediaCommandHandling {
     private var connectionRevision = 0
     private var sourceRevision = 0
     private var token = 0
+    private var issuedTokens = 0
     private var currentSong: Song?
     private var currentDelivery: Delivery?
     private var limitsToStereo = false
@@ -147,6 +186,11 @@ public final class PlaybackController: MediaCommandHandling {
     private var rawFallbackUsed = false
     private var sessionActive = false
     private var wasPlayingBeforeInterruption = false
+    private var prepared: PreparedSong?
+    private var preparingIndex: Int?
+    private var prepareTask: Task<Void, Never>?
+    private var withdrawnToken: Int?
+    private var refusedPreparation: Int?
     private var engineChain: Task<Void, Never>?
     private var resolveTask: Task<Void, Never>?
     private var recoveryTask: Task<Void, Never>?
@@ -314,6 +358,7 @@ public final class PlaybackController: MediaCommandHandling {
         savePlayerSettings()
         publishNowPlaying()
         reportQueue()
+        upcomingChanged()
     }
 
     /// Changes what plays at the end of a song.
@@ -324,6 +369,7 @@ public final class PlaybackController: MediaCommandHandling {
         self.repeatMode = repeatMode
         savePlayerSettings()
         publishNowPlaying()
+        upcomingChanged()
     }
 
     /// Picks a new queue while keeping whatever plays.
@@ -727,6 +773,7 @@ public final class PlaybackController: MediaCommandHandling {
         acquisition.updateRest(updated)
         pendingAcquisition.updateRest(updated)
         reporter.updateRest(updated)
+        withdrawPrepared()
     }
 
     /// Sends counted plays that wait for the network, oldest first.
@@ -782,6 +829,9 @@ public final class PlaybackController: MediaCommandHandling {
             }
             pendingPlan = .newQueue(songs: songs, originalIndex: originalIndex, shuffled: shuffled, source: source)
         }
+        if availability.isStored {
+            prepareNextIfNeeded()
+        }
     }
 
     /// Asks the acquisition flows to resync with the server after lost events.
@@ -801,8 +851,10 @@ public final class PlaybackController: MediaCommandHandling {
         let song = queue.items[index]
         reporter.finished(position: position)
         startReadyMode = readyMode
-        token += 1
+        token = nextToken()
         cancelTasks()
+        forgetPrepared()
+        refusedPreparation = nil
         acquisition.leave()
         currentSong = song
         currentDelivery = nil
@@ -866,33 +918,19 @@ public final class PlaybackController: MediaCommandHandling {
     private func loadStored(file: StoredFile, token expected: Int, at start: TimeInterval) async {
         guard isCurrent(expected), let song = currentSong else { return }
         quality = file.quality
-        limitsToStereo = FormatPolicy.limitsToStereo(channels: file.channels)
-        let delivery = FormatPolicy.delivery(contentType: file.contentType, suffix: file.suffix)
         do {
-            if delivery == .raw {
-                let source = try makeRangedSource(songID: song.id)
-                guard isCurrent(expected) else { source.close(); return }
-                await loadEngine(
-                    token: expected,
-                    source: source,
-                    contentType: file.contentType,
-                    timeBase: 0,
-                    at: start,
-                    delivery: .raw
-                )
-            } else {
-                let start = transcodeStart(start)
-                let source = try makeLinearSource(songID: song.id, delivery: .transcode, offset: start)
-                guard isCurrent(expected) else { source.close(); return }
-                await loadEngine(
-                    token: expected,
-                    source: source,
-                    contentType: FormatPolicy.transcodedContentType,
-                    timeBase: start,
-                    at: 0,
-                    delivery: .transcode
-                )
-            }
+            let playable = try makeSource(for: file, songID: song.id, at: start)
+            guard isCurrent(expected) else { playable.source.close(); return }
+            limitsToStereo = playable.limitsToStereo
+            sourceRevision = playable.revision
+            await loadEngine(
+                token: expected,
+                source: playable.source,
+                contentType: playable.contentType,
+                timeBase: playable.timeBase,
+                at: playable.offset,
+                delivery: playable.delivery
+            )
         } catch let error as HSError {
             guard isCurrent(expected) else { return }
             finalFailure(token: expected, .playback(error))
@@ -906,8 +944,14 @@ public final class PlaybackController: MediaCommandHandling {
     private func loadGrowing(token expected: Int) async {
         guard isCurrent(expected), let song = currentSong else { return }
         do {
-            let source = try makeLinearSource(songID: song.id, delivery: .growing, offset: 0)
+            let source = try makeLinearSource(
+                songID: song.id,
+                delivery: .growing,
+                offset: 0,
+                limitsToStereo: limitsToStereo
+            )
             guard isCurrent(expected) else { source.close(); return }
+            sourceRevision = connectionRevision
             await loadEngine(
                 token: expected,
                 source: source,
@@ -925,26 +969,66 @@ public final class PlaybackController: MediaCommandHandling {
         }
     }
 
+    /// Builds the source for one stored file, raw or transcoded, starting at a position.
+    ///
+    /// The returned source does not become the current one until the engine loads
+    /// it; `revision` is the connection revision it was built for.
+    private func makeSource(
+        for file: StoredFile,
+        songID: String,
+        at start: TimeInterval
+    ) throws -> PlayableSource {
+        let stereo = FormatPolicy.limitsToStereo(channels: file.channels)
+        let delivery = FormatPolicy.delivery(contentType: file.contentType, suffix: file.suffix)
+        if delivery == .raw {
+            let source = try makeRangedSource(songID: songID)
+            return PlayableSource(
+                source: source,
+                contentType: file.contentType,
+                timeBase: 0,
+                offset: start,
+                delivery: .raw,
+                limitsToStereo: stereo,
+                revision: connectionRevision
+            )
+        }
+        let offset = transcodeStart(start, limitsToStereo: stereo)
+        let source = try makeLinearSource(
+            songID: songID,
+            delivery: .transcode,
+            offset: offset,
+            limitsToStereo: stereo
+        )
+        return PlayableSource(
+            source: source,
+            contentType: FormatPolicy.transcodedContentType,
+            timeBase: offset,
+            offset: 0,
+            delivery: .transcode,
+            limitsToStereo: stereo,
+            revision: connectionRevision
+        )
+    }
+
     /// Builds a ranged source for a stored raw stream.
     private func makeRangedSource(songID: String) throws -> RangedSource {
         let fileURL = try mediaDirectory.createFile()
         let sparse = try SparseFile(url: fileURL)
         let request = rest.streamRequest(id: songID, delivery: .raw)
-        let source = RangedSource(request: request, http: http, file: sparse)
-        sourceRevision = connectionRevision
-        return source
+        return RangedSource(request: request, http: http, file: sparse)
     }
 
     /// The position a transcode can start at: stereo-limited ones start on whole seconds.
-    private func transcodeStart(_ position: TimeInterval) -> TimeInterval {
-        limitsToStereo ? position.rounded(.down) : position
+    private func transcodeStart(_ position: TimeInterval, limitsToStereo stereo: Bool) -> TimeInterval {
+        stereo ? position.rounded(.down) : position
     }
 
     /// Builds a linear source for a transcode or growing stream.
     private func makeLinearSource(
         songID: String,
         delivery: Delivery,
-        offset: TimeInterval
+        offset: TimeInterval,
+        limitsToStereo stereo: Bool
     ) throws -> LinearSource {
         let fileURL = try mediaDirectory.createFile()
         let sparse = try SparseFile(url: fileURL)
@@ -952,11 +1036,9 @@ public final class PlaybackController: MediaCommandHandling {
             id: songID,
             delivery: delivery,
             offset: offset,
-            limitsToStereo: limitsToStereo
+            limitsToStereo: stereo
         )
-        let source = LinearSource(request: request, http: http, file: sparse)
-        sourceRevision = connectionRevision
-        return source
+        return LinearSource(request: request, http: http, file: sparse)
     }
 
     /// Activates the audio session and loads the item into the engine.
@@ -972,6 +1054,7 @@ public final class PlaybackController: MediaCommandHandling {
             source.close()
             return
         }
+        forgetPrepared()
         var playing = isPlayRequested
         if playing {
             do {
@@ -1110,6 +1193,18 @@ public final class PlaybackController: MediaCommandHandling {
 
     /// Handles one engine event.
     private func handleEngineEvent(_ event: EngineEvent) {
+        if event.kind == .advanced {
+            handleAdvanced(token: event.token)
+            return
+        }
+        if case .failed = event.kind, let song = prepared, event.token == song.token {
+            prepared = nil
+            prepareTask?.cancel()
+            prepareTask = nil
+            preparingIndex = nil
+            refusedPreparation = song.index
+            return
+        }
         guard event.token == token else { return }
         switch event.kind {
         case .buffering:
@@ -1139,14 +1234,189 @@ public final class PlaybackController: MediaCommandHandling {
             if streamRetryAttempts > 0, value >= streamRetryPosition + 10 {
                 streamRetryAttempts = 0
             }
+            prepareNextIfNeeded()
         case .duration(let value):
             duration = value
             publishNowPlaying()
+            prepareNextIfNeeded()
         case .ended:
             handleEnded(token: event.token)
         case .failed(let error):
             handleEngineFailure(error, token: event.token)
+        case .advanced:
+            break
         }
+    }
+
+    // MARK: - Prepared next song
+
+    /// A fresh token for a song or a prepared item.
+    private func nextToken() -> Int {
+        issuedTokens += 1
+        return issuedTokens
+    }
+
+    /// The queue index of the song that follows the current one, when one can be prepared.
+    private var upcomingIndex: Int? {
+        guard let index = queue.currentIndex, queue.items.indices.contains(index) else {
+            return nil
+        }
+        if repeatMode == .one {
+            return index
+        }
+        if index + 1 < queue.items.count {
+            return index + 1
+        }
+        if repeatMode == .all {
+            // At the end the order is drawn again when shuffled, so nothing can be prepared.
+            return isShuffled ? nil : 0
+        }
+        return nil
+    }
+
+    /// Prepares the next song in the engine when the current song is near its end.
+    private func prepareNextIfNeeded() {
+        guard currentSong != nil, let index = upcomingIndex else { return }
+        guard currentDelivery == .raw || currentDelivery == .transcode else { return }
+        guard let total = duration, total > 0 else { return }
+        guard total - position <= Self.prepareLead else { return }
+        guard prepared?.index != index, preparingIndex != index, refusedPreparation != index else {
+            return
+        }
+        guard queue.items.indices.contains(index) else { return }
+        let song = queue.items[index]
+        let preparedToken = nextToken()
+        preparingIndex = index
+        prepareTask?.cancel()
+        prepareTask = Task { [weak self] in
+            await self?.prepare(song: song, index: index, token: preparedToken)
+        }
+    }
+
+    /// Looks up one song's stored file and hands it to the engine as the next item.
+    ///
+    /// - Parameters:
+    ///   - song: The song to prepare.
+    ///   - index: Its queue index.
+    ///   - preparedToken: The token the engine reports when the song starts.
+    private func prepare(song: Song, index: Int, token preparedToken: Int) async {
+        do {
+            let file = try await rest.song(id: song.id)
+            guard !Task.isCancelled, preparingIndex == index, upcomingIndex == index else { return }
+            guard let file else {
+                preparingIndex = nil
+                prepareTask = nil
+                return
+            }
+            let playable = try makeSource(for: file, songID: song.id, at: 0)
+            guard !Task.isCancelled, preparingIndex == index, upcomingIndex == index else {
+                playable.source.close()
+                return
+            }
+            preparingIndex = nil
+            prepareTask = nil
+            prepared = PreparedSong(
+                token: preparedToken,
+                index: index,
+                song: song,
+                file: file,
+                delivery: playable.delivery,
+                contentType: playable.contentType,
+                limitsToStereo: playable.limitsToStereo
+            )
+            let item = EngineItem(
+                token: preparedToken,
+                source: playable.source,
+                contentType: playable.contentType,
+                timeBase: playable.timeBase
+            )
+            await performEngine { [engine = self.engine] in
+                await engine.setNext(item)
+            }
+        } catch let error as HSError {
+            guard !Task.isCancelled, preparingIndex == index else { return }
+            preparingIndex = nil
+            prepareTask = nil
+            if error == .unauthorized {
+                onUnauthorized?()
+            }
+            refusedPreparation = index
+        } catch {
+            guard !Task.isCancelled, preparingIndex == index else { return }
+            preparingIndex = nil
+            prepareTask = nil
+            refusedPreparation = index
+        }
+    }
+
+    /// Handles the engine moving on to the next prepared song by itself.
+    private func handleAdvanced(token newToken: Int) {
+        if let song = prepared, song.token == newToken {
+            adoptPrepared(song)
+        } else if newToken == withdrawnToken {
+            withdrawnToken = nil
+            handleEnded(token: token)
+        }
+    }
+
+    /// Takes over the prepared song that the engine started without a gap.
+    private func adoptPrepared(_ song: PreparedSong) {
+        prepared = nil
+        preparingIndex = nil
+        prepareTask?.cancel()
+        prepareTask = nil
+        refusedPreparation = nil
+        reporter.finished(position: duration ?? position)
+        origin = .advanced
+        skippedCount = 0
+        queue.currentIndex = song.index
+        token = song.token
+        currentSong = song.song
+        currentDelivery = song.delivery
+        currentContentType = song.contentType
+        limitsToStereo = song.limitsToStereo
+        quality = song.file.quality
+        currentAcquisitionRetry = false
+        streamRetryAttempts = 0
+        streamRetryPosition = 0
+        rawFallbackUsed = false
+        sourceRevision = connectionRevision
+        position = 0
+        received = nil
+        duration = song.song.duration
+        cancelDeactivation()
+        publishNowPlaying()
+        reportQueue()
+        reporter.started(token: token, song: song.song)
+        prepareNextIfNeeded()
+    }
+
+    /// Forgets the prepared next song, because loading or stopping clears the engine.
+    private func forgetPrepared() {
+        prepareTask?.cancel()
+        prepareTask = nil
+        preparingIndex = nil
+        prepared = nil
+        withdrawnToken = nil
+    }
+
+    /// Removes the prepared next song from the engine, because it no longer follows the current one.
+    private func withdrawPrepared() {
+        prepareTask?.cancel()
+        prepareTask = nil
+        preparingIndex = nil
+        guard let song = prepared else { return }
+        prepared = nil
+        withdrawnToken = song.token
+        enqueueEngine { [engine = self.engine] in
+            await engine.setNext(nil)
+        }
+    }
+
+    /// Withdraws the prepared song and prepares another after a change of the play order.
+    private func upcomingChanged() {
+        withdrawPrepared()
+        prepareNextIfNeeded()
     }
 
     /// Handles the end of a source.
@@ -1214,10 +1484,16 @@ public final class PlaybackController: MediaCommandHandling {
     /// Reloads the song as a transcode starting at a position.
     private func reloadAsTranscode(at target: TimeInterval, token expected: Int) async {
         guard isCurrent(expected), let song = currentSong else { return }
-        let target = transcodeStart(target)
+        let target = transcodeStart(target, limitsToStereo: limitsToStereo)
         do {
-            let source = try makeLinearSource(songID: song.id, delivery: .transcode, offset: target)
+            let source = try makeLinearSource(
+                songID: song.id,
+                delivery: .transcode,
+                offset: target,
+                limitsToStereo: limitsToStereo
+            )
             guard isCurrent(expected) else { source.close(); return }
+            sourceRevision = connectionRevision
             await loadEngine(
                 token: expected,
                 source: source,
@@ -1319,6 +1595,7 @@ public final class PlaybackController: MediaCommandHandling {
             do {
                 let source = try makeRangedSource(songID: song.id)
                 guard isCurrent(expected) else { source.close(); return }
+                sourceRevision = connectionRevision
                 await loadEngine(
                     token: expected,
                     source: source,
@@ -1354,7 +1631,7 @@ public final class PlaybackController: MediaCommandHandling {
             }
         }
         let ok = await performEngine { [engine = self.engine] in
-            await engine.seek(to: target)
+            await engine.seek(to: target, token: expected)
         }
         guard isCurrent(expected) else { return }
         if ok {
@@ -1369,7 +1646,7 @@ public final class PlaybackController: MediaCommandHandling {
             let fallback = max(0, (received ?? 0) - 1)
             if fallback != target {
                 let retryOK = await performEngine { [engine = self.engine] in
-                    await engine.seek(to: fallback)
+                    await engine.seek(to: fallback, token: expected)
                 }
                 guard isCurrent(expected) else { return }
                 if retryOK {
@@ -1487,8 +1764,9 @@ public final class PlaybackController: MediaCommandHandling {
             return
         }
         reporter.finished(position: position)
-        token += 1
+        token = nextToken()
         cancelTasks()
+        forgetPrepared()
         acquisition.clear()
         enqueueEngine { [engine = self.engine] in
             await engine.stop()
@@ -1503,8 +1781,9 @@ public final class PlaybackController: MediaCommandHandling {
     private func endPlayback() {
         reporter.finished(position: position)
         reporter.queueChanged(current: nil, next: [])
-        token += 1
+        token = nextToken()
         cancelTasks()
+        forgetPrepared()
         acquisition.clear()
         enqueueEngine { [engine = self.engine] in
             await engine.stop()

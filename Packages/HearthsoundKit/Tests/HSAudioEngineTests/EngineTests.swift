@@ -152,7 +152,7 @@ final class EngineTests: XCTestCase {
         let afterResume = await log.latestPosition()?.value ?? -1
         XCTAssertEqual(afterResume, pausedPosition + 0.25, accuracy: 0.08)
 
-        let seekOK = await engine.seek(to: 2.0)
+        let seekOK = await engine.seek(to: 2.0, token: 11)
         XCTAssertTrue(seekOK)
         let playing3 = await log.waitForKind(.playing, occurrence: 3)
         XCTAssertNotNil(playing3, "engine never restarted after seek")
@@ -167,9 +167,9 @@ final class EngineTests: XCTestCase {
         clock.advance(by: .seconds(1.0))
         let ended = await log.waitForKind(.ended)
         XCTAssertNotNil(ended, "engine never ended after seek")
-        let beyond = await engine.seek(to: 5.0)
+        let beyond = await engine.seek(to: 5.0, token: 11)
         XCTAssertFalse(beyond)
-        let negative = await engine.seek(to: -1.0)
+        let negative = await engine.seek(to: -1.0, token: 11)
         XCTAssertFalse(negative)
         await engine.stop()
     }
@@ -202,7 +202,7 @@ final class EngineTests: XCTestCase {
         }
         XCTAssertEqual(duration, 3.0, accuracy: 0.1)
 
-        let seekOK = await engine.seek(to: 1.5)
+        let seekOK = await engine.seek(to: 1.5, token: 41)
         XCTAssertTrue(seekOK)
         let playing2 = await log.waitForKind(.playing, occurrence: 2)
         XCTAssertNotNil(playing2, "engine never restarted after linear seek")
@@ -416,7 +416,7 @@ final class EngineTests: XCTestCase {
         let playing = await log.waitForKind(.playing, occurrence: 1)
         XCTAssertNotNil(playing)
         await engine.pause()
-        let seekOK = await engine.seek(to: 2.99)
+        let seekOK = await engine.seek(to: 2.99, token: 55)
         XCTAssertTrue(seekOK)
         await waitUntil { await output.flushCount == 2 }
         try? await Task.sleep(for: .milliseconds(100))
@@ -474,6 +474,560 @@ final class EngineTests: XCTestCase {
         XCTAssertNotNil(buffering)
         let playing = await log.waitForKind(.playing, timeout: 0.3)
         XCTAssertNil(playing)
+        await engine.stop()
+    }
+
+    // MARK: - Gapless playback
+
+    /// Advances the manual clock in 0.25 s steps until the condition holds, or fails after a real-time timeout.
+    ///
+    /// Each step gives the engine up to 50 ms of real time to react before the clock moves on.
+    private func advanceClock(
+        _ clock: ManualClock,
+        until condition: @escaping @Sendable () async -> Bool,
+        timeout: TimeInterval = 20
+    ) async -> Bool {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(timeout))
+        while ContinuousClock.now < deadline {
+            for _ in 0..<10 {
+                if await condition() { return true }
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+            clock.advance(by: .seconds(0.25))
+        }
+        return await condition()
+    }
+
+    /// Plays two songs back to back and checks the second starts exactly at the end of the first.
+    ///
+    /// - Parameters:
+    ///   - name: The format name for failure messages.
+    ///   - first: The first song's encoded bytes.
+    ///   - second: The second song's encoded bytes.
+    ///   - randomAccess: Whether both sources support random access.
+    ///   - firstFrames: The first song's expected frame count.
+    ///   - firstRate: The first song's sample rate.
+    ///   - secondFrames: The second song's expected frame count.
+    ///   - secondRate: The second song's sample rate.
+    ///   - contentType: The MIME type of both songs.
+    private func assertGapless(
+        _ name: String,
+        first: Data,
+        second: Data,
+        randomAccess: Bool,
+        firstFrames: Int,
+        firstRate: Double,
+        secondFrames: Int,
+        secondRate: Double,
+        contentType: String = "audio/flac"
+    ) async throws {
+        let clock = ManualClock()
+        let output = FakePCMOutput(clock: clock)
+        let engine = SampleBufferEngine(output: output, clock: clock)
+        let (log, collector) = startLog(for: engine)
+        defer { collector.cancel() }
+
+        let firstItem = EngineItem(
+            token: 1,
+            source: DataByteSource(data: first, isRandomAccess: randomAccess),
+            contentType: contentType,
+            timeBase: 0
+        )
+        let secondItem = EngineItem(
+            token: 2,
+            source: DataByteSource(data: second, isRandomAccess: randomAccess),
+            contentType: contentType,
+            timeBase: 0
+        )
+        await engine.load(firstItem, at: 0, playing: true)
+        let playing = await log.waitForKind(.playing, occurrence: 1)
+        XCTAssertNotNil(playing, "\(name): the first song never started")
+        await engine.setNext(secondItem)
+
+        await waitUntil(timeout: 10) {
+            await output.enqueued.reduce(0) { $0 + $1.frames } >= firstFrames + secondFrames
+        }
+        let buffers = await output.enqueued
+        let boundary = Double(firstFrames) / firstRate
+        let firstSong = buffers.filter { $0.pts < boundary - 1e-6 }
+        let secondSong = buffers.filter { $0.pts >= boundary - 1e-6 }
+        XCTAssertEqual(firstSong.reduce(0) { $0 + $1.frames }, firstFrames, "\(name): first song frames")
+        XCTAssertEqual(secondSong.first?.pts ?? -1, boundary, accuracy: 1e-9, "\(name): second song start")
+        XCTAssertEqual(secondSong.reduce(0) { $0 + $1.frames }, secondFrames, "\(name): second song frames")
+        if let firstBuffer = secondSong.first {
+            XCTAssertEqual(firstBuffer.duration * secondRate, Double(firstBuffer.frames), accuracy: 1, "\(name): second song sample rate")
+        }
+
+        let advanced = await advanceClock(clock, until: { await log.count { $0.kind == .advanced } >= 1 })
+        XCTAssertTrue(advanced, "\(name): the engine never advanced")
+        let events = await log.all()
+        let advancedIndex = events.firstIndex { $0.kind == .advanced }
+        let firstSecondPosition = events.firstIndex { event in
+            guard event.token == 2 else { return false }
+            if case .position = event.kind { return true }
+            return false
+        }
+        if let advancedIndex, let firstSecondPosition {
+            XCTAssertLessThan(
+                advancedIndex,
+                firstSecondPosition,
+                "\(name): the advance must come before the new song's first position"
+            )
+        } else {
+            XCTFail("\(name): missing advance or position events")
+        }
+        let ended = await advanceClock(clock, until: { await log.count { $0.kind == .ended } >= 1 })
+        XCTAssertTrue(ended, "\(name): the timeline never ended")
+        await engine.stop()
+    }
+
+    /// Checks two songs of each format meet at exactly the first song's length.
+    func testGaplessPairsMeetExactly() async throws {
+        let flac = try Fixtures.data("tone.flac")
+        try await assertGapless(
+            "flac then flac",
+            first: flac,
+            second: flac,
+            randomAccess: true,
+            firstFrames: 132_300,
+            firstRate: 44_100,
+            secondFrames: 132_300,
+            secondRate: 44_100
+        )
+        let mp3 = try Fixtures.data("tone-128k.mp3")
+        try await assertGapless(
+            "mp3 then mp3",
+            first: mp3,
+            second: mp3,
+            randomAccess: true,
+            firstFrames: 132_300,
+            firstRate: 44_100,
+            secondFrames: 132_300,
+            secondRate: 44_100,
+            contentType: "audio/mpeg"
+        )
+        let aac = try Fixtures.data("tone-aac.m4a")
+        try await assertGapless(
+            "aac then aac",
+            first: aac,
+            second: aac,
+            randomAccess: true,
+            firstFrames: 132_300,
+            firstRate: 44_100,
+            secondFrames: 132_300,
+            secondRate: 44_100,
+            contentType: "audio/mp4"
+        )
+        let opus = try Fixtures.data("piped-opus.ogg")
+        try await assertGapless(
+            "opus then opus",
+            first: opus,
+            second: opus,
+            randomAccess: false,
+            firstFrames: 144_000,
+            firstRate: 48_000,
+            secondFrames: 144_000,
+            secondRate: 48_000,
+            contentType: "audio/ogg"
+        )
+    }
+
+    /// Checks a 48 kHz Opus song follows a 44.1 kHz FLAC song at the exact timeline boundary.
+    func testGaplessAcrossSampleRates() async throws {
+        let flac = try Fixtures.data("tone.flac")
+        let opus = try Fixtures.data("tone-opus.ogg")
+        try await assertGapless(
+            "flac then opus",
+            first: flac,
+            second: opus,
+            randomAccess: true,
+            firstFrames: 132_300,
+            firstRate: 44_100,
+            secondFrames: 144_000,
+            secondRate: 48_000
+        )
+    }
+
+    /// Removing the next song while its chunks are being queued drops them and ends the heard song on time.
+    func testRemovingNextWhileItsChunksQueueDropsThem() async throws {
+        let flac = try Fixtures.data("tone.flac")
+        let clock = ManualClock()
+        let output = FakePCMOutput(clock: clock, capacity: 0.5)
+        let engine = SampleBufferEngine(output: output, clock: clock)
+        let (log, collector) = startLog(for: engine)
+        defer { collector.cancel() }
+
+        let first = EngineItem(
+            token: 1,
+            source: DataByteSource(data: flac, isRandomAccess: true),
+            contentType: "audio/flac",
+            timeBase: 0
+        )
+        let second = EngineItem(
+            token: 2,
+            source: DataByteSource(data: flac, isRandomAccess: true),
+            contentType: "audio/flac",
+            timeBase: 0
+        )
+        await engine.load(first, at: 0, playing: true)
+        let started = await advanceClock(clock, until: { await log.count(where: { $0.kind == .playing }) >= 1 })
+        XCTAssertTrue(started, "the first song never started")
+        await engine.setNext(second)
+
+        let queued = await advanceClock(clock, until: {
+            await output.enqueued.contains { $0.pts >= 3.0 }
+        })
+        XCTAssertTrue(queued, "the second song's chunks were never queued")
+        await engine.setNext(nil)
+        try? await Task.sleep(for: .milliseconds(50))
+
+        let remaining = await output.enqueued
+        XCTAssertTrue(remaining.allSatisfy { $0.pts < 3.0 }, "the second song's buffers were not flushed")
+        let flushes = await output.flushCount
+        XCTAssertEqual(flushes, 1, "the heard song was reloaded")
+        let partialFlushes = await output.flushFromCount
+        XCTAssertEqual(partialFlushes, 1)
+        let bufferings = await log.count { $0.kind == .buffering }
+        XCTAssertEqual(bufferings, 1, "the heard song started over")
+        let advanced = await log.count { $0.kind == .advanced }
+        XCTAssertEqual(advanced, 0, "the engine advanced into the removed song")
+        let ended = await advanceClock(clock, until: { await log.count { $0.kind == .ended } >= 1 })
+        XCTAssertTrue(ended, "the heard song never ended")
+        await engine.stop()
+    }
+
+    /// A slow next source ends the heard song on time instead of waiting for the next song.
+    func testSlowNextSourceDoesNotDelayTheEnd() async throws {
+        let flac = try Fixtures.data("tone.flac")
+        let clock = ManualClock()
+        let output = FakePCMOutput(clock: clock)
+        let engine = SampleBufferEngine(output: output, clock: clock)
+        let (log, collector) = startLog(for: engine)
+        defer { collector.cancel() }
+
+        let first = EngineItem(
+            token: 1,
+            source: DataByteSource(data: flac, isRandomAccess: true),
+            contentType: "audio/flac",
+            timeBase: 0
+        )
+        let gated = GatedSource(data: flac, initialLimit: 0)
+        let second = EngineItem(token: 2, source: gated, contentType: "audio/flac", timeBase: 0)
+        await engine.load(first, at: 0, playing: true)
+        let playing = await log.waitForKind(.playing, occurrence: 1)
+        XCTAssertNotNil(playing)
+        await engine.setNext(second)
+        try? await Task.sleep(for: .milliseconds(50))
+
+        var steps = 0
+        while steps <= 16, await log.count(where: { $0.kind == .ended }) == 0 {
+            clock.advance(by: .seconds(0.25))
+            steps += 1
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        let ended = await log.count { $0.kind == .ended }
+        XCTAssertEqual(ended, 1, "the heard song never ended")
+        XCTAssertEqual(clock.currentSeconds, 3.0, accuracy: 0.3, "the end was late")
+        let bufferings = await log.count { $0.kind == .buffering }
+        XCTAssertEqual(bufferings, 1, "the engine reported buffering before the end")
+        let advanced = await log.count { $0.kind == .advanced }
+        XCTAssertEqual(advanced, 0)
+        await engine.stop()
+    }
+
+    /// A configuration-change flush suggested for the next song reloads once when that song is heard.
+    func testConfigurationFlushOnNextSongReloadsOnce() async throws {
+        let flac = try Fixtures.data("tone.flac")
+        let opus = try Fixtures.data("tone-opus.ogg")
+        let clock = ManualClock()
+        let output = FakePCMOutput(clock: clock)
+        let engine = SampleBufferEngine(output: output, clock: clock)
+        let (log, collector) = startLog(for: engine)
+        defer { collector.cancel() }
+
+        let first = EngineItem(
+            token: 1,
+            source: DataByteSource(data: flac, isRandomAccess: true),
+            contentType: "audio/flac",
+            timeBase: 0
+        )
+        let second = EngineItem(
+            token: 2,
+            source: DataByteSource(data: opus, isRandomAccess: true),
+            contentType: "audio/ogg",
+            timeBase: 0
+        )
+        await engine.load(first, at: 0, playing: true)
+        let playing = await log.waitForKind(.playing, occurrence: 1)
+        XCTAssertNotNil(playing)
+        await waitUntil(timeout: 10) {
+            await output.enqueued.reduce(0) { $0 + $1.frames } >= 132_300
+        }
+        await output.setSuggestConfigChangeNext()
+        await engine.setNext(second)
+        await waitUntil(timeout: 10) {
+            await output.enqueued.contains { $0.pts >= 3.0 }
+        }
+        let flushesBefore = await output.flushCount
+        XCTAssertEqual(flushesBefore, 1, "a suggested flush reloaded a song that is not heard yet")
+
+        let advanced = await advanceClock(clock, until: { await log.count { $0.kind == .advanced } >= 1 })
+        XCTAssertTrue(advanced)
+        await waitUntil(timeout: 10) { await output.flushCount == 2 }
+        for _ in 0..<8 {
+            clock.advance(by: .seconds(0.25))
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        let flushes = await output.flushCount
+        XCTAssertEqual(flushes, 2, "the engine reloaded more than once")
+        let ended = await advanceClock(clock, until: { await log.count { $0.kind == .ended } >= 1 })
+        XCTAssertTrue(ended, "the second song never ended")
+        await engine.stop()
+    }
+
+    /// A seek with the first song's token after the boundary is refused.
+    func testSeekWithOldTokenAfterBoundaryIsRefused() async throws {
+        let flac = try Fixtures.data("tone.flac")
+        let clock = ManualClock()
+        let output = FakePCMOutput(clock: clock)
+        let engine = SampleBufferEngine(output: output, clock: clock)
+        let (log, collector) = startLog(for: engine)
+        defer { collector.cancel() }
+
+        let first = EngineItem(
+            token: 1,
+            source: DataByteSource(data: flac, isRandomAccess: true),
+            contentType: "audio/flac",
+            timeBase: 0
+        )
+        let second = EngineItem(
+            token: 2,
+            source: DataByteSource(data: flac, isRandomAccess: true),
+            contentType: "audio/flac",
+            timeBase: 0
+        )
+        await engine.load(first, at: 0, playing: true)
+        let playing = await log.waitForKind(.playing, occurrence: 1)
+        XCTAssertNotNil(playing)
+        await engine.setNext(second)
+        await waitUntil(timeout: 10) {
+            await output.enqueued.reduce(0) { $0 + $1.frames } >= 264_600
+        }
+        let advanced = await advanceClock(clock, until: { await log.count { $0.kind == .advanced } >= 1 })
+        XCTAssertTrue(advanced)
+
+        let refused = await engine.seek(to: 1.0, token: 1)
+        XCTAssertFalse(refused, "a seek with the old token reached the new song")
+        let accepted = await engine.seek(to: 1.0, token: 2)
+        XCTAssertTrue(accepted, "a seek with the heard token was refused")
+        await engine.stop()
+    }
+
+    /// A refused partial flush restarts the heard song at its current position.
+    func testRefusedPartialFlushRestartsTheHeardSong() async throws {
+        let flac = try Fixtures.data("tone.flac")
+        let clock = ManualClock()
+        let output = FakePCMOutput(clock: clock, capacity: 0.5)
+        let engine = SampleBufferEngine(output: output, clock: clock)
+        let (log, collector) = startLog(for: engine)
+        defer { collector.cancel() }
+
+        let first = EngineItem(
+            token: 1,
+            source: DataByteSource(data: flac, isRandomAccess: true),
+            contentType: "audio/flac",
+            timeBase: 0
+        )
+        let second = EngineItem(
+            token: 2,
+            source: DataByteSource(data: flac, isRandomAccess: true),
+            contentType: "audio/flac",
+            timeBase: 0
+        )
+        await engine.load(first, at: 0, playing: true)
+        let started = await advanceClock(clock, until: { await log.count(where: { $0.kind == .playing }) >= 1 })
+        XCTAssertTrue(started, "the first song never started")
+        await engine.setNext(second)
+        let queued = await advanceClock(clock, until: {
+            await output.enqueued.contains { $0.pts >= 3.0 }
+        })
+        XCTAssertTrue(queued)
+        await output.setFlushFromAnswer(false)
+        await engine.setNext(nil)
+        try? await Task.sleep(for: .milliseconds(50))
+
+        let flushes = await output.flushCount
+        XCTAssertEqual(flushes, 2, "the heard song was not reloaded after a refused flush")
+        let bufferings = await log.count { $0.kind == .buffering }
+        XCTAssertEqual(bufferings, 2, "the heard song did not restart at its position")
+        let ended = await advanceClock(clock, until: { await log.count { $0.kind == .ended } >= 1 })
+        XCTAssertTrue(ended, "the restarted song never ended")
+        let advanced = await log.count { $0.kind == .advanced }
+        XCTAssertEqual(advanced, 0)
+        await engine.stop()
+    }
+
+    /// Seeking back while the next song is queued plays both songs in full afterwards.
+    func testSeekBackWithNextQueuedPlaysBothInFull() async throws {
+        let flac = try Fixtures.data("tone.flac")
+        let clock = ManualClock()
+        let output = FakePCMOutput(clock: clock)
+        let engine = SampleBufferEngine(output: output, clock: clock)
+        let (log, collector) = startLog(for: engine)
+        defer { collector.cancel() }
+
+        let first = EngineItem(
+            token: 1,
+            source: DataByteSource(data: flac, isRandomAccess: true),
+            contentType: "audio/flac",
+            timeBase: 0
+        )
+        let second = EngineItem(
+            token: 2,
+            source: DataByteSource(data: flac, isRandomAccess: true),
+            contentType: "audio/flac",
+            timeBase: 0
+        )
+        await engine.load(first, at: 0, playing: true)
+        let playing = await log.waitForKind(.playing, occurrence: 1)
+        XCTAssertNotNil(playing)
+        await engine.setNext(second)
+        await waitUntil(timeout: 10) {
+            await output.enqueued.reduce(0) { $0 + $1.frames } >= 264_600
+        }
+        for _ in 0..<4 {
+            clock.advance(by: .seconds(0.25))
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        let seeked = await engine.seek(to: 0.5, token: 1)
+        XCTAssertTrue(seeked)
+        let ended = await advanceClock(clock, until: { await log.count { $0.kind == .ended } >= 1 })
+        XCTAssertTrue(ended, "the songs never ended after seeking back")
+        let advanced = await log.count { $0.kind == .advanced }
+        XCTAssertEqual(advanced, 1, "the queued next song was not played after the seek")
+        let afterSeek = await output.enqueued.filter { $0.afterFlush == 2 }
+        let expected = (132_300 - 22_050) + 132_300
+        XCTAssertEqual(afterSeek.reduce(0) { $0 + $1.frames }, expected, "the songs did not play in full after the seek")
+        await engine.stop()
+    }
+
+    /// A next song set after the first finished playing still follows without a gap.
+    func testNextAfterTheFirstSongIsQueuedPlaysThrough() async throws {
+        let flac = try Fixtures.data("tone.flac")
+        let clock = ManualClock()
+        let output = FakePCMOutput(clock: clock)
+        let engine = SampleBufferEngine(output: output, clock: clock)
+        let (log, collector) = startLog(for: engine)
+        defer { collector.cancel() }
+
+        let first = EngineItem(
+            token: 1,
+            source: DataByteSource(data: flac, isRandomAccess: true),
+            contentType: "audio/flac",
+            timeBase: 0
+        )
+        await engine.load(first, at: 0, playing: true)
+        let playing = await log.waitForKind(.playing, occurrence: 1)
+        XCTAssertNotNil(playing)
+        await waitUntil(timeout: 10) {
+            await output.enqueued.reduce(0) { $0 + $1.frames } >= 132_300
+        }
+        try? await Task.sleep(for: .milliseconds(80))
+        let second = EngineItem(
+            token: 2,
+            source: DataByteSource(data: flac, isRandomAccess: true),
+            contentType: "audio/flac",
+            timeBase: 0
+        )
+        await engine.setNext(second)
+        await waitUntil(timeout: 10) {
+            await output.enqueued.reduce(0) { $0 + $1.frames } >= 264_600
+        }
+        let advanced = await advanceClock(clock, until: { await log.count { $0.kind == .advanced } >= 1 })
+        XCTAssertTrue(advanced, "the late next song never became heard")
+        let ended = await advanceClock(clock, until: { await log.count { $0.kind == .ended } >= 1 })
+        XCTAssertTrue(ended)
+        await engine.stop()
+    }
+
+    /// A next song that fails before its first chunk is dropped and reported, and the heard song plays on.
+    func testNextFailingBeforeItsFirstChunkIsReported() async throws {
+        let flac = try Fixtures.data("tone.flac")
+        let clock = ManualClock()
+        let output = FakePCMOutput(clock: clock)
+        let engine = SampleBufferEngine(output: output, clock: clock)
+        let (log, collector) = startLog(for: engine)
+        defer { collector.cancel() }
+
+        let first = EngineItem(
+            token: 1,
+            source: DataByteSource(data: flac, isRandomAccess: true),
+            contentType: "audio/flac",
+            timeBase: 0
+        )
+        await engine.load(first, at: 0, playing: true)
+        let playing = await log.waitForKind(.playing, occurrence: 1)
+        XCTAssertNotNil(playing)
+        let broken = EngineItem(token: 2, source: FailingSource(error: .decoding), contentType: "audio/flac", timeBase: 0)
+        await engine.setNext(broken)
+        let failed = await log.waitFor { event in
+            event.token == 2 && { if case .failed = event.kind { return true } else { return false } }()
+        }
+        XCTAssertNotNil(failed, "the broken next song was not reported")
+        let ended = await advanceClock(clock, until: { await log.count { $0.kind == .ended } >= 1 })
+        XCTAssertTrue(ended, "the heard song did not end after the next song failed")
+        let advanced = await log.count { $0.kind == .advanced }
+        XCTAssertEqual(advanced, 0)
+        await engine.stop()
+    }
+
+    /// A next song that fails after queuing some chunks reports its failure once it is heard.
+    func testNextFailingAfterItsFirstChunkReportsWhenHeard() async throws {
+        let flac = try Fixtures.data("tone.flac")
+        let wav = try Fixtures.data("tone.wav")
+        let clock = ManualClock()
+        let output = FakePCMOutput(clock: clock)
+        let engine = SampleBufferEngine(output: output, clock: clock)
+        let (log, collector) = startLog(for: engine)
+        defer { collector.cancel() }
+
+        let first = EngineItem(
+            token: 1,
+            source: DataByteSource(data: flac, isRandomAccess: true),
+            contentType: "audio/flac",
+            timeBase: 0
+        )
+        await engine.load(first, at: 0, playing: true)
+        let playing = await log.waitForKind(.playing, occurrence: 1)
+        XCTAssertNotNil(playing)
+        await waitUntil(timeout: 10) {
+            await output.enqueued.reduce(0) { $0 + $1.frames } >= 132_300
+        }
+        let partial = GatedSource(data: wav, initialLimit: 78 + 88_200, failAtLimit: true)
+        let second = EngineItem(token: 2, source: partial, contentType: "audio/wav", timeBase: 0)
+        await engine.setNext(second)
+        await waitUntil(timeout: 10) {
+            await output.enqueued.contains { $0.pts >= 3.0 }
+        }
+        try? await Task.sleep(for: .milliseconds(80))
+        let earlyFailure = await log.count { event in
+            event.token == 2 && { if case .failed = event.kind { return true } else { return false } }()
+        }
+        XCTAssertEqual(earlyFailure, 0, "the failure of a song not heard yet was reported early")
+        let advanced = await advanceClock(clock, until: { await log.count { $0.kind == .advanced } >= 1 })
+        XCTAssertTrue(advanced)
+        let reported = await log.waitFor { event in
+            event.token == 2 && { if case .failed = event.kind { return true } else { return false } }()
+        }
+        XCTAssertNotNil(reported, "the kept failure was not reported once the song was heard")
+        let events = await log.all()
+        let advancedIndex = events.firstIndex { $0.kind == .advanced }
+        let failedIndex = events.firstIndex { event in
+            event.token == 2 && { if case .failed = event.kind { return true } else { return false } }()
+        }
+        if let advancedIndex, let failedIndex {
+            XCTAssertLessThan(advancedIndex, failedIndex, "the failure must come after the advance")
+        }
         await engine.stop()
     }
 }

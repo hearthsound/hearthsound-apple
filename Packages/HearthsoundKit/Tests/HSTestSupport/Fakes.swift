@@ -20,6 +20,8 @@ public final class FakeEngine: AudioEngine, @unchecked Sendable {
     private let relay = EventRelay<EngineEvent>()
     private var loads: [LoadRecord] = []
     private var seeks: [TimeInterval] = []
+    private var recordedSeekTokens: [Int] = []
+    private var nextItems: [EngineItem?] = []
     private var plays = 0
     private var pauses = 0
     private var stops = 0
@@ -42,6 +44,16 @@ public final class FakeEngine: AudioEngine, @unchecked Sendable {
     /// Every recorded seek position.
     public var seekPositions: [TimeInterval] {
         lock.withLock { seeks }
+    }
+
+    /// Every recorded seek token, in the same order as `seekPositions`.
+    public var seekTokens: [Int] {
+        lock.withLock { recordedSeekTokens }
+    }
+
+    /// Every recorded `setNext` call; nil means the prepared item was removed.
+    public var nextCalls: [EngineItem?] {
+        lock.withLock { nextItems }
     }
 
     /// The number of play calls.
@@ -88,11 +100,17 @@ public final class FakeEngine: AudioEngine, @unchecked Sendable {
     }
 
     /// Records a seek and returns the configured answer.
-    public func seek(to position: TimeInterval) async -> Bool {
+    public func seek(to position: TimeInterval, token: Int) async -> Bool {
         lock.withLock {
             seeks.append(position)
+            recordedSeekTokens.append(token)
             return seekAnswer
         }
+    }
+
+    /// Records a prepared next item, or its removal.
+    public func setNext(_ item: EngineItem?) async {
+        lock.withLock { nextItems.append(item) }
     }
 
     /// Records a stop.

@@ -39,6 +39,8 @@ public struct EngineEvent: Sendable {
         case duration(TimeInterval)
         /// The source reached its end.
         case ended
+        /// The item prepared with `setNext` is now heard.
+        case advanced
         /// The engine failed.
         case failed(HSError)
     }
@@ -92,7 +94,8 @@ public final class EventRelay<Element: Sendable>: @unchecked Sendable {
     }
 }
 
-/// An audio engine that decodes and renders one loaded item at a time.
+/// An audio engine that decodes and renders one loaded item and, when given
+/// one, the item that follows it without a gap.
 public protocol AudioEngine: AnyObject, Sendable {
     /// Returns a fresh event stream for the caller.
     func events() -> AsyncStream<EngineEvent>
@@ -102,8 +105,11 @@ public protocol AudioEngine: AnyObject, Sendable {
     func play() async
     /// Pauses playback.
     func pause() async
-    /// Seeks to a song position; returns false when the position is not in the source.
-    func seek(to position: TimeInterval) async -> Bool
+    /// Seeks to a song position; returns false when the token is not the one being
+    /// heard or the position is not in the source.
+    func seek(to position: TimeInterval, token: Int) async -> Bool
+    /// Prepares the item that follows the loaded one without a gap, or removes it.
+    func setNext(_ item: EngineItem?) async
     /// Stops playback and releases the loaded item.
     func stop() async
     /// Recreates the output after the system's media services restarted.

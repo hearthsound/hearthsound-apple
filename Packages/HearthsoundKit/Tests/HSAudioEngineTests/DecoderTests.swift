@@ -228,4 +228,37 @@ final class DecoderTests: XCTestCase {
         let decoded = try decodeAll(decoder)
         XCTAssertEqual(decoded.frames, 132300)
     }
+
+    /// The MP3 decoder trims the encoder delay, so its decoded audio matches the WAV at lag zero.
+    func testMP3DecodedMatchesWavAtLagZero() throws {
+        let wav = try decodeAll(try RandomAccessDecoder(
+            source: DataByteSource(data: try Fixtures.data("tone.wav"), isRandomAccess: true),
+            startingAt: 0
+        )).monoFloats
+        let mp3 = try decodeAll(try RandomAccessDecoder(
+            source: DataByteSource(data: try Fixtures.data("tone-128k.mp3"), isRandomAccess: true),
+            startingAt: 0
+        )).monoFloats
+        let start = 20_000
+        let length = 8_000
+        let range = 1_200
+        guard mp3.count > start + length + range, wav.count > start + length + range else {
+            XCTFail("the fixtures are too short")
+            return
+        }
+        var bestLag = 0
+        var bestError = Double.infinity
+        for lag in -range...range {
+            var error = 0.0
+            for index in 0..<length {
+                let difference = Double(mp3[start + index]) - Double(wav[start + index + lag])
+                error += difference * difference
+            }
+            if error < bestError {
+                bestError = error
+                bestLag = lag
+            }
+        }
+        XCTAssertEqual(bestLag, 0, "the smallest error is at lag \(bestLag)")
+    }
 }

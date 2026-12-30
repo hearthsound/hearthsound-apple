@@ -84,6 +84,11 @@ protocol PCMOutput: Sendable {
     func enqueue(_ buffer: CMReadySampleBuffer<CMSampleBuffer.DynamicContent>) async -> PCMOutputEnqueueResult
     /// Drops all queued audio.
     func flush() async
+    /// Drops queued audio at or after a timeline time, keeping what plays before it.
+    ///
+    /// - Parameter time: The timeline time from which to drop.
+    /// - Returns: Whether the output flushed; false when it could not and the audio remains queued.
+    func flush(from time: CMTime) async -> Bool
     /// Recreates the output after a failure.
     func rebuild() async
     /// Sets the playback rate, positioning the clock when needed.
@@ -271,6 +276,15 @@ actor SampleBufferOutput: PCMOutput {
         }
         ensureObserver()
         receiver.flush()
+    }
+
+    /// Drops queued audio at or after a timeline time.
+    func flush(from time: CMTime) async -> Bool {
+        if needsRebuild {
+            await rebuild()
+        }
+        ensureObserver()
+        return await receiver.flush(fromSourceTime: time)
     }
 
     /// Replaces the synchronizer, renderer and receiver after a failure.
