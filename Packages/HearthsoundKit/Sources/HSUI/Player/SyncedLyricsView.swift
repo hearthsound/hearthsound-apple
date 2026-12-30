@@ -23,9 +23,29 @@ struct SyncedLyricsView: View {
     @State private var isBrowsing = false
     @State private var returnTask: Task<Void, Never>?
     /// The tapped line, until playback reports it or the time runs out.
-    @State private var awaitedSeek: (line: Int, until: Date)?
+    @State private var awaitedSeek: AwaitedSeek?
+    @State private var seekTask: Task<Void, Never>?
     /// The number of glides so far.
     @State private var glides = 0
+
+    /// A tapped line whose seek playback has not confirmed yet.
+    private struct AwaitedSeek {
+        /// The index of the line.
+        let line: Int
+        /// When the line starts, in seconds.
+        let start: TimeInterval
+        /// When to stop waiting for it.
+        let until: Date
+
+        /// Whether the line stays in the centre although playback reports another position.
+        ///
+        /// - Parameter position: The reported song position in seconds.
+        /// - Returns: True until the time runs out, and after that while the song is about to reach the line:
+        ///   a transcode starts at the full second before it.
+        func holds(at position: TimeInterval) -> Bool {
+            Date() < until || (start - 1 ..< start).contains(position)
+        }
+    }
 
     /// The scrolling lines with room above the first and below the last, so each of them can reach the centre.
     var body: some View {
@@ -38,7 +58,8 @@ struct SyncedLyricsView: View {
                             SyncedLyricsLine(
                                 line: line,
                                 distance: min(abs(line.id - current), SyncedLyricsLine.farthest),
-                                canSeek: canSeek
+                                canSeek: canSeek,
+                                reduceMotion: reduceMotion
                             ) {
                                 select(line, proxy: proxy)
                             }
@@ -72,12 +93,17 @@ struct SyncedLyricsView: View {
                     centre(proxy, animated: false)
                 }
                 .onChange(of: lyrics) {
+                    // The old index means another line in the new lyrics.
+                    awaitedSeek = nil
+                    seekTask?.cancel()
+                    current = lyrics.lineIndex(at: LyricsClock.position(of: playback))
                     centre(proxy, animated: false)
                 }
             }
         }
         .onDisappear {
             returnTask?.cancel()
+            seekTask?.cancel()
         }
     }
 
@@ -95,10 +121,10 @@ struct SyncedLyricsView: View {
         )
     }
 
-    /// Whether the listener may seek to a line: not while the song resolves, waits or failed.
+    /// Whether the listener may seek to a line: not while nothing is loaded, or the song resolves, waits or failed.
     private var canSeek: Bool {
         switch playback.phase {
-        case .resolving, .waiting, .failed:
+        case .idle, .resolving, .waiting, .failed:
             return false
         default:
             return true
@@ -128,7 +154,7 @@ struct SyncedLyricsView: View {
         let index = lyrics.lineIndex(at: position, showing: current)
         if let awaited = awaitedSeek {
             // Positions from before the seek still arrive for a moment.
-            guard index == awaited.line || Date() > awaited.until else { return }
+            guard index == awaited.line || !awaited.holds(at: position) else { return }
             awaitedSeek = nil
         }
         guard index != current else { return }
@@ -140,18 +166,27 @@ struct SyncedLyricsView: View {
         }
     }
 
-    /// Seeks to a tapped line and centres it at once.
+    /// Seeks to a tapped line and centres it at once. A line that has not arrived yet cannot be played, so its tap does nothing.
+    ///
+    /// When playback does not get there, the lines return to the one being heard.
     ///
     /// - Parameters:
     ///   - line: The tapped line.
     ///   - proxy: The scroll proxy.
     private func select(_ line: LyricsLine, proxy: ScrollViewProxy) {
         guard let start = line.start else { return }
+        if playback.isGrowingStream, start > (playback.received ?? 0) { return }
         returnTask?.cancel()
         isBrowsing = false
         // Lines that start together count as the last of them, as they do while the song plays.
         let index = lyrics.lineIndex(at: start)
-        awaitedSeek = (index, Date().addingTimeInterval(1.5))
+        awaitedSeek = AwaitedSeek(line: index, start: start, until: Date().addingTimeInterval(1.5))
+        seekTask?.cancel()
+        seekTask = Task {
+            try? await Task.sleep(for: .milliseconds(1600))
+            guard !Task.isCancelled else { return }
+            follow(LyricsClock.position(of: playback), proxy: proxy)
+        }
         playback.seek(to: start)
         glide {
             current = index
@@ -214,6 +249,8 @@ private struct SyncedLyricsLine: View, Equatable {
     let distance: Int
     /// Whether a tap may seek.
     let canSeek: Bool
+    /// Whether glides are off; the action depends on it.
+    let reduceMotion: Bool
     /// Seeks to the line.
     let action: () -> Void
 
@@ -222,6 +259,7 @@ private struct SyncedLyricsLine: View, Equatable {
     /// Compares what the line draws, so only lines whose look changes are drawn again.
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.line == rhs.line && lhs.distance == rhs.distance && lhs.canSeek == rhs.canSeek
+            && lhs.reduceMotion == rhs.reduceMotion
     }
 
     /// The line as a button, or a gap for an empty line.
@@ -243,6 +281,7 @@ private struct SyncedLyricsLine: View, Equatable {
             .disabled(!canSeek)
             .opacity(opacity)
             .scaleEffect(distance == 0 ? 1 : 0.92, anchor: .leading)
+            .accessibilityAddTraits(distance == 0 ? .isSelected : [])
             .accessibilityIdentifier("lyrics.line.\(line.id)")
         }
     }
