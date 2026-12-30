@@ -244,14 +244,18 @@ struct LibraryStorePagesTests {
         let recorder = Recorder(store.page(AlbumDetail.self, key: .album("al_1")))
         defer { recorder.cancel() }
         await poll { recorder.all.last == .some(detail) }
+        #expect(recorder.all.last == .some(detail))
 
-        // Break the stored JSON from a second connection.
+        // Break the stored JSON from a second connection. An open stream does not notice that, so a new one reads it.
         let file = directory
             .appendingPathComponent("accounts", isDirectory: true)
             .appendingPathComponent("acct-1", isDirectory: true)
             .appendingPathComponent("library.sqlite")
         try sql("UPDATE page SET value = 'not json' WHERE key = 'album:al_1';", at: file.path)
-        await poll { recorder.all.last == .some(nil) }
+        let reader = Recorder(store.page(AlbumDetail.self, key: .album("al_1")))
+        defer { reader.cancel() }
+        await poll { !reader.all.isEmpty }
+        #expect(reader.all == [nil])
 
         // Every page key shape is distinct and stable.
         #expect(PageKey.album("al_1").rawValue == "album:al_1")

@@ -68,7 +68,10 @@ struct SessionTests {
                 return StubResponse(
                     status: 200,
                     headers: ["Content-Type": "text/event-stream"],
-                    body: .chunks([.init(Data(": keepalive\n\n".utf8), delay: .seconds(10))])
+                    body: .chunks([
+                        .init(Data(": keepalive\n\n".utf8)),
+                        .init(Data(": keepalive\n\n".utf8), delay: .seconds(10)),
+                    ])
                 )
             case "/api/v1/system/info":
                 return json(systemInfoJSON())
