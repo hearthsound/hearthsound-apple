@@ -19,6 +19,12 @@ package enum StatusMessage: Sendable, Equatable {
     case waitingForSource
     /// Waiting for the download source to answer.
     case waitingForSourceToAnswer
+    /// The acquisition finished and the song or album is stored.
+    case done
+    /// The acquisition was cancelled.
+    case cancelled
+    /// A cancellation is being sent to the server.
+    case cancelling
     /// The song could not be acquired, with an optional reason.
     case acquisitionFailed(reason: FailureReason?)
     /// The song could not be played.
@@ -56,19 +62,20 @@ package enum StatusMessage: Sendable, Equatable {
     /// The key could not be revoked; the user must remove it in the web client.
     case keyNotRevoked(keyName: String)
 
-    /// Maps an acquisition to its progress or failure text.
-    ///
-    /// Completed acquisitions have no progress text, and return nil.
+    /// Maps an acquisition to its progress or result text.
     ///
     /// - Parameter acquisition: The acquisition to describe.
-    package init?(acquisition: Acquisition) {
-        if acquisition.state == .completed { return nil }
+    package init(acquisition: Acquisition) {
+        if acquisition.state == .completed {
+            self = .done
+            return
+        }
         if acquisition.state == .failed {
             self = .acquisitionFailed(reason: acquisition.failureReason)
             return
         }
         if acquisition.state == .cancelled {
-            self = .acquisitionFailed(reason: .cancelled)
+            self = .cancelled
             return
         }
         if acquisition.awaitingSource {

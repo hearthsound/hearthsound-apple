@@ -478,7 +478,7 @@ package enum CarContentBuilder {
         guard let pick else { return nil }
         switch pick.state {
         case .waiting(let acquisition):
-            return StatusMessage(acquisition: acquisition) ?? .searchingSources
+            return StatusMessage(acquisition: acquisition)
         case .failed(let failure):
             return StatusMessage(failure: failure)
         }

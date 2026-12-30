@@ -897,4 +897,89 @@ struct SessionTests {
         session.playback.onSongRead?(stale)
         #expect(session.playback.queue.songs.first?.feedback.isLiked == false)
     }
+
+    /// Fetches are read when the session connects, read again on resync while the screen is closed, and forgotten
+    /// on sign-out; the Fetches row follows the account's permissions.
+    @MainActor
+    @Test func fetchesLoadOnConnectAndClearOnSignOut() async throws {
+        let harness = try ScreensHarness { request in
+            switch request.path {
+            case "/api/v1/events":
+                return StubResponse(
+                    status: 200,
+                    headers: ["Content-Type": "text/event-stream"],
+                    body: .chunks([
+                        .init(Data(": keepalive\n\n".utf8)),
+                        .init(Data(": keepalive\n\n".utf8), delay: .seconds(10)),
+                    ])
+                )
+            case "/rest/hsGetAcquisitions":
+                return restEnvelope(
+                    "\"acquisitions\":{\"acquisition\":[{\"id\":\"ac_1\",\"targetId\":\"tr_1\",\"state\":\"downloading\",\"percent\":40}]}"
+                )
+            case "/api/v1/auth/session":
+                return json(sessionResponseJSON)
+            case "/api/v1/system/info":
+                return json(systemInfoJSON())
+            default:
+                return json("{}", status: 404)
+            }
+        }
+        defer { harness.shutdown() }
+        let account = sampleAccount(address: harness.server.baseURL)
+        _ = try await harness.accountStore.save(account)
+        try harness.secrets.setSecret("hs_key", for: account.id)
+        let session = SessionModel(
+            account: account,
+            key: "hs_key",
+            clientName: "hearthsound-ios-test",
+            dependencies: harness.dependencies,
+            http: harness.client,
+            trustPolicy: harness.trustPolicy,
+            accountStore: harness.accountStore,
+            clock: harness.clock
+        )
+        #expect(session.showsFetches)
+        session.start()
+        await poll { session.fetches.rows.count == 1 && session.fetches.count == 1 }
+        #expect(session.fetches.rows[0].id == "ac_1")
+        #expect(session.fetches.rows[0].status == .downloading(percent: 40))
+        let reads = harness.server.requests.filter { $0.path == "/rest/hsGetAcquisitions" }.count
+        #expect(reads >= 2, "connected and resync each read the list, only \(reads) read")
+
+        await session.signOut()
+        #expect(session.fetches.rows.isEmpty)
+        #expect(session.fetches.count == 0)
+        let after = harness.server.requests.filter { $0.path == "/rest/hsGetAcquisitions" }.count
+        harness.clock.advance(by: .seconds(3))
+        try? await Task.sleep(for: .milliseconds(60))
+        #expect(harness.server.requests.filter { $0.path == "/rest/hsGetAcquisitions" }.count == after)
+
+        // An account that may not acquire and is no administrator gets no Fetches row.
+        let limited = Account(
+            id: "account-2",
+            address: harness.server.baseURL,
+            userID: "us_2",
+            username: "listener",
+            displayName: "Listener",
+            keyID: nil,
+            isAdmin: false,
+            canAcquire: false,
+            canDownload: false,
+            canUpload: false,
+            pinnedKeySHA256: nil,
+            serverVersion: .minimum
+        )
+        let other = SessionModel(
+            account: limited,
+            key: "hs_key",
+            clientName: "hearthsound-ios-test",
+            dependencies: harness.dependencies,
+            http: harness.client,
+            trustPolicy: harness.trustPolicy,
+            accountStore: harness.accountStore,
+            clock: harness.clock
+        )
+        #expect(!other.showsFetches)
+    }
 }

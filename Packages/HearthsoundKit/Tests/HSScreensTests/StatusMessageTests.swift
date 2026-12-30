@@ -10,14 +10,15 @@ import Testing
 struct StatusMessageTests {
     /// Checks every acquisition state maps to its progress or failure text.
     @Test func acquisitionStateMapping() {
-        let cases: [(AcquisitionState, StatusMessage?)] = [
+        let cases: [(AcquisitionState, StatusMessage)] = [
             (.queued, .searchingSources),
             (.resolving, .searchingSources),
             (.searching, .searchingSources),
             (.downloading, .downloading(percent: nil)),
             (.verifying, .verifying),
             (.importing, .verifying),
-            (.completed, nil),
+            (.completed, .done),
+            (.cancelled, .cancelled),
         ]
         for (state, expected) in cases {
             let acquisition = Acquisition(id: "ac", targetID: "tr", state: state)
@@ -71,7 +72,7 @@ struct StatusMessageTests {
             #expect(StatusMessage(failure: .acquisition(reason: reason, detail: "detail")) == .acquisitionFailed(reason: reason))
         }
         let cancelled = Acquisition(id: "ac", targetID: "tr", state: .cancelled)
-        #expect(StatusMessage(acquisition: cancelled) == .acquisitionFailed(reason: .cancelled))
+        #expect(StatusMessage(acquisition: cancelled) == .cancelled, "a cancelled fetch is not a failure")
         let failedWithoutReason = Acquisition(id: "ac", targetID: "tr", state: .failed)
         #expect(StatusMessage(acquisition: failedWithoutReason) == .acquisitionFailed(reason: nil))
 

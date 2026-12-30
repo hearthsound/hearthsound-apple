@@ -70,6 +70,8 @@ package final class SessionModel {
     package let home: HomeModel
     /// The lyrics of the current song.
     package let lyrics: LyricsModel
+    /// The songs and albums the server is fetching.
+    package let fetches: FetchesModel
     /// A counter bumped after every debounced library change refresh.
     package private(set) var libraryRevision = 0
     /// A counter per entity id, bumped when the indexer stores more about it.
@@ -200,7 +202,12 @@ package final class SessionModel {
         self.home = home
         let lyrics = LyricsModel(rest: rest)
         self.lyrics = lyrics
+        let fetches = FetchesModel(native: native, rest: rest)
+        self.fetches = fetches
         lyrics.onUnauthorized = { [weak self] in
+            self?.openReauthentication()
+        }
+        fetches.onUnauthorized = { [weak self] in
             self?.openReauthentication()
         }
         playback.onQueueMoved = { [weak self] current, next in
@@ -269,6 +276,12 @@ package final class SessionModel {
         Task { [weak self] in
             await self?.home.refresh(includingRandom: true)
         }
+    }
+
+    /// Whether the Fetches row is shown in Library: a build that can fetch, for an account that may or sees
+    /// everyone's fetches.
+    package var showsFetches: Bool {
+        AcquisitionService.isAvailable && (account.canAcquire || account.isAdmin)
     }
 
     /// Whether a song may start playback.
@@ -503,6 +516,7 @@ package final class SessionModel {
         reauthentication = nil
         playback.shutdown()
         lyrics.stop()
+        fetches.stop()
         sync.stop()
         home.stop()
         await songCache.removeAll()
@@ -578,6 +592,9 @@ package final class SessionModel {
                 await self?.playback.restoreFromServer()
             }
             Task { [weak self] in
+                await self?.fetches.refresh()
+            }
+            Task { [weak self] in
                 await self?.home.refresh(includingRandom: false)
             }
         case .disconnected:
@@ -591,6 +608,7 @@ package final class SessionModel {
             }
         case .event(let event):
             acquisitions.apply(event)
+            fetches.apply(event)
             playback.apply(event)
             search.apply(event)
             searchLists.removeAll { $0.value == nil }
@@ -611,6 +629,9 @@ package final class SessionModel {
             search.resync()
             sync.refreshAll()
             libraryRevision += 1
+            Task { [weak self] in
+                await self?.fetches.refresh()
+            }
             Task { [weak self] in
                 await self?.home.refresh(includingRandom: false)
             }
@@ -762,6 +783,7 @@ package final class SessionModel {
         sync.update(native: newNative, rest: newRest)
         actions.update(rest: newRest)
         lyrics.updateRest(newRest)
+        fetches.update(native: newNative, rest: newRest)
         playback.updateConnection(newConnection)
         search.update(native: newNative, canAcquire: user.canAcquire)
         artwork = ArtworkLoader(

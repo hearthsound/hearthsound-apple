@@ -25,6 +25,12 @@ extension StatusMessage {
             return String(localized: "Waiting for a download source", bundle: #bundle)
         case .waitingForSourceToAnswer:
             return String(localized: "Waiting for the download source to answer", bundle: #bundle)
+        case .done:
+            return String(localized: "Done", bundle: #bundle)
+        case .cancelled:
+            return String(localized: "Cancelled", bundle: #bundle)
+        case .cancelling:
+            return String(localized: "Cancelling", bundle: #bundle)
         case .acquisitionFailed(let reason):
             if let reason {
                 return String(
@@ -202,10 +208,7 @@ extension PlaybackController {
         case .resolving:
             return String(localized: "Loading", bundle: #bundle)
         case .waiting(let acquisition):
-            if let message = StatusMessage(acquisition: acquisition) {
-                return message.text
-            }
-            return String(localized: "Searching sources", bundle: #bundle)
+            return StatusMessage(acquisition: acquisition).text
         case .buffering:
             return String(localized: "Buffering", bundle: #bundle)
         case .recovering:

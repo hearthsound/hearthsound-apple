@@ -378,6 +378,34 @@ package struct RestClient: Sendable {
         _ = try await send(connection.rest("hsAbandonAcquisition", [("id", id)]))
     }
 
+    /// Lists the acquisitions that still hold work, newest first.
+    ///
+    /// The server answers the caller's own acquisitions, or every account's for an administrator.
+    ///
+    /// - Parameters:
+    ///   - count: How many rows to ask for, at most 500.
+    ///   - offset: How many of the newest rows to skip, for the next page.
+    /// - Returns: The acquisitions in the server's order.
+    /// - Throws: `HSError` when the request fails.
+    package func acquisitions(count: Int, offset: Int = 0) async throws -> [Acquisition] {
+        let body = try await send(connection.rest("hsGetAcquisitions", [
+            ("state", "active"),
+            ("count", String(max(0, count))),
+            ("offset", String(max(0, offset))),
+        ]))
+        return (body.acquisitions?.acquisition ?? []).map(\.acquisition)
+    }
+
+    /// Cancels one acquisition, so the server stops fetching it.
+    ///
+    /// Cancelling one that already ended succeeds.
+    ///
+    /// - Parameter id: The acquisition's client id (`ac_...`).
+    /// - Throws: `HSError` when the request fails; `.forbidden` when the account may not cancel this one.
+    package func cancelAcquisition(id: String) async throws {
+        _ = try await send(connection.rest("hsCancelAcquisition", [("id", id)]))
+    }
+
     /// Reads what the server can do.
     package func serverInfo() async throws -> ServerCapabilities {
         let body = try await send(connection.rest("hsGetServerInfo", []))
