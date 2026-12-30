@@ -226,13 +226,7 @@ struct SongStateMark: View {
                 .foregroundStyle(.secondary)
         case .acquiring(let percent):
             if let percent {
-                Gauge(value: Double(percent), in: 0...100) {
-                    EmptyView()
-                } currentValueLabel: {
-                    Text(verbatim: "\(percent)")
-                }
-                .gaugeStyle(.accessoryCircular)
-                .frame(width: 28, height: 28)
+                FetchProgressRing(percent: percent)
             } else {
                 ProgressView()
                     .controlSize(.small)
@@ -241,6 +235,37 @@ struct SongStateMark: View {
             Image(systemName: "exclamationmark.circle")
                 .foregroundStyle(.red)
         }
+    }
+}
+
+/// A small circular progress ring for a download's percent, with no text.
+struct FetchProgressRing: View {
+    /// The download's percent, from 0 to 100.
+    let percent: Int
+
+    @ScaledMetric(relativeTo: .body) private var side: CGFloat = 18
+
+    /// The track and the filled part of the ring.
+    var body: some View {
+        let lineWidth = side / 6
+        ZStack {
+            Circle()
+                .stroke(.tertiary, lineWidth: lineWidth)
+            Circle()
+                .trim(from: 0, to: progress)
+                .stroke(.primary, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+        }
+        .padding(lineWidth / 2)
+        .frame(width: side, height: side)
+        .animation(.linear(duration: 0.3), value: percent)
+        .accessibilityHidden(true)
+    }
+
+    /// The trimmed fraction of the ring, never quite empty so 0% shows a dot.
+    private var progress: CGFloat {
+        let fraction = Double(percent) / 100
+        return CGFloat(min(max(fraction, 0.001), 1))
     }
 }
 
