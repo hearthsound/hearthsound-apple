@@ -155,18 +155,20 @@ struct HomeScreen: View {
                 ShelfCards(session: session, items: items)
             }
         case .songs(let songs):
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: ShelfHeader.contentSpacing) {
                 ShelfHeader(title: HomeText.title(section), route: HomeText.route(section))
-                ForEach(Array(songs.prefix(5).enumerated()), id: \.element.id) { index, song in
-                    SongRow(song: song, session: session) {
-                        session.playback.play(
-                            songs,
-                            startingAt: index,
-                            shuffled: nil,
-                            source: .track(song.id)
-                        )
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(Array(songs.prefix(5).enumerated()), id: \.element.id) { index, song in
+                        SongRow(song: song, session: session) {
+                            session.playback.play(
+                                songs,
+                                startingAt: index,
+                                shuffled: nil,
+                                source: .track(song.id)
+                            )
+                        }
+                        .padding(.horizontal)
                     }
-                    .padding(.horizontal)
                 }
             }
         }
@@ -217,7 +219,7 @@ private struct HomeShelfPlaceholder: View {
 
     /// The placeholder shelf.
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: ShelfHeader.contentSpacing) {
             ShelfHeader(
                 title: HomeText.title(section),
                 route: HomeText.route(section)

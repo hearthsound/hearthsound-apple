@@ -91,7 +91,7 @@ struct SearchScreen: View {
         return List {
             if let top = results.top {
                 Section {
-                    VStack(alignment: .leading, spacing: 8) {
+                    VStack(alignment: .leading, spacing: ShelfHeader.contentSpacing) {
                         ShelfHeader(title: String(localized: "Top Result", bundle: #bundle))
                         TopResultCard(session: session, top: top)
                             .padding(.horizontal)

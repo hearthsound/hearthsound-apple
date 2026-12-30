@@ -38,14 +38,16 @@ struct AlbumCard: View {
                     LibraryMarkBadge()
                 }
             }
-            Text(title)
-                .font(.subheadline)
-                .lineLimit(2)
-            if !subtitle.isEmpty {
-                Text(subtitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.subheadline)
                     .lineLimit(1)
+                if !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
             }
         }
         .frame(width: width, alignment: .leading)
@@ -99,7 +101,7 @@ struct ArtistCard: View {
             Text(artist.name)
                 .font(.subheadline)
                 .multilineTextAlignment(.center)
-                .lineLimit(2)
+                .lineLimit(1)
         }
         .frame(width: width)
         .accessibilityElement(children: .combine)
@@ -131,13 +133,15 @@ struct PlaylistCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             MosaicView(covers: playlist.covers, loader: loader, pixelSize: 600, side: width)
-            Text(playlist.name)
-                .font(.subheadline)
-                .lineLimit(2)
-            Text(verbatim: songCountText)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(playlist.name)
+                    .font(.subheadline)
+                    .lineLimit(1)
+                Text(verbatim: songCountText)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
         }
         .frame(width: width, alignment: .leading)
         .accessibilityElement(children: .combine)
@@ -196,6 +200,9 @@ struct CardLink<Card: View>: View {
 
 /// The title row of a shelf: the title, with a chevron when it opens a route.
 struct ShelfHeader: View {
+    /// The space between a shelf's title row and its content.
+    static let contentSpacing: CGFloat = 12
+
     /// The shelf title.
     let title: String
     /// The route the title opens, when any.
@@ -261,14 +268,16 @@ struct Shelf<Content: View>: View {
 
     /// The title row and the horizontal row of cards.
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: ShelfHeader.contentSpacing) {
             ShelfHeader(title: title, route: route)
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .top, spacing: 12) {
                     content()
                 }
-                .padding(.horizontal)
+                .scrollTargetLayout()
             }
+            .contentMargins(.horizontal, 16, for: .scrollContent)
+            .scrollTargetBehavior(.viewAligned)
             .scrollIndicators(.hidden)
         }
     }
