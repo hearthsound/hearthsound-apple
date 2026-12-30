@@ -371,6 +371,7 @@ struct QueueEditsTests {
         harness.controller.moveUpcoming([id("tr_2")], before: id("tr_3"))
         #expect(harness.controller.queue.songs.map(\.id) == ["tr_1", "tr_2", "tr_3"])
         await poll { lookupCount(harness, of: "tr_2") == 2 }
+        await poll { harness.engine.nextCalls.last.flatMap { $0 } != nil }
         #expect(harness.engine.nextCalls.last.flatMap { $0 } != nil)
 
         // An edit that leaves the next song in place keeps the prepared item.
