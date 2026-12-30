@@ -6,8 +6,11 @@ import SwiftUI
 
 /// A playlist's cover mosaic, from the cover ids the server names.
 ///
-/// Four or more covers draw as a 2x2 grid of the first four. Two or three draw
-/// the first cover alone. None draws a music-list placeholder.
+/// Tiles sit edge to edge and only the whole mosaic is rounded. One cover
+/// fills the square. Two sit side by side. Three put the first in a tall left
+/// half above a stack of two on the right. Four or more draw a 2x2 grid of the
+/// first four. A cover with no image is dropped and the next takes its place;
+/// none draws a music-list placeholder.
 struct MosaicView: View {
     /// The cover client ids: album ids, or track ids for tracks with no album.
     let covers: [String]
@@ -17,8 +20,8 @@ struct MosaicView: View {
     let pixelSize: Int
     /// The side length in points, or nil to fill the proposed width as a square.
     let side: CGFloat?
-    /// Whether the whole mosaic is clipped to a circle.
-    let isCircle: Bool
+
+    @State private var missing: Set<String> = []
 
     /// Creates a playlist mosaic.
     ///
@@ -27,91 +30,69 @@ struct MosaicView: View {
     ///   - loader: The artwork loader.
     ///   - pixelSize: The pixel size requested from the server.
     ///   - side: The side length in points, or nil to fill the width as a square.
-    ///   - isCircle: Whether the mosaic is clipped to a circle.
     init(
         covers: [String],
         loader: ArtworkLoader,
         pixelSize: Int = 300,
-        side: CGFloat? = nil,
-        isCircle: Bool = false
+        side: CGFloat? = nil
     ) {
         self.covers = covers
         self.loader = loader
         self.pixelSize = pixelSize
         self.side = side
-        self.isCircle = isCircle
     }
 
     /// The mosaic, a single cover, or the placeholder.
     var body: some View {
+        let ids = shown
         Group {
-            if covers.count >= 4 {
-                mosaic
-            } else if let first = covers.first {
-                ArtworkView(
-                    id: first,
-                    symbol: "music.note",
-                    loader: loader,
-                    pixelSize: pixelSize,
-                    side: side,
-                    isCircle: isCircle
-                )
-            } else {
-                ArtworkView(
-                    id: nil,
-                    symbol: "music.note.list",
-                    loader: loader,
-                    pixelSize: pixelSize,
-                    side: side,
-                    isCircle: isCircle
-                )
-            }
-        }
-    }
-
-    /// The first four covers as a 2x2 grid.
-    private var mosaic: some View {
-        GeometryReader { proxy in
-            let extent = min(proxy.size.width, proxy.size.height)
-            let tile = max((extent - 1) / 2, 0)
-            VStack(spacing: 1) {
-                HStack(spacing: 1) {
-                    tileView(0, side: tile)
-                    tileView(1, side: tile)
+            switch ids.count {
+            case 0:
+                ArtworkImage(id: nil, symbol: "music.note.list", loader: loader, pixelSize: pixelSize)
+            case 1:
+                tile(ids[0])
+            case 2:
+                HStack(spacing: 0) {
+                    tile(ids[0])
+                    tile(ids[1])
                 }
-                HStack(spacing: 1) {
-                    tileView(2, side: tile)
-                    tileView(3, side: tile)
+            case 3:
+                HStack(spacing: 0) {
+                    tile(ids[0])
+                    VStack(spacing: 0) {
+                        tile(ids[1])
+                        tile(ids[2])
+                    }
+                }
+            default:
+                HStack(spacing: 0) {
+                    VStack(spacing: 0) {
+                        tile(ids[0])
+                        tile(ids[2])
+                    }
+                    VStack(spacing: 0) {
+                        tile(ids[1])
+                        tile(ids[3])
+                    }
                 }
             }
         }
-        .modifier(MosaicSquare(side: side))
-        .clipShape(isCircle ? AnyShape(Circle()) : AnyShape(.rect(cornerRadius: 4)))
+        .modifier(ArtworkSquare(side: side))
+        .clipShape(.rect(cornerRadius: ArtworkView.cornerRadius(side: side)))
     }
 
-    /// One cover tile of the mosaic.
-    private func tileView(_ index: Int, side: CGFloat) -> some View {
-        ArtworkView(
-            id: covers[index],
-            symbol: "music.note",
-            loader: loader,
-            pixelSize: pixelSize,
-            side: side
-        )
+    /// The first four covers that are non-empty and still have an image.
+    private var shown: [String] {
+        Array(covers.lazy.filter { !$0.isEmpty && !missing.contains($0) }.prefix(4))
     }
-}
 
-/// Keeps the mosaic square: a fixed side, or the proposed width.
-private struct MosaicSquare: ViewModifier {
-    let side: CGFloat?
-
-    /// The square mosaic.
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if let side {
-            content.frame(width: side, height: side)
-        } else {
-            content.aspectRatio(1, contentMode: .fit)
+    /// One cover tile, reporting when the server has no image for it.
+    ///
+    /// - Parameter id: The cover client id.
+    /// - Returns: The tile.
+    private func tile(_ id: String) -> some View {
+        ArtworkImage(id: id, symbol: "music.note", loader: loader, pixelSize: pixelSize) {
+            _ = missing.insert(id)
         }
     }
 }
