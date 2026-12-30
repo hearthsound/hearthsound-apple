@@ -45,7 +45,7 @@ struct FetchesScreen: View {
             ForEach(fetches.rows) { row in
                 FetchRow(
                     row: row,
-                    lookup: fetches.lookups[row.acquisition.targetID],
+                    lookup: fetches.lookup(for: row.acquisition.targetID),
                     loader: session.artwork,
                     canCancel: canCancel,
                     onCancel: {
@@ -163,38 +163,65 @@ private struct FetchRow: View {
     /// Cancels the acquisition.
     let onCancel: () -> Void
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     /// The row content.
     var body: some View {
-        HStack(alignment: .center, spacing: 12) {
-            artwork
-            VStack(alignment: .leading, spacing: 2) {
-                titleText
-                artistText
-                Text(row.status.text)
-                    .font(.subheadline)
-                    .foregroundStyle(statusIsFailure ? Color.hsFailed : Color.secondary)
-                    .lineLimit(2)
-                if let cancelMessage {
-                    Text(cancelMessage)
-                        .font(.subheadline)
-                        .foregroundStyle(Color.hsFailed)
-                        .lineLimit(2)
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .top, spacing: 12) {
+                        artwork
+                        details
+                    }
+                    if showsCancel {
+                        cancelButton
+                    }
                 }
-            }
-            .accessibilityElement(children: .combine)
-            Spacer(minLength: 8)
-            if showsCancel {
-                Button(action: onCancel) {
-                    Text("Cancel", bundle: #bundle)
-                        .font(.subheadline)
-                        .padding(.vertical, 12)
-                        .padding(.horizontal, 4)
+            } else {
+                HStack(alignment: .center, spacing: 12) {
+                    artwork
+                    details
+                    Spacer(minLength: 8)
+                    if showsCancel {
+                        cancelButton
+                    }
                 }
-                .buttonStyle(.borderless)
-                .accessibilityIdentifier("fetch.cancel.\(row.id)")
             }
         }
         .accessibilityIdentifier("fetch.row.\(row.id)")
+    }
+
+    /// The title, artist, state and Cancel failure.
+    private var details: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            titleText
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+            artistText
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+            Text(row.status.text)
+                .font(.subheadline)
+                .foregroundStyle(statusIsFailure ? Color.hsFailed : Color.secondary)
+            if let cancelMessage {
+                Text(cancelMessage)
+                    .font(.subheadline)
+                    .foregroundStyle(Color.hsFailed)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    /// The Cancel button.
+    private var cancelButton: some View {
+        Button(action: onCancel) {
+            Text("Cancel", bundle: #bundle)
+                .font(.subheadline)
+                .padding(.vertical, 12)
+                .padding(.horizontal, 4)
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel(Text(verbatim: cancelLabel))
+        .accessibilityIdentifier("fetch.cancel.\(row.id)")
     }
 
     /// Whether the target is an album, from its client id.
@@ -205,6 +232,40 @@ private struct FetchRow: View {
     /// The SF Symbol shown when there is no cover.
     private var symbol: String {
         isAlbum ? "square.stack" : "music.note"
+    }
+
+    /// The title, or nil while the lookup has not answered.
+    private var title: String? {
+        switch lookup {
+        case .known(let title, _, _):
+            return title
+        case .unknown:
+            return isAlbum
+                ? String(localized: "Unknown Album", bundle: #bundle)
+                : String(localized: "Unknown Song", bundle: #bundle)
+        case nil:
+            return nil
+        }
+    }
+
+    /// The artist line, or nil while the lookup has not answered or knows none.
+    private var artist: String? {
+        switch lookup {
+        case .known(_, let artist, _):
+            return artist.isEmpty ? nil : artist
+        case .unknown:
+            return nil
+        case nil:
+            return nil
+        }
+    }
+
+    /// What VoiceOver says for Cancel: the title it stops when known.
+    private var cancelLabel: String {
+        guard let title else {
+            return String(localized: "Cancel", bundle: #bundle)
+        }
+        return String(format: String(localized: "Cancel %@", bundle: #bundle), title)
     }
 
     /// The cover, or a placeholder while the lookup has not answered.
@@ -219,47 +280,34 @@ private struct FetchRow: View {
             RoundedRectangle(cornerRadius: 6)
                 .fill(Color.secondary.opacity(0.2))
                 .frame(width: 44, height: 44)
+                .accessibilityHidden(true)
         }
     }
 
-    /// The title, a placeholder word for a failed lookup, or a redacted line while the lookup is pending.
+    /// The title, a placeholder word for an unknown name, or a redacted line while the lookup is pending.
     @ViewBuilder
     private var titleText: some View {
-        switch lookup {
-        case .known(let title, _, _):
+        if let title {
             Text(verbatim: title)
-                .lineLimit(1)
-        case .unknown:
-            Text(verbatim: isAlbum
-                ? String(localized: "Unknown Album", bundle: #bundle)
-                : String(localized: "Unknown Song", bundle: #bundle))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-        case nil:
+        } else {
             Text(verbatim: "Sample Song")
                 .redacted(reason: .placeholder)
-                .lineLimit(1)
+                .accessibilityHidden(true)
         }
     }
 
     /// The artist line, or a redacted line while the lookup is pending.
     @ViewBuilder
     private var artistText: some View {
-        switch lookup {
-        case .known(_, let artist, _):
-            if !artist.isEmpty {
-                Text(verbatim: artist)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-        case .unknown:
-            EmptyView()
-        case nil:
+        if let artist {
+            Text(verbatim: artist)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        } else if lookup == nil {
             Text(verbatim: "Sample Artist")
                 .font(.subheadline)
                 .redacted(reason: .placeholder)
-                .lineLimit(1)
+                .accessibilityHidden(true)
         }
     }
 
@@ -297,12 +345,15 @@ private struct FetchPlaceholderRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: "Sample Song")
                     .redacted(reason: .placeholder)
+                    .lineLimit(1)
                 Text(verbatim: "Sample Artist")
                     .font(.subheadline)
                     .redacted(reason: .placeholder)
+                    .lineLimit(1)
                 Text(verbatim: "Downloading 40%")
                     .font(.subheadline)
                     .redacted(reason: .placeholder)
+                    .lineLimit(1)
             }
             Spacer(minLength: 8)
         }
