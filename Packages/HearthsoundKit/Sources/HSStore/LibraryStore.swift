@@ -74,6 +74,47 @@ package struct PageKey: Hashable, Sendable {
     package static let genres = PageKey("genres")
 }
 
+/// One song kept on the phone for offline playing.
+package struct KeptSongRow: Sendable, Equatable {
+    /// The song's client id.
+    package let songID: String
+    /// The file's name in the songs folder.
+    package let fileName: String
+    /// The kept file's size in bytes.
+    package let byteCount: Int64
+    /// Whether the kept file is a transcode rather than the stored file.
+    package let isTranscode: Bool
+    /// The stored file the song had when it was kept, for the quality label and the server check.
+    package let file: StoredFile
+    /// When the song was last played, in milliseconds since the reference date.
+    package let lastPlayedAt: Int64
+
+    /// Creates a kept-song row.
+    ///
+    /// - Parameters:
+    ///   - songID: The song's client id.
+    ///   - fileName: The file's name in the songs folder.
+    ///   - byteCount: The kept file's size in bytes.
+    ///   - isTranscode: Whether the kept file is a transcode.
+    ///   - file: The stored file the song had when it was kept.
+    ///   - lastPlayedAt: When the song was last played, in milliseconds.
+    package init(
+        songID: String,
+        fileName: String,
+        byteCount: Int64,
+        isTranscode: Bool,
+        file: StoredFile,
+        lastPlayedAt: Int64
+    ) {
+        self.songID = songID
+        self.fileName = fileName
+        self.byteCount = byteCount
+        self.isTranscode = isTranscode
+        self.file = file
+        self.lastPlayedAt = lastPlayedAt
+    }
+}
+
 /// The per-account local library: playlists, albums, artists, recent items,
 /// song lists, player settings and counted plays waiting to be sent.
 ///
@@ -628,6 +669,132 @@ package final class LibraryStore: Sendable {
         await setSetting(settings, key: Self.playerSettingsKey)
     }
 
+    // MARK: - Kept songs
+
+    /// Every kept song, oldest played first.
+    ///
+    /// - Returns: The rows, ordered by when they were last played.
+    package func keptSongs() -> [KeptSongRow] {
+        guard !lifecycle.isClosed else { return [] }
+        let rows = (try? writer.read { db in
+            try Row.fetchAll(
+                db,
+                sql: """
+                    SELECT songID, fileName, byteCount, isTranscode, file, lastPlayedAt
+                    FROM keptSong ORDER BY lastPlayedAt, songID
+                    """
+            )
+        }) ?? []
+        return rows.compactMap(Self.keptSongRow)
+    }
+
+    /// One kept song.
+    ///
+    /// - Parameter songID: The song's client id.
+    /// - Returns: The row, or nil when the song is not kept.
+    package func keptSong(songID: String) -> KeptSongRow? {
+        guard !lifecycle.isClosed else { return nil }
+        let row = try? writer.read { db in
+            try Row.fetchOne(
+                db,
+                sql: """
+                    SELECT songID, fileName, byteCount, isTranscode, file, lastPlayedAt
+                    FROM keptSong WHERE songID = ?
+                    """,
+                arguments: [songID]
+            )
+        } ?? nil
+        return row.flatMap(Self.keptSongRow)
+    }
+
+    /// Saves a kept song, replacing the row of the same song.
+    ///
+    /// - Parameter row: The row to save.
+    package func saveKeptSong(_ row: KeptSongRow) async {
+        guard !lifecycle.isClosed else { return }
+        guard let file = Self.encodeStoredFile(row.file) else { return }
+        do {
+            try await writer.write { db in
+                try db.execute(
+                    sql: """
+                        INSERT INTO keptSong (songID, fileName, byteCount, isTranscode, file, lastPlayedAt)
+                        VALUES (:songID, :fileName, :byteCount, :isTranscode, :file, :lastPlayedAt)
+                        ON CONFLICT(songID) DO UPDATE SET
+                            fileName = excluded.fileName,
+                            byteCount = excluded.byteCount,
+                            isTranscode = excluded.isTranscode,
+                            file = excluded.file,
+                            lastPlayedAt = excluded.lastPlayedAt
+                        """,
+                    arguments: [
+                        "songID": row.songID,
+                        "fileName": row.fileName,
+                        "byteCount": row.byteCount,
+                        "isTranscode": row.isTranscode,
+                        "file": file,
+                        "lastPlayedAt": row.lastPlayedAt,
+                    ]
+                )
+            }
+        } catch {
+            log.error("A kept song could not be saved")
+        }
+    }
+
+    /// Removes a kept song's row.
+    ///
+    /// - Parameter songID: The song's client id.
+    package func removeKeptSong(songID: String) async {
+        guard !lifecycle.isClosed else { return }
+        do {
+            try await writer.write { db in
+                try db.execute(sql: "DELETE FROM keptSong WHERE songID = ?", arguments: [songID])
+            }
+        } catch {
+            log.error("A kept song could not be removed")
+        }
+    }
+
+    /// Removes every kept song's row.
+    package func removeAllKeptSongs() async {
+        guard !lifecycle.isClosed else { return }
+        do {
+            try await writer.write { db in
+                try db.execute(sql: "DELETE FROM keptSong")
+            }
+        } catch {
+            log.error("The kept songs could not be removed")
+        }
+    }
+
+    /// Maps one database row to a kept-song row.
+    ///
+    /// - Parameter row: The row read from the `keptSong` table.
+    /// - Returns: The row, or nil when its stored file cannot be decoded.
+    private static func keptSongRow(_ row: Row) -> KeptSongRow? {
+        let encoded: String = row["file"]
+        guard let data = encoded.data(using: .utf8),
+              let file = try? JSONDecoder().decode(StoredFile.self, from: data)
+        else { return nil }
+        return KeptSongRow(
+            songID: row["songID"],
+            fileName: row["fileName"],
+            byteCount: row["byteCount"],
+            isTranscode: row["isTranscode"],
+            file: file,
+            lastPlayedAt: row["lastPlayedAt"]
+        )
+    }
+
+    /// Encodes a stored file for the `keptSong` table.
+    ///
+    /// - Parameter file: The stored file.
+    /// - Returns: The JSON text, or nil when encoding fails.
+    private static func encodeStoredFile(_ file: StoredFile) -> String? {
+        guard let data = try? JSONEncoder().encode(file) else { return nil }
+        return String(decoding: data, as: UTF8.self)
+    }
+
     /// Stores a counted play before it is sent to the server.
     ///
     /// - Parameter play: The play to store.
@@ -953,6 +1120,18 @@ package final class LibraryStore: Sendable {
                     key TEXT PRIMARY KEY NOT NULL,
                     value TEXT NOT NULL,
                     storedAt INTEGER NOT NULL
+                )
+                """)
+        }
+        migrator.registerMigration("v3") { db in
+            try db.execute(sql: """
+                CREATE TABLE keptSong (
+                    songID TEXT PRIMARY KEY NOT NULL,
+                    fileName TEXT NOT NULL,
+                    byteCount INTEGER NOT NULL,
+                    isTranscode INTEGER NOT NULL,
+                    file TEXT NOT NULL,
+                    lastPlayedAt INTEGER NOT NULL
                 )
                 """)
         }

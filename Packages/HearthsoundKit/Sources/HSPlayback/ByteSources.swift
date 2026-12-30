@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 // ByteSources: ranged, linear and local-file sources for the audio decoder.
+import Darwin
 import Foundation
 import HSModel
 import HSRestAPI
@@ -15,6 +16,7 @@ package final class RangedSource: ByteSource, @unchecked Sendable {
     private let http: HTTPClient
     private let request: URLRequest
     private let file: SparseFile
+    private let onComplete: (@Sendable (URL) -> Void)?
     private let lock = NSLock()
     private var fetchTask: Task<Void, Never>?
     private var currentStream: HTTPStream?
@@ -22,6 +24,7 @@ package final class RangedSource: ByteSource, @unchecked Sendable {
     private var closed = false
     private var etag: String?
     private var hasReceivedResponse = false
+    private var didComplete = false
 
     /// Creates a ranged source and starts its fetcher.
     ///
@@ -29,10 +32,17 @@ package final class RangedSource: ByteSource, @unchecked Sendable {
     ///   - request: The stream request; range headers are added per request.
     ///   - http: The HTTP client used to fetch ranges.
     ///   - file: The local file holding the received ranges.
-    package init(request: URLRequest, http: HTTPClient, file: SparseFile) {
+    ///   - onComplete: Called once with the file's URL when every byte arrived, before the file can be removed.
+    package init(
+        request: URLRequest,
+        http: HTTPClient,
+        file: SparseFile,
+        onComplete: (@Sendable (URL) -> Void)? = nil
+    ) {
         self.request = request
         self.http = http
         self.file = file
+        self.onComplete = onComplete
         file.onDemand = { [weak self] offset in
             self?.requestJump(to: offset)
         }
@@ -136,8 +146,20 @@ package final class RangedSource: ByteSource, @unchecked Sendable {
                 continue
             }
             file.markCompleteIfCovered()
+            if file.isComplete {
+                reportComplete()
+            }
             return
         }
+    }
+
+    /// Tells the owner once that every byte arrived, before the source can remove the file.
+    private func reportComplete() {
+        lock.lock()
+        let callback = didComplete ? nil : onComplete
+        didComplete = true
+        lock.unlock()
+        callback?(file.url)
     }
 
     /// Fetches one range starting at an offset; returns the next cursor, or nil to stop.
@@ -292,6 +314,7 @@ package final class LinearSource: ByteSource, @unchecked Sendable {
     private let http: HTTPClient
     private let request: URLRequest
     private let file: SparseFile
+    private let onComplete: (@Sendable (URL) -> Void)?
     private let lock = NSLock()
     private var fetchTask: Task<Void, Never>?
     private var currentStream: HTTPStream?
@@ -306,12 +329,19 @@ package final class LinearSource: ByteSource, @unchecked Sendable {
     ///   - request: The stream request.
     ///   - http: The HTTP client used to fetch the stream.
     ///   - file: The local file holding the appended bytes.
-    package init(request: URLRequest, http: HTTPClient, file: SparseFile) {
+    ///   - onComplete: Called once with the file's URL when the stream ended cleanly, before the file can be removed.
+    package init(
+        request: URLRequest,
+        http: HTTPClient,
+        file: SparseFile,
+        onComplete: (@Sendable (URL) -> Void)? = nil
+    ) {
         var request = request
         request.timeoutInterval = 200
         self.request = request
         self.http = http
         self.file = file
+        self.onComplete = onComplete
         fetchTask = Task { [weak self] in
             await self?.run()
         }
@@ -389,7 +419,10 @@ package final class LinearSource: ByteSource, @unchecked Sendable {
                 try file.write(chunk, at: offset)
                 offset += Int64(chunk.count)
             }
+            // A close or a cancelled task ends the stream cleanly; that file is cut off, not complete.
+            guard !isClosed else { return }
             file.markComplete(total: offset)
+            onComplete?(file.url)
         } catch let error as HSError {
             if error == .cancelled && isClosed { return }
             file.markFailure(error)
@@ -418,3 +451,89 @@ package final class LinearSource: ByteSource, @unchecked Sendable {
     }
 }
 
+/// A kept song's local file: random access over a file that stays on disk.
+///
+/// Closing the source closes its descriptor and leaves the file; a file removed while it plays stays readable.
+package final class FileSource: ByteSource, @unchecked Sendable {
+    /// Kept files support random access.
+    package let isRandomAccess = true
+
+    private let lock = NSLock()
+    private let size: Int64
+    private var descriptor: Int32
+
+    /// Opens a kept file.
+    ///
+    /// - Parameter url: The kept file's location.
+    /// - Throws: `HSError.invalid` when the file cannot be opened.
+    package init(url: URL) throws {
+        let opened = open(url.path, O_RDONLY)
+        guard opened >= 0 else {
+            throw HSError.invalid(detail: "The kept song could not be opened.")
+        }
+        var status = stat()
+        guard fstat(opened, &status) == 0 else {
+            _ = Darwin.close(opened)
+            throw HSError.invalid(detail: "The kept song could not be read.")
+        }
+        descriptor = opened
+        size = Int64(status.st_size)
+    }
+
+    deinit {
+        if descriptor >= 0 {
+            _ = Darwin.close(descriptor)
+        }
+    }
+
+    /// The file's size in bytes.
+    package var receivedBytes: Int64 { size }
+
+    /// Every byte is present.
+    package var isComplete: Bool { true }
+
+    /// The file's size in bytes.
+    package func length() throws -> Int64 {
+        size
+    }
+
+    /// Reads bytes at an offset; returns 0 at the end of the file.
+    package func read(
+        at offset: Int64,
+        into buffer: UnsafeMutableRawBufferPointer,
+        isCancelled: @Sendable () -> Bool
+    ) throws -> Int {
+        guard offset >= 0 else {
+            throw HSError.invalid(detail: "The read offset is negative.")
+        }
+        guard buffer.count > 0, let base = buffer.baseAddress else { return 0 }
+        if offset >= size { return 0 }
+        lock.lock()
+        defer { lock.unlock() }
+        guard descriptor >= 0 else { throw HSError.cancelled }
+        let count = Int(min(Int64(buffer.count), size - offset))
+        while true {
+            if isCancelled() { throw HSError.cancelled }
+            let result = pread(descriptor, base, count, off_t(offset))
+            if result < 0 {
+                if errno == EINTR { continue }
+                throw HSError.decoding
+            }
+            return result
+        }
+    }
+
+    /// Kept files never wait for more bytes.
+    package func wakeReaders() {}
+
+    /// Closes the descriptor and leaves the file.
+    package func close() {
+        lock.lock()
+        let opened = descriptor
+        descriptor = -1
+        lock.unlock()
+        if opened >= 0 {
+            _ = Darwin.close(opened)
+        }
+    }
+}

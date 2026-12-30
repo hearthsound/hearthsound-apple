@@ -96,8 +96,132 @@ private final class ReadProbe: @unchecked Sendable {
     }
 }
 
+/// Records the completions reported by a source.
+private final class CompletionProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private var urls: [URL] = []
+
+    /// The files reported complete, in order.
+    var files: [URL] {
+        lock.withLock { urls }
+    }
+
+    /// Records one completion.
+    func record(_ url: URL) {
+        lock.withLock { urls.append(url) }
+    }
+}
+
 @Suite("ByteSources")
 struct ByteSourceTests {
+    /// Checks a linear source closed while its stream is still arriving is not reported complete.
+    @Test func closedLinearSourceReportsNoCompletion() async throws {
+        let original = makePattern(count: 200_000)
+        let chunks = stride(from: 0, to: original.count, by: 40_000).map { offset in
+            StubResponse.Chunk(
+                original.subdata(in: offset..<min(offset + 40_000, original.count)),
+                delay: .milliseconds(60)
+            )
+        }
+        let server = StubServer { _ in
+            StubResponse.chunks(chunks, status: 200, headers: ["Content-Type": "audio/ogg"])
+        }
+        defer { server.stop() }
+        let client = HTTPClient(log: HSLog { _, _ in })
+        defer { client.invalidate() }
+        let fileURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hs-linear-\(UUID().uuidString)")
+        let sparse = try SparseFile(url: fileURL)
+        let probe = CompletionProbe()
+        let source = LinearSource(
+            request: URLRequest(url: server.baseURL.appendingPathComponent("stream")),
+            http: client,
+            file: sparse,
+            onComplete: { url in probe.record(url) }
+        )
+        let deadline = ContinuousClock.now.advanced(by: .seconds(20))
+        while source.receivedBytes == 0 && ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(source.receivedBytes > 0)
+        #expect(source.receivedBytes < Int64(original.count))
+        source.close()
+        try? await Task.sleep(for: .milliseconds(300))
+        #expect(probe.files.isEmpty, "a cut-off stream was reported complete")
+    }
+
+    /// Checks a kept file stays readable after the file is deleted, and closing it leaves the file.
+    @Test func fileSourceReadsAfterDeletion() async throws {
+        let original = makePattern(count: 1000)
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hs-kept-\(UUID().uuidString)")
+        try original.write(to: url)
+        let source = try FileSource(url: url)
+        try FileManager.default.removeItem(at: url)
+        let head = try await readBytes(source, offset: 0, count: 100)
+        #expect(head == original.subdata(in: 0..<100))
+        let length = try await onOwnThread { try source.length() }
+        #expect(length == 1000)
+        #expect(source.isComplete)
+        #expect(source.receivedBytes == 1000)
+        source.close()
+
+        let other = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hs-kept-\(UUID().uuidString)")
+        try original.write(to: other)
+        let second = try FileSource(url: other)
+        second.close()
+        #expect(FileManager.default.fileExists(atPath: other.path), "closing deleted the kept file")
+    }
+
+    /// Checks a ranged source reports its file complete once when every byte arrived.
+    @MainActor
+    @Test func rangedSourceReportsCompletionOnce() async throws {
+        let original = makePattern(count: 150_000)
+        let server = StubServer { request in
+            guard let (requestedStart, requestedEnd) = parseRange(request.header("range")) else {
+                return StubResponse.data(original, status: 200, headers: ["Content-Type": "audio/flac"])
+            }
+            let end = min(min(requestedEnd, requestedStart + 999_999), Int64(original.count - 1))
+            let body = original.subdata(in: Int(requestedStart)..<Int(end + 1))
+            return StubResponse.data(body, status: 206, headers: [
+                "Content-Type": "audio/flac",
+                "Content-Range": "bytes \(requestedStart)-\(end)/\(original.count)",
+                "ETag": "\"v1\"",
+                "Accept-Ranges": "bytes",
+            ])
+        }
+        defer { server.stop() }
+        let client = HTTPClient(log: HSLog { _, _ in })
+        defer { client.invalidate() }
+        let fileURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hs-complete-\(UUID().uuidString)")
+        let sparse = try SparseFile(url: fileURL)
+        let probe = CompletionProbe()
+        let source = RangedSource(
+            request: URLRequest(url: server.baseURL.appendingPathComponent("stream")),
+            http: client,
+            file: sparse,
+            onComplete: { url in probe.record(url) }
+        )
+        defer { source.close() }
+        _ = try await readBytes(source, offset: 0, count: 10)
+
+        let deadline = ContinuousClock.now.advanced(by: .seconds(20))
+        while !source.isComplete && ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(source.isComplete)
+        while probe.files.isEmpty && ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(probe.files.count == 1)
+        #expect(probe.files.first?.lastPathComponent == fileURL.lastPathComponent)
+        #expect(FileManager.default.fileExists(atPath: fileURL.path))
+        try? await Task.sleep(for: .milliseconds(60))
+        #expect(probe.files.count == 1, "completion was reported more than once")
+    }
+
     /// Checks out-of-order ranged reads equal the original bytes.
     @Test func rangedReadsOutOfOrderMatchOriginal() async throws {
         let original = makePattern(count: 200_000)
