@@ -2,6 +2,7 @@
 // AccountView: account details and sign out confirmation.
 import Foundation
 import HSScreens
+import HSStore
 import SwiftUI
 
 /// The account sheet showing the user, server, version and Sign Out.
@@ -39,6 +40,35 @@ struct AccountView: View {
                     }
                 }
                 Section {
+                    Picker(
+                        selection: Binding(
+                            get: { session.songCacheLimit },
+                            set: { limit in
+                                Task { await session.setSongCacheLimit(limit) }
+                            }
+                        )
+                    ) {
+                        ForEach(SongCache.limits, id: \.self) { limit in
+                            Text(Self.limitLabel(limit), bundle: #bundle).tag(limit)
+                        }
+                    } label: {
+                        Text("Keep Played Songs", bundle: #bundle)
+                    }
+                    .accessibilityIdentifier("account.songCacheLimit")
+                    LabeledContent {
+                        if let used = session.songCacheUsed {
+                            Text(verbatim: used.formatted(.byteCount(style: .file)))
+                        } else {
+                            Text(verbatim: "0 MB").redacted(reason: .placeholder)
+                        }
+                    } label: {
+                        Text("Used", bundle: #bundle)
+                    }
+                    .accessibilityIdentifier("account.songCacheUsed")
+                } header: {
+                    Text("Storage", bundle: #bundle)
+                }
+                Section {
                     Button(role: .destructive) {
                         confirmingSignOut = true
                     } label: {
@@ -54,6 +84,9 @@ struct AccountView: View {
                 }
             }
             .navigationTitle(Text("Account", bundle: #bundle))
+            .task {
+                await session.refreshSongCacheUsage()
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -84,6 +117,23 @@ struct AccountView: View {
             } message: {
                 Text("You will need to sign in again to play music.", bundle: #bundle)
             }
+        }
+    }
+
+    /// The name of one storage limit.
+    ///
+    /// - Parameter limit: The limit in bytes; zero is Off.
+    /// - Returns: The localized name.
+    private static func limitLabel(_ limit: Int64) -> LocalizedStringKey {
+        switch limit {
+        case 0: "Off"
+        case 500_000_000: "500 MB"
+        case 1_000_000_000: "1 GB"
+        case 2_000_000_000: "2 GB"
+        case 5_000_000_000: "5 GB"
+        case 10_000_000_000: "10 GB"
+        case 20_000_000_000: "20 GB"
+        default: "Off"
         }
     }
 
