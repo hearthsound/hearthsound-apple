@@ -452,6 +452,32 @@ public struct StoredFile: Codable, Hashable, Sendable {
     }
 }
 
+/// The queue and position the server saved for the account.
+package struct SavedQueue: Sendable, Equatable {
+    /// The songs in play order.
+    package let songs: [Song]
+    /// The index of the saved current song in `songs`.
+    package let currentIndex: Int
+    /// How far into that song playback was, in seconds.
+    package let position: TimeInterval
+    /// The client that saved the queue, when the server names it.
+    package let changedBy: String?
+
+    /// Creates a saved queue.
+    ///
+    /// - Parameters:
+    ///   - songs: The songs in play order.
+    ///   - currentIndex: The index of the saved current song.
+    ///   - position: How far into that song playback was, in seconds.
+    ///   - changedBy: The client that saved it, when known.
+    package init(songs: [Song], currentIndex: Int, position: TimeInterval, changedBy: String?) {
+        self.songs = songs
+        self.currentIndex = currentIndex
+        self.position = position
+        self.changedBy = changedBy
+    }
+}
+
 /// What the server reports for one song: the song row and, when it has a stored file, that file.
 public struct SongLookup: Hashable, Sendable {
     /// The song as the server describes it now.

@@ -237,6 +237,38 @@ package struct RestClient: Sendable {
         return SongLookup(song: song, file: file)
     }
 
+    /// The queue and position another device, or an earlier run, saved on the server.
+    ///
+    /// An index past the end of the queue answers the last song at the start.
+    ///
+    /// - Returns: The saved queue, or nil when the account has none.
+    package func savedQueue() async throws -> SavedQueue? {
+        let body = try await send(connection.rest("getPlayQueueByIndex", []))
+        guard let queue = body.playQueueByIndex else { return nil }
+        let songs = (queue.entry ?? []).compactMap(Self.song(from:))
+        guard !songs.isEmpty else { return nil }
+        var index = queue.currentIndex ?? 0
+        var position = TimeInterval(max(0, queue.position ?? 0)) / 1000
+        if index >= songs.count || index < 0 {
+            index = songs.count - 1
+            position = 0
+        }
+        return SavedQueue(songs: songs, currentIndex: index, position: position, changedBy: queue.changedBy)
+    }
+
+    /// Saves the playing queue and its position on the server for the account's other devices.
+    ///
+    /// - Parameters:
+    ///   - ids: The song ids in play order.
+    ///   - currentIndex: The zero-based index of the current song.
+    ///   - position: How far into the current song playback is, in seconds.
+    package func savePlayQueueByIndex(ids: [String], currentIndex: Int, position: TimeInterval) async throws {
+        var params: [(String, String)] = ids.map { ("id", $0) }
+        params.append(("currentIndex", String(max(0, currentIndex))))
+        params.append(("position", String(max(0, Int64((position * 1000).rounded())))))
+        _ = try await send(connection.rest("savePlayQueueByIndex", params))
+    }
+
     /// Reads the lyrics of a song.
     ///
     /// The first synced document with lines wins, otherwise the first document with lines.
@@ -900,6 +932,7 @@ private struct SubsonicBody: Decodable {
     let serverVersion: String?
     let error: SubsonicErrorBody?
     let song: ChildRow?
+    let playQueueByIndex: PlayQueueByIndex?
     let lyricsList: LyricsContainer?
     let availabilities: AvailabilityContainer?
     let acquisitions: AcquisitionContainer?
@@ -913,6 +946,14 @@ private struct SubsonicBody: Decodable {
     let recommendedAlbums: RecommendedAlbumsContainer?
     let similarArtistAlbums: SimilarArtistAlbumsContainer?
     let bulkResult: BulkResultBody?
+}
+
+/// The `playQueueByIndex` member of a saved-queue answer.
+private struct PlayQueueByIndex: Decodable {
+    let currentIndex: Int?
+    let position: Int64?
+    let entry: [ChildRow]?
+    let changedBy: String?
 }
 
 /// The `error` member of a failed envelope.
