@@ -79,6 +79,8 @@ struct MiniPlayer: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(Text("Next", bundle: #bundle))
             }
+            // Caps the symbols so they stay inside the bar and clear of the song text at accessibility sizes.
+            .dynamicTypeSize(...DynamicTypeSize.xLarge)
         }
         .padding(.leading, 10)
         .padding(.trailing, 4)
