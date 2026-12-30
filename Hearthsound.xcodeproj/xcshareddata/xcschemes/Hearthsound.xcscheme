@@ -21,6 +21,20 @@
                ReferencedContainer = "container:Hearthsound.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
+         <BuildActionEntry
+            buildForTesting = "YES"
+            buildForRunning = "YES"
+            buildForProfiling = "NO"
+            buildForArchiving = "NO"
+            buildForAnalyzing = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "HSPreviews"
+               BuildableName = "HSPreviews"
+               BlueprintName = "HSPreviews"
+               ReferencedContainer = "container:Packages/HearthsoundKit">
+            </BuildableReference>
+         </BuildActionEntry>
       </BuildActionEntries>
    </BuildAction>
    <TestAction
