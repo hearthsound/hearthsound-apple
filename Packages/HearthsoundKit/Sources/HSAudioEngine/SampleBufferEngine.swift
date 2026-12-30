@@ -144,7 +144,7 @@ final class ChunkQueue: @unchecked Sendable {
     }
 
     /// Takes a pending event without waiting, if there is one.
-    private func takePendingEvent() -> ChunkQueueEvent? {
+    func takePendingEvent() -> ChunkQueueEvent? {
         condition.lock()
         defer { condition.unlock() }
         return takePendingLocked()
@@ -209,6 +209,8 @@ final class Track {
     let progress: DecoderProgress
     /// The source-relative position the decoder started at.
     let startOffset: TimeInterval
+    /// Events taken from the queue early, to be handled before the queue's own.
+    var head: [ChunkQueueEvent] = []
     /// The PCM layout the decoder reported.
     var format: PCMFormat?
     /// The source duration the decoder reported, when known.
@@ -235,6 +237,19 @@ final class Track {
         self.progress = progress
         self.startOffset = startOffset
     }
+
+    /// Takes the track off the timeline and stops its decoder.
+    ///
+    /// - Parameter closesSource: Whether nothing reads the source again.
+    func drop(closesSource: Bool) {
+        isDropped = true
+        queue.cancel()
+        if closesSource {
+            item.source.close()
+        } else {
+            item.source.wakeReaders()
+        }
+    }
 }
 
 /// The actor owning playback state, the songs on the output timeline, the decode
@@ -250,6 +265,23 @@ actor EngineCore {
         let songStart: TimeInterval
     }
 
+    /// A better file of the heard song, decoded beside it until it can take over.
+    private struct Replacement {
+        /// The better file; its decoded audio collects in the track's `head`.
+        let track: Track
+        /// What to add to a position in the heard file to get the same moment in the better one.
+        let shift: TimeInterval
+        /// How many decoded frames were thrown away, because the heard file had passed them.
+        var skippedFrames: Int64 = 0
+        /// Whether the decoder reached the end of the file.
+        var isDecoded = false
+    }
+
+    /// The length of the fades where a better file takes over, in seconds.
+    private static let joinFade: TimeInterval = 0.01
+    /// How much decoded audio a better file needs before it takes over, in seconds.
+    private static let joinLead: TimeInterval = 0.5
+
     private let output: any PCMOutput
     private let clock: any HSTiming
     private let relay: EventRelay<EngineEvent>
@@ -261,6 +293,10 @@ actor EngineCore {
     private var writing: Track?
     /// The track prepared to follow, whose audio is not on the timeline yet.
     private var next: Track?
+    /// The better file that has not taken over yet.
+    private var replacement: Replacement?
+    /// The shift of a better file whose audio is on the timeline but not heard yet.
+    private var queuedShift: TimeInterval?
     /// The timeline time just after the last queued frame.
     private var timelineEnd: CMTime = .zero
     private var pumpTask: Task<Void, Never>?
@@ -382,6 +418,15 @@ actor EngineCore {
               !failed else { return false }
         let item = segment.track.item
         let targetOffset = position - item.timeBase
+        if let better = takingOver {
+            // The restart moves over to the better file at the same moment of the song, shifted by the alignment.
+            let betterPosition = position + better.shift - better.track.item.timeBase
+            if let duration = better.track.sourceDuration, betterPosition > duration + 0.05 {
+                return false
+            }
+            await restartDecoder(at: targetOffset, generation: gen)
+            return true
+        }
         if targetOffset < -0.001 {
             return false
         }
@@ -418,7 +463,7 @@ actor EngineCore {
             item?.source.close()
             return
         }
-        if segments.count > 1 {
+        if queuedNextIndex != nil {
             await dropQueuedNext(generation: gen)
             guard gen == generation, !failed, !finished, !segments.isEmpty else {
                 item?.source.close()
@@ -435,6 +480,27 @@ actor EngineCore {
             next = makeTrack(item: item, startOffset: 0)
             ensurePump(generation: gen)
         }
+    }
+
+    /// Decodes a better file of the heard song beside it, so the pump can move over to it.
+    ///
+    /// - Parameters:
+    ///   - item: The better file, with the heard song's token.
+    ///   - shift: What to add to a position in the heard file to get the same moment in the better one.
+    func replaceCurrent(with item: EngineItem, shift: TimeInterval) async {
+        await advanceIfNeeded(generation: generation)
+        guard !failed, !finished, queuedShift == nil, let heard = segments.first,
+              heard.track.item.token == item.token, writing === heard.track, !heard.track.isFinished else {
+            item.source.close()
+            return
+        }
+        dropReplacement()
+        // A second ahead, so the decoder is there before the heard file is.
+        let position = heard.songStart + queuedSeconds(of: heard) + shift + 1
+        replacement = Replacement(
+            track: makeTrack(item: item, startOffset: max(0, position - item.timeBase)),
+            shift: shift
+        )
     }
 
     /// Stops playback and releases every item.
@@ -478,18 +544,14 @@ actor EngineCore {
         tickerTask?.cancel()
         tickerTask = nil
         for segment in segments {
-            segment.track.isDropped = true
-            segment.track.queue.cancel()
-            segment.track.item.source.close()
+            segment.track.drop(closesSource: true)
         }
-        if let pending = next {
-            pending.isDropped = true
-            pending.queue.cancel()
-            pending.item.source.close()
-        }
+        next?.drop(closesSource: true)
+        dropReplacement()
         segments = []
         writing = nil
         next = nil
+        queuedShift = nil
         timelineEnd = .zero
         isRestarting = false
         builder.reset()
@@ -620,7 +682,7 @@ actor EngineCore {
                 }
                 continue
             }
-            let event = await track.queue.next()
+            let event = track.head.isEmpty ? await track.queue.next() : track.head.removeFirst()
             guard gen == generation, seed == pumpSeed, writing === track, !track.isDropped else {
                 return
             }
@@ -628,7 +690,9 @@ actor EngineCore {
             case .metadata(let metadata):
                 apply(metadata, to: track)
             case .chunk(let chunk):
-                await enqueue(chunk, of: track, generation: gen)
+                if await !joinReplacement(at: chunk, of: track, generation: gen) {
+                    await enqueue(chunk, of: track, generation: gen)
+                }
             case .finished:
                 track.isFinished = true
                 await trackDidFinish(track, generation: gen)
@@ -703,7 +767,7 @@ actor EngineCore {
         guard !durationEmitted, let segment = segments.first,
               let sourceDuration = segment.track.sourceDuration else { return }
         durationEmitted = true
-        let total = segment.songStart - segment.track.startOffset + sourceDuration
+        let total = segment.track.item.timeBase + sourceDuration
         durationSeconds = total
         emit(.duration(total))
     }
@@ -789,6 +853,8 @@ actor EngineCore {
     private func trackDidFinish(_ track: Track, generation gen: Int) async {
         guard gen == generation else { return }
         if segments.first?.track === track {
+            // Everything is queued, so nothing is left to replace.
+            dropReplacement()
             if !durationEmitted, let segment = segments.first {
                 durationEmitted = true
                 let total = segment.songStart + queuedSeconds(of: segment)
@@ -897,6 +963,7 @@ actor EngineCore {
                 tickerTask?.cancel()
                 tickerTask = nil
                 dropNextWithoutAudio()
+                dropReplacement()
                 emit(.ended)
             }
         }
@@ -946,6 +1013,134 @@ actor EngineCore {
         return estimate
     }
 
+    // MARK: - Replacing the heard file
+
+    /// The better file that takes over at the next restart, with its shift.
+    private var takingOver: (track: Track, shift: TimeInterval)? {
+        if let queuedShift, segments.count > 1 {
+            return (segments[1].track, queuedShift)
+        }
+        return replacement.map { ($0.track, $0.shift) }
+    }
+
+    /// Drops a better file that has not taken over.
+    private func dropReplacement() {
+        replacement?.track.drop(closesSource: true)
+        replacement = nil
+    }
+
+    /// Moves the timeline over to the better file at a chunk of the heard one, when enough of it is decoded.
+    ///
+    /// The heard file fades out over the first frames of the chunk. The better file follows with the exact
+    /// sample that belongs there, fading in.
+    ///
+    /// - Parameters:
+    ///   - chunk: The heard file's next chunk.
+    ///   - track: The track the chunk belongs to.
+    ///   - gen: The generation that owns the pump.
+    /// - Returns: True when the chunk was handled here; false when it should be queued as usual.
+    private func joinReplacement(at chunk: PCMChunk, of track: Track, generation gen: Int) async -> Bool {
+        guard let pending = replacement, let segment = segments.first, segment.track === track else { return false }
+        let fadeFrames = Int((chunk.sampleRate * Self.joinFade).rounded())
+        guard fadeFrames > 0, chunk.frameCount >= fadeFrames else { return false }
+        let queuedFrames = track.queuedFrames + Int64(fadeFrames)
+        let better = pending.track
+        let target = segment.songStart + Double(queuedFrames) / chunk.sampleRate + pending.shift
+            - better.item.timeBase
+        guard replacementIsReady(at: target), let skippedFrames = replacement?.skippedFrames,
+              case .chunk(let first)? = better.head.first else { return false }
+
+        let decodedStart = better.startOffset + Double(skippedFrames) / first.sampleRate
+        let cut = min(max(0, Int(((target - decodedStart) * first.sampleRate).rounded())), first.frameCount - 1)
+        better.head[0] = .chunk(first.frames(cut..<first.frameCount))
+        fadeIn(better)
+
+        let start = CMTimeAdd(
+            segment.start,
+            CMTime(value: CMTimeValue(queuedFrames), timescale: CMTimeScale(chunk.sampleRate.rounded()))
+        )
+        let songStart = better.item.timeBase + decodedStart + Double(cut) / first.sampleRate
+        replacement = nil
+        queuedShift = pending.shift
+        segments.append(Segment(track: better, start: start, songStart: songStart))
+        writing = better
+        track.isFinished = true
+        track.queue.cancel()
+        track.item.source.wakeReaders()
+        let tail = chunk.frames(0..<fadeFrames).faded(from: 0, length: fadeFrames, rising: false)
+        await enqueue(tail, of: track, generation: gen)
+        return true
+    }
+
+    /// Collects decoded audio of the better file without waiting, and throws away what was passed already.
+    ///
+    /// - Parameter target: The source-relative position where the better file would take over.
+    /// - Returns: True when it can take over there.
+    private func replacementIsReady(at target: TimeInterval) -> Bool {
+        guard let track = replacement?.track else { return false }
+        while let pending = replacement {
+            if let rate = track.format?.sampleRate, rate > 0 {
+                var first = track.startOffset + Double(pending.skippedFrames) / rate
+                while case .chunk(let chunk)? = track.head.first,
+                      first + (Double(chunk.frameCount) - 0.5) / rate <= target {
+                    track.head.removeFirst()
+                    replacement?.skippedFrames += Int64(chunk.frameCount)
+                    first += Double(chunk.frameCount) / rate
+                }
+                let frames = track.head.reduce(0) { sum, event in
+                    if case .chunk(let chunk) = event { return sum + chunk.frameCount }
+                    return sum
+                }
+                let isReached = first <= target + 0.5 / rate
+                let available = first + Double(frames) / rate - max(first, target)
+                if available >= Self.joinLead {
+                    return isReached
+                }
+                if pending.isDecoded, isReached {
+                    if available > Self.joinFade * 2 {
+                        return true
+                    }
+                    // The heard file passed the end of the better one.
+                    dropReplacement()
+                    return false
+                }
+            }
+            if pending.isDecoded {
+                if track.head.count == 1 {
+                    // Nothing was decoded at all.
+                    dropReplacement()
+                }
+                return false
+            }
+            guard let event = track.queue.takePendingEvent() else { return false }
+            switch event {
+            case .metadata(let metadata):
+                apply(metadata, to: track)
+            case .chunk(let chunk):
+                track.format = PCMFormat(sampleRate: chunk.sampleRate, channels: chunk.channels)
+                track.head.append(event)
+            case .finished:
+                track.head.append(event)
+                replacement?.isDecoded = true
+            case .failed, .cancelled:
+                dropReplacement()
+            }
+        }
+        return false
+    }
+
+    /// Fades in the first decoded frames of a track.
+    private func fadeIn(_ track: Track) {
+        var faded = 0
+        for index in track.head.indices {
+            guard case .chunk(let chunk) = track.head[index] else { return }
+            let length = Int((chunk.sampleRate * Self.joinFade).rounded())
+            guard faded < length else { return }
+            track.head[index] = .chunk(chunk.faded(from: faded, length: length, rising: true))
+            faded += chunk.frameCount
+        }
+    }
+
     // MARK: - Advancing, seeking and recovery
 
     /// Drops the heard segment when the output clock has reached the next song.
@@ -968,10 +1163,14 @@ actor EngineCore {
         let old = segments.removeFirst()
         old.track.item.source.close()
         let segment = segments[0]
+        let isReplaced = segment.track.item.token == currentToken
+        if isReplaced {
+            queuedShift = nil
+        }
         currentToken = segment.track.item.token
         durationEmitted = false
         durationSeconds = nil
-        relay.yield(EngineEvent(token: currentToken, kind: .advanced))
+        emit(isReplaced ? .replaced : .advanced)
         emitHeardDuration()
         let current = await output.currentTime()
         guard gen == generation, let heard = segments.first, !failed else { return }
@@ -1038,7 +1237,7 @@ actor EngineCore {
         let current = await output.currentTime()
         guard gen == generation, let segment = segments.first, !failed, !finished else { return }
         await restartDecoder(
-            at: max(0, segment.track.startOffset + elapsed(current, since: segment.start)),
+            at: max(0, segment.songStart - segment.track.item.timeBase + elapsed(current, since: segment.start)),
             generation: gen
         )
     }
@@ -1046,15 +1245,20 @@ actor EngineCore {
     /// Flushes the output, restarts the heard song at a source-relative offset and
     /// prepares the next item again from its start.
     ///
+    /// A better file that has not been heard yet takes over here, at the same moment of the song.
+    ///
     /// The new tracks take over before the flush, so a pause, play, seek, stop or
     /// `setNext` that arrives while the output flushes still finds the song loaded.
     private func restartDecoder(at targetOffset: TimeInterval, generation gen: Int) async {
         guard gen == generation, let heardSegment = segments.first else { return }
-        let item = heardSegment.track.item
-        var pendingItem = segments.dropFirst().first?.track.item
-        if pendingItem == nil {
-            pendingItem = next?.item
+        let heardItem = heardSegment.track.item
+        let better = takingOver
+        let item = better?.track.item ?? heardItem
+        var targetOffset = targetOffset
+        if let better {
+            targetOffset = max(0, heardItem.timeBase + targetOffset + better.shift - item.timeBase)
         }
+        let pendingItem = queuedNextIndex.map { segments[$0].track.item } ?? next?.item
         generation += 1
         let newGen = generation
         isRestarting = true
@@ -1062,15 +1266,15 @@ actor EngineCore {
         tickerTask?.cancel()
         tickerTask = nil
         for segment in segments {
-            segment.track.isDropped = true
-            segment.track.queue.cancel()
-            segment.track.item.source.wakeReaders()
+            segment.track.drop(closesSource: false)
         }
-        if let pending = next {
-            pending.isDropped = true
-            pending.queue.cancel()
-            pending.item.source.wakeReaders()
+        next?.drop(closesSource: false)
+        if let better {
+            better.track.drop(closesSource: false)
+            heardItem.source.close()
         }
+        replacement = nil
+        queuedShift = nil
         started = false
         starved = false
         clockRunning = false
@@ -1092,6 +1296,9 @@ actor EngineCore {
         await output.setRate(0, at: .zero)
         guard newGen == generation else { return }
         currentToken = item.token
+        if better != nil {
+            emit(.replaced)
+        }
         if intentToPlay {
             emit(.buffering)
         } else {
@@ -1102,19 +1309,22 @@ actor EngineCore {
         ensurePump(generation: newGen)
     }
 
+    /// The index of the next song's segment, when its audio is on the timeline; a better file of the heard song
+    /// is not the next song.
+    private var queuedNextIndex: Int? {
+        segments.firstIndex { $0.track.item.token != segments[0].track.item.token }
+    }
+
     /// Drops the queued audio of a next song that is not heard yet.
     private func dropQueuedNext(generation gen: Int) async {
-        guard segments.count > 1 else { return }
-        let boundary = segments[1].start
-        let heardTrack = segments[0].track
-        for segment in segments.dropFirst() {
-            segment.track.isDropped = true
-            segment.track.queue.cancel()
-            segment.track.item.source.close()
+        guard let index = queuedNextIndex else { return }
+        let boundary = segments[index].start
+        for segment in segments[index...] {
+            segment.track.drop(closesSource: true)
         }
-        segments = [segments[0]]
+        segments.removeSubrange(index...)
         if let w = writing, w.isDropped {
-            writing = heardTrack
+            writing = segments.last?.track
         }
         timelineEnd = boundary
         configurationReload = false
@@ -1189,6 +1399,11 @@ public final class SampleBufferEngine: AudioEngine, Sendable {
     /// Prepares the item that follows the loaded one without a gap, or removes it.
     public func setNext(_ item: EngineItem?) async {
         await core.setNext(item)
+    }
+
+    /// Moves the loaded song over to a better file while it plays.
+    public func replaceCurrent(with item: EngineItem, shift: TimeInterval) async {
+        await core.replaceCurrent(with: item, shift: shift)
     }
 
     /// Stops playback and releases the loaded item.

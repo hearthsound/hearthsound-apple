@@ -44,6 +44,45 @@ struct PCMChunk: Sendable {
     let sampleRate: Double
     /// The number of channels.
     let channels: Int
+
+    /// The chunk's frames in a range.
+    ///
+    /// - Parameter range: The frames to keep, inside the chunk.
+    /// - Returns: A chunk with only those frames.
+    func frames(_ range: Range<Int>) -> PCMChunk {
+        let frameSize = channels * MemoryLayout<Float>.size
+        let first = data.startIndex + range.lowerBound * frameSize
+        let last = data.startIndex + range.upperBound * frameSize
+        return PCMChunk(
+            data: Data(data[first..<last]),
+            frameCount: range.count,
+            sampleRate: sampleRate,
+            channels: channels
+        )
+    }
+
+    /// The chunk with a linear fade over its frames.
+    ///
+    /// - Parameters:
+    ///   - offset: How many frames of the fade lie before this chunk.
+    ///   - length: The length of the whole fade in frames; frames after it keep their level.
+    ///   - rising: Whether the sound fades in; otherwise it fades out.
+    /// - Returns: The faded chunk.
+    func faded(from offset: Int, length: Int, rising: Bool) -> PCMChunk {
+        var samples = data
+        samples.withUnsafeMutableBytes { raw in
+            for frame in 0..<min(frameCount, max(0, length - offset)) {
+                let progress = Float(offset + frame) / Float(length)
+                let gain = rising ? progress : 1 - progress
+                for channel in 0..<channels {
+                    let byte = (frame * channels + channel) * MemoryLayout<Float>.size
+                    let sample = raw.loadUnaligned(fromByteOffset: byte, as: Float.self)
+                    raw.storeBytes(of: sample * gain, toByteOffset: byte, as: Float.self)
+                }
+            }
+        }
+        return PCMChunk(data: samples, frameCount: frameCount, sampleRate: sampleRate, channels: channels)
+    }
 }
 
 /// Why the output suggests that queued audio should be flushed.

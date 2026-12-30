@@ -22,6 +22,7 @@ public final class FakeEngine: AudioEngine, @unchecked Sendable {
     private var seeks: [TimeInterval] = []
     private var recordedSeekTokens: [Int] = []
     private var nextItems: [EngineItem?] = []
+    private var replacements: [(item: EngineItem, shift: TimeInterval)] = []
     private var plays = 0
     private var pauses = 0
     private var stops = 0
@@ -54,6 +55,11 @@ public final class FakeEngine: AudioEngine, @unchecked Sendable {
     /// Every recorded `setNext` call; nil means the prepared item was removed.
     public var nextCalls: [EngineItem?] {
         lock.withLock { nextItems }
+    }
+
+    /// Every recorded `replaceCurrent` call.
+    public var replaceCalls: [(item: EngineItem, shift: TimeInterval)] {
+        lock.withLock { replacements }
     }
 
     /// The number of play calls.
@@ -111,6 +117,11 @@ public final class FakeEngine: AudioEngine, @unchecked Sendable {
     /// Records a prepared next item, or its removal.
     public func setNext(_ item: EngineItem?) async {
         lock.withLock { nextItems.append(item) }
+    }
+
+    /// Records a better file for the loaded song.
+    public func replaceCurrent(with item: EngineItem, shift: TimeInterval) async {
+        lock.withLock { replacements.append((item, shift)) }
     }
 
     /// Records a stop.

@@ -1106,4 +1106,349 @@ final class EngineTests: XCTestCase {
         XCTAssertTrue(ended, "the songs never ended after the reload")
         await engine.stop()
     }
+
+    // MARK: - Replacing the heard file
+
+    /// The buffers of one output timeline must meet at every boundary, with no hole and no overlap.
+    ///
+    /// - Parameters:
+    ///   - buffers: The recorded buffers, in enqueue order.
+    ///   - message: What the failure says.
+    private func assertContiguous(_ buffers: [EnqueuedBuffer], _ message: String) {
+        var cursor: TimeInterval = 0
+        for buffer in buffers {
+            XCTAssertEqual(buffer.pts, cursor, accuracy: 1e-4, "\(message): hole or overlap at \(buffer.pts)")
+            cursor = buffer.pts + buffer.duration
+        }
+    }
+
+    /// The number of a buffer's frames per second, which tells the file it came from.
+    private func rate(_ buffer: EnqueuedBuffer) -> Double {
+        buffer.duration > 0 ? Double(buffer.frames) / buffer.duration : 0
+    }
+
+    /// Loads an Opus quick copy as a growing stream with limited queuing, then plays it.
+    private func startQuickCopy(
+        _ opus: Data,
+        clock: ManualClock,
+        output: FakePCMOutput,
+        engine: SampleBufferEngine,
+        log: EventLog
+    ) async -> EngineItem {
+        let item = EngineItem(
+            token: 1,
+            source: DataByteSource(data: opus, isRandomAccess: false),
+            contentType: "audio/ogg",
+            timeBase: 0
+        )
+        await engine.load(item, at: 0, playing: true)
+        let playing = await advanceClock(clock, until: { await log.count { $0.kind == .playing } >= 1 })
+        XCTAssertTrue(playing, "the quick copy never started")
+        return item
+    }
+
+    /// The better file of the same song.
+    private func betterItem(_ flac: Data, token: Int) -> EngineItem {
+        EngineItem(
+            token: token,
+            source: DataByteSource(data: flac, isRandomAccess: true),
+            contentType: "audio/flac",
+            timeBase: 0
+        )
+    }
+
+    /// Checks a quick copy at 48 kHz switches to the 44.1 kHz FLAC without a gap and reports `.replaced` once.
+    func testReplacementTakesOverWithoutAGapAcrossSampleRates() async throws {
+        let opus = try Fixtures.data("piped-opus.ogg")
+        let flac = try Fixtures.data("tone.flac")
+        let clock = ManualClock()
+        let output = FakePCMOutput(clock: clock, capacity: 0.5)
+        let engine = SampleBufferEngine(output: output, clock: clock)
+        let (log, collector) = startLog(for: engine)
+        defer { collector.cancel() }
+
+        let item = await startQuickCopy(opus, clock: clock, output: output, engine: engine, log: log)
+        await advanceClock(clock, until: { await output.enqueued.contains { $0.pts > 0.2 } })
+        await engine.replaceCurrent(with: betterItem(flac, token: item.token), shift: 0)
+
+        let replaced = await advanceClock(clock, until: { await log.count { $0.kind == .replaced } >= 1 })
+        XCTAssertTrue(replaced, "the better file never took over")
+        let ended = await advanceClock(clock, until: { await log.count { $0.kind == .ended } >= 1 })
+        XCTAssertTrue(ended, "the song never ended")
+
+        let buffers = await output.enqueued
+        assertContiguous(buffers, "across the switch")
+        let betterBuffers = buffers.filter { abs(rate($0) - 44_100) < 1 }
+        let quickBuffers = buffers.filter { abs(rate($0) - 48_000) < 1 }
+        XCTAssertFalse(betterBuffers.isEmpty, "no buffer came from the better file")
+        XCTAssertFalse(quickBuffers.isEmpty, "the quick copy was never heard")
+        XCTAssertLessThan(quickBuffers.last?.pts ?? 0, betterBuffers.first?.pts ?? 0)
+        // With no shift the better file ends the song where the quick copy would have.
+        XCTAssertEqual(buffers.last.map { $0.pts + $0.duration } ?? 0, 3.0, accuracy: 0.02)
+        let replacedCount = await log.count { $0.kind == .replaced }
+        let advancedCount = await log.count { $0.kind == .advanced }
+        let failedCount = await log.count {
+            if case .failed = $0.kind { return true }
+            return false
+        }
+        let bufferingCount = await log.count { $0.kind == .buffering }
+        let flushes = await output.flushCount
+        XCTAssertEqual(replacedCount, 1)
+        XCTAssertEqual(advancedCount, 0)
+        XCTAssertEqual(failedCount, 0)
+        XCTAssertEqual(bufferingCount, 1, "the switch reported buffering")
+        XCTAssertEqual(flushes, 1, "the switch flushed the output")
+        await engine.stop()
+    }
+
+    /// A shift moves the reported position by the alignment, and the better file ends the song at its own length.
+    func testReplacementShiftMovesThePosition() async throws {
+        let opus = try Fixtures.data("piped-opus.ogg")
+        let flac = try Fixtures.data("tone.flac")
+        let clock = ManualClock()
+        let output = FakePCMOutput(clock: clock, capacity: 0.5)
+        let engine = SampleBufferEngine(output: output, clock: clock)
+        let (log, collector) = startLog(for: engine)
+        defer { collector.cancel() }
+
+        let item = await startQuickCopy(opus, clock: clock, output: output, engine: engine, log: log)
+        await advanceClock(clock, until: { await output.enqueued.contains { $0.pts > 0.2 } })
+        await engine.replaceCurrent(with: betterItem(flac, token: item.token), shift: 0.25)
+
+        let replaced = await advanceClock(clock, until: { await log.count { $0.kind == .replaced } >= 1 })
+        XCTAssertTrue(replaced, "the better file never took over")
+        let ended = await advanceClock(clock, until: { await log.count { $0.kind == .ended } >= 1 })
+        XCTAssertTrue(ended, "the song never ended")
+
+        let buffers = await output.enqueued
+        assertContiguous(buffers, "across the shifted switch")
+        let boundary = buffers.first { abs(rate($0) - 44_100) < 1 }?.pts ?? 0
+        XCTAssertGreaterThan(boundary, 0.2)
+        // The better file starts 0.25 s into itself where the quick copy was at the boundary, and ends at its 3 s.
+        XCTAssertEqual(buffers.last.map { $0.pts + $0.duration } ?? 0, 3.0 - 0.25, accuracy: 0.02)
+
+        let events = await log.all()
+        let replacedIndex = events.firstIndex { $0.kind == .replaced }
+        let firstPosition = events[(replacedIndex ?? 0)...].first { event in
+            if case .position = event.kind { return true }
+            return false
+        }
+        let position = firstPosition.flatMap { event -> TimeInterval? in
+            if case .position(let value, _) = event.kind { return value }
+            return nil
+        }
+        let shifted = (position ?? -1) - (boundary + 0.25)
+        XCTAssertGreaterThanOrEqual(shifted, -0.02, "the reported position ignored the shift")
+        XCTAssertLessThanOrEqual(shifted, 0.4, "the reported position moved past the boundary and the shift")
+        await engine.stop()
+    }
+
+    /// A better file that delivers nothing never holds up the quick copy, which ends on time.
+    func testSlowReplacementKeepsTheQuickCopyPlayingToItsEnd() async throws {
+        let opus = try Fixtures.data("piped-opus.ogg")
+        let flac = try Fixtures.data("tone.flac")
+        let clock = ManualClock()
+        let output = FakePCMOutput(clock: clock, capacity: 0.5)
+        let engine = SampleBufferEngine(output: output, clock: clock)
+        let (log, collector) = startLog(for: engine)
+        defer { collector.cancel() }
+
+        let item = await startQuickCopy(opus, clock: clock, output: output, engine: engine, log: log)
+        let gated = GatedSource(data: flac, initialLimit: 0, isRandomAccess: true)
+        await engine.replaceCurrent(
+            with: EngineItem(token: item.token, source: gated, contentType: "audio/flac", timeBase: 0),
+            shift: 0
+        )
+        let ended = await advanceClock(clock, until: { await log.count { $0.kind == .ended } >= 1 })
+        XCTAssertTrue(ended, "the quick copy never ended")
+        let queuedDuration = await output.enqueued.reduce(0.0) { $0 + $1.duration }
+        XCTAssertEqual(queuedDuration, 3.0, accuracy: 0.02, "the quick copy did not end at its own length")
+        let replaced = await log.count { $0.kind == .replaced }
+        let bufferings = await log.count { $0.kind == .buffering }
+        XCTAssertEqual(replaced, 0)
+        XCTAssertEqual(bufferings, 1, "the engine reported buffering")
+        assertContiguous(await output.enqueued, "with a silent better file")
+        await engine.stop()
+    }
+
+    /// A better file that cannot be decoded is dropped and the quick copy plays to its end.
+    func testFailingReplacementKeepsTheQuickCopyPlaying() async throws {
+        let opus = try Fixtures.data("piped-opus.ogg")
+        let clock = ManualClock()
+        let output = FakePCMOutput(clock: clock, capacity: 0.5)
+        let engine = SampleBufferEngine(output: output, clock: clock)
+        let (log, collector) = startLog(for: engine)
+        defer { collector.cancel() }
+
+        let item = await startQuickCopy(opus, clock: clock, output: output, engine: engine, log: log)
+        let broken = EngineItem(
+            token: item.token,
+            source: DataByteSource(data: Data([0x01, 0x02, 0x03, 0x04]), isRandomAccess: true),
+            contentType: "audio/flac",
+            timeBase: 0
+        )
+        await engine.replaceCurrent(with: broken, shift: 0)
+        let ended = await advanceClock(clock, until: { await log.count { $0.kind == .ended } >= 1 })
+        XCTAssertTrue(ended, "the quick copy never ended")
+        let replaced = await log.count { $0.kind == .replaced }
+        XCTAssertEqual(replaced, 0)
+        let events = await log.all()
+        let failures = events.filter { event in
+            if case .failed = event.kind { return true }
+            return false
+        }
+        XCTAssertTrue(failures.isEmpty, "the failed better file was reported: \(failures)")
+        assertContiguous(await output.enqueued, "with a failed better file")
+        await engine.stop()
+    }
+
+    /// A better file that arrives while paused takes over once playback resumes.
+    func testReplacementWhilePausedTakesOverOnPlay() async throws {
+        let opus = try Fixtures.data("piped-opus.ogg")
+        let flac = try Fixtures.data("tone.flac")
+        let clock = ManualClock()
+        let output = FakePCMOutput(clock: clock, capacity: 0.5)
+        let engine = SampleBufferEngine(output: output, clock: clock)
+        let (log, collector) = startLog(for: engine)
+        defer { collector.cancel() }
+
+        let item = await startQuickCopy(opus, clock: clock, output: output, engine: engine, log: log)
+        await advanceClock(clock, until: { await output.enqueued.contains { $0.pts > 0.2 } })
+        await engine.pause()
+        let paused = await log.waitForKind(.paused)
+        XCTAssertNotNil(paused)
+        let pausedAt = clock.currentSeconds
+        await engine.replaceCurrent(with: betterItem(flac, token: item.token), shift: 0)
+        for _ in 0..<6 {
+            clock.advance(by: .seconds(0.25))
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        let replacedWhilePaused = await log.count { $0.kind == .replaced }
+        XCTAssertEqual(replacedWhilePaused, 0, "the switch happened while paused")
+        XCTAssertEqual(clock.currentSeconds, pausedAt + 1.5, accuracy: 0.01)
+
+        await engine.play()
+        let replaced = await advanceClock(clock, until: { await log.count { $0.kind == .replaced } >= 1 })
+        XCTAssertTrue(replaced, "the better file never took over after the pause")
+        let ended = await advanceClock(clock, until: { await log.count { $0.kind == .ended } >= 1 })
+        XCTAssertTrue(ended, "the song never ended")
+        let buffers = await output.enqueued
+        assertContiguous(buffers, "across the switch after a pause")
+        XCTAssertEqual(buffers.last.map { $0.pts + $0.duration } ?? 0, 3.0, accuracy: 0.02)
+        let bufferings = await log.count { $0.kind == .buffering }
+        XCTAssertEqual(bufferings, 1)
+        await engine.stop()
+    }
+
+    /// A seek before the better file was queued restarts with the better file at the shifted position.
+    func testSeekBeforeTheSwitchRestartsWithTheBetterFile() async throws {
+        let opus = try Fixtures.data("piped-opus.ogg")
+        let flac = try Fixtures.data("tone.flac")
+        let clock = ManualClock()
+        let output = FakePCMOutput(clock: clock, capacity: 0.5)
+        let engine = SampleBufferEngine(output: output, clock: clock)
+        let (log, collector) = startLog(for: engine)
+        defer { collector.cancel() }
+
+        let item = await startQuickCopy(opus, clock: clock, output: output, engine: engine, log: log)
+        await advanceClock(clock, until: { await output.enqueued.contains { $0.pts > 0.2 } })
+        await engine.replaceCurrent(with: betterItem(flac, token: item.token), shift: 0)
+        let ok = await engine.seek(to: 1.2, token: item.token)
+        XCTAssertTrue(ok, "the seek was refused")
+
+        let replaced = await advanceClock(clock, until: { await log.count { $0.kind == .replaced } >= 1 })
+        XCTAssertTrue(replaced, "the restart did not report the better file")
+        let ended = await advanceClock(clock, until: { await log.count { $0.kind == .ended } >= 1 })
+        XCTAssertTrue(ended, "the song never ended after the seek")
+        let replacedCount = await log.count { $0.kind == .replaced }
+        let flushes = await output.flushCount
+        XCTAssertEqual(replacedCount, 1)
+        XCTAssertEqual(flushes, 2, "the seek did not restart the output")
+        let buffers = await output.enqueued
+        let restarted = buffers.filter { $0.afterFlush >= 2 }
+        XCTAssertFalse(restarted.isEmpty)
+        for buffer in restarted {
+            XCTAssertLessThan(abs(rate(buffer) - 44_100), 1, "a buffer after the seek came from the quick copy")
+        }
+        XCTAssertEqual(restarted.first?.pts ?? -1, 0, accuracy: 1e-6)
+        let positions = await log.all().compactMap { event -> TimeInterval? in
+            if case .position(let value, _) = event.kind, event.token == 1 { return value }
+            return nil
+        }
+        XCTAssertTrue(positions.contains { $0 >= 1.2 && $0 < 1.7 }, "no position near the seek target: \(positions.suffix(5))")
+        await engine.stop()
+    }
+
+    /// A seek after the better file was queued but before it is heard throws the queued audio away and plays it from the target.
+    func testSeekAfterTheSwitchIsQueuedPlaysTheBetterFileFromTheTarget() async throws {
+        let opus = try Fixtures.data("piped-opus.ogg")
+        let flac = try Fixtures.data("tone.flac")
+        let clock = ManualClock()
+        let output = FakePCMOutput(clock: clock, capacity: 1.0)
+        let engine = SampleBufferEngine(output: output, clock: clock)
+        let (log, collector) = startLog(for: engine)
+        defer { collector.cancel() }
+
+        let item = await startQuickCopy(opus, clock: clock, output: output, engine: engine, log: log)
+        await advanceClock(clock, until: { await output.enqueued.contains { $0.pts > 0.5 } })
+        await engine.replaceCurrent(with: betterItem(flac, token: item.token), shift: 0)
+        var queued = false
+        var steps = 0
+        while steps < 40, !queued {
+            clock.advance(by: .seconds(0.25))
+            steps += 1
+            for _ in 0..<10 {
+                try? await Task.sleep(for: .milliseconds(5))
+                if await output.enqueued.contains(where: { abs(rate($0) - 44_100) < 1 }) {
+                    queued = true
+                    break
+                }
+            }
+        }
+        XCTAssertTrue(queued, "the better file was never queued")
+        let replacedBefore = await log.count { $0.kind == .replaced }
+        XCTAssertEqual(replacedBefore, 0, "the better file was already heard")
+
+        let ok = await engine.seek(to: 0.5, token: item.token)
+        XCTAssertTrue(ok, "the seek was refused")
+        let replaced = await advanceClock(clock, until: { await log.count { $0.kind == .replaced } >= 1 })
+        XCTAssertTrue(replaced, "the restart did not report the better file")
+        let ended = await advanceClock(clock, until: { await log.count { $0.kind == .ended } >= 1 })
+        XCTAssertTrue(ended, "the song never ended")
+        let buffers = await output.enqueued
+        let restarted = buffers.filter { $0.afterFlush >= 2 }
+        XCTAssertFalse(restarted.isEmpty)
+        for buffer in restarted {
+            XCTAssertLessThan(abs(rate(buffer) - 44_100), 1, "a buffer after the seek came from the quick copy")
+        }
+        assertContiguous(restarted, "after the seek")
+        XCTAssertEqual(restarted.last.map { $0.pts + $0.duration } ?? 0, 2.5, accuracy: 0.03)
+        await engine.stop()
+    }
+
+    /// A better file that arrives once the quick copy is completely queued is dropped.
+    func testReplacementAfterTheQuickCopyIsCompletelyQueuedIsDropped() async throws {
+        let opus = try Fixtures.data("piped-opus.ogg")
+        let flac = try Fixtures.data("tone.flac")
+        let clock = ManualClock()
+        let output = FakePCMOutput(clock: clock)
+        let engine = SampleBufferEngine(output: output, clock: clock)
+        let (log, collector) = startLog(for: engine)
+        defer { collector.cancel() }
+
+        let item = await startQuickCopy(opus, clock: clock, output: output, engine: engine, log: log)
+        await waitUntil(timeout: 10) {
+            await output.enqueued.reduce(0) { $0 + $1.frames } >= 144_000
+        }
+        try? await Task.sleep(for: .milliseconds(60))
+        await engine.replaceCurrent(with: betterItem(flac, token: item.token), shift: 0)
+        let ended = await advanceClock(clock, until: { await log.count { $0.kind == .ended } >= 1 })
+        XCTAssertTrue(ended, "the quick copy never ended")
+        let replaced = await log.count { $0.kind == .replaced }
+        XCTAssertEqual(replaced, 0)
+        let buffers = await output.enqueued
+        XCTAssertTrue(buffers.allSatisfy { abs(rate($0) - 48_000) < 1 }, "a buffer came from the dropped better file")
+        XCTAssertEqual(buffers.reduce(0.0) { $0 + $1.duration }, 3.0, accuracy: 0.02)
+        await engine.stop()
+    }
 }

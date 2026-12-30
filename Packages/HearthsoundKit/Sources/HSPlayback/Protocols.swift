@@ -41,6 +41,8 @@ public struct EngineEvent: Sendable {
         case ended
         /// The item prepared with `setNext` is now heard.
         case advanced
+        /// The better file given with `replaceCurrent` is now heard; the token stays the same.
+        case replaced
         /// The engine failed.
         case failed(HSError)
     }
@@ -110,6 +112,14 @@ public protocol AudioEngine: AnyObject, Sendable {
     func seek(to position: TimeInterval, token: Int) async -> Bool
     /// Prepares the item that follows the loaded one without a gap, or removes it.
     func setNext(_ item: EngineItem?) async
+    /// Moves the loaded song over to a better file while it plays, and reports `replaced` once that is heard.
+    ///
+    /// Playback never waits for the better file. One that fails, or comes too late, is dropped without a report.
+    ///
+    /// - Parameters:
+    ///   - item: The better file, with the loaded item's token.
+    ///   - shift: What to add to a position in the loaded file to get the same moment in the better one.
+    func replaceCurrent(with item: EngineItem, shift: TimeInterval) async
     /// Stops playback and releases the loaded item.
     func stop() async
     /// Recreates the output after the system's media services restarted.
