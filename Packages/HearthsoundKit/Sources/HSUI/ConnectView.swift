@@ -160,7 +160,7 @@ struct ConnectView: View {
 }
 
 /// The certificate details sheet shown before trusting a server's public key.
-private struct CertificateSheet: View {
+struct CertificateSheet: View {
     /// The certificate details to show.
     let details: CertificateDetails
     /// Whether the public key changed from the saved pin.

@@ -29,7 +29,7 @@ public struct AppView: View {
                 failedView
             }
         }
-        .tint(Color.primary)
+        .appStyle()
     }
 
     /// The screen shown when the saved account key could not be read.
@@ -47,5 +47,14 @@ public struct AppView: View {
                 Text("Try Again", bundle: #bundle)
             }
         }
+    }
+}
+
+extension View {
+    /// The look every screen inherits from the root view: controls use the label color instead of the system blue.
+    ///
+    /// - Returns: The view with the app's tint.
+    func appStyle() -> some View {
+        tint(Color.primary)
     }
 }

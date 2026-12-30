@@ -69,7 +69,10 @@ let package = Package(
 
         .target(
             name: "HSPreviews",
-            dependencies: ["HSModel", "HSPlayback", "HSScreens", "HSStore", "HSTransport", "HSUI", "HSTestSupport"],
+            dependencies: [
+                "HSDesign", "HSEvents", "HSModel", "HSPlayback", "HSScreens", "HSStore", "HSTransport", "HSUI",
+                "HSTestSupport",
+            ],
             path: "Previews"
         ),
         .target(
