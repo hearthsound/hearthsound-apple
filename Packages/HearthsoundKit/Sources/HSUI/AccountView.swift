@@ -40,6 +40,14 @@ struct AccountView: View {
                     }
                 }
                 Section {
+                    NavigationLink {
+                        CustomizeHomeView(model: session.home)
+                    } label: {
+                        Text("Customize Home", bundle: #bundle)
+                    }
+                    .accessibilityIdentifier("account.customizeHome")
+                }
+                Section {
                     Picker(
                         selection: Binding(
                             get: { session.songCacheLimit },
@@ -83,7 +91,7 @@ struct AccountView: View {
                     .accessibilityIdentifier("account.signOut")
                 }
             }
-            .navigationTitle(Text("Account", bundle: #bundle))
+            .navigationTitle(Text("Settings", bundle: #bundle))
             .task {
                 await session.refreshSongCacheUsage()
             }

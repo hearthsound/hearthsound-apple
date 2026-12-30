@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-// HomeScreen: the customizable Home shelves, the empty and failure views and the Customize Home sheet.
+// HomeScreen: the customizable Home shelves and the empty and failure views.
 import Foundation
+import HSDesign
 import HSModel
 import HSScreens
 import SwiftUI
@@ -10,8 +11,6 @@ import SwiftUI
 struct HomeScreen: View {
     /// The signed-in session.
     let session: SessionModel
-
-    @State private var showCustomize = false
 
     /// A slot drawn on Home: a section with content, or one still loading.
     private struct Slot: Identifiable {
@@ -39,9 +38,6 @@ struct HomeScreen: View {
         .navigationTitle(Text("Home", bundle: #bundle))
         .sessionChrome(session)
         .connectionStatus(session)
-        .sheet(isPresented: $showCustomize) {
-            CustomizeHomeView(model: session.home)
-        }
     }
 
     /// The sections to draw: content with items, or pending placeholders.
@@ -70,7 +66,7 @@ struct HomeScreen: View {
         }
     }
 
-    /// The scrollable shelves and the Customize Home button.
+    /// The scrollable shelves.
     private var contentView: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 24) {
@@ -82,8 +78,6 @@ struct HomeScreen: View {
                         shelf(slot.section, content)
                     }
                 }
-                customizeAction
-                    .padding(.horizontal)
             }
             .padding(.top, 12)
             .padding(.bottom, 24)
@@ -103,8 +97,6 @@ struct HomeScreen: View {
             }
         } description: {
             Text("Music you add, play and like fills this page.", bundle: #bundle)
-        } actions: {
-            customizeAction
         }
     }
 
@@ -124,23 +116,7 @@ struct HomeScreen: View {
             } label: {
                 Text("Try Again", bundle: #bundle)
             }
-            customizeAction
         }
-    }
-
-    /// The button that opens the Customize Home sheet.
-    private var customizeAction: some View {
-        Button {
-            showCustomize = true
-        } label: {
-            Label {
-                Text("Customize Home", bundle: #bundle)
-            } icon: {
-                Image(systemName: "slider.horizontal.3")
-            }
-        }
-        .buttonStyle(.bordered)
-        .frame(maxWidth: .infinity)
     }
 
     /// One section's content: a card shelf, or a song shelf of five rows.
@@ -261,46 +237,34 @@ private struct HomeShelfPlaceholder: View {
     }
 }
 
-/// The Customize Home sheet: reorder sections and switch each on or off.
+/// The Customize Home page: reorder sections and switch each on or off.
 struct CustomizeHomeView: View {
     /// The Home model edited in place.
     let model: HomeModel
 
-    @Environment(\.dismiss) private var dismiss
-    @State private var editMode: EditMode = .active
-
-    /// The editable list and Done button.
+    /// The editable list.
     var body: some View {
-        NavigationStack {
-            List {
-                ForEach(model.layout.sections, id: \.self) { section in
-                    Toggle(isOn: binding(for: section)) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(verbatim: HomeText.title(section))
-                            if section.isDiscovery {
-                                Text("Shown when it has something to show", bundle: #bundle)
-                                    .font(.footnote)
-                                    .foregroundStyle(.secondary)
-                            }
+        List {
+            ForEach(model.layout.sections, id: \.self) { section in
+                Toggle(isOn: binding(for: section)) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: HomeText.title(section))
+                        if section.isDiscovery {
+                            Text("Shown when it has something to show", bundle: #bundle)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
                         }
                     }
                 }
-                .onMove { source, destination in
-                    model.move(fromOffsets: source, toOffset: destination)
-                }
+                .tint(Color.hsRunning)
             }
-            .environment(\.editMode, $editMode)
-            .navigationTitle(Text("Customize Home", bundle: #bundle))
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        dismiss()
-                    } label: {
-                        Text("Done", bundle: #bundle)
-                    }
-                }
+            .onMove { source, destination in
+                model.move(fromOffsets: source, toOffset: destination)
             }
         }
+        .environment(\.editMode, .constant(.active))
+        .navigationTitle(Text("Customize Home", bundle: #bundle))
+        .navigationBarTitleDisplayMode(.inline)
     }
 
     /// The toggle binding of one section.

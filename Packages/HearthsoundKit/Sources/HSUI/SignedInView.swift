@@ -268,7 +268,7 @@ private struct SessionChrome: ViewModifier {
                     } label: {
                         Image(systemName: "person.crop.circle")
                     }
-                    .accessibilityLabel(Text("Account", bundle: #bundle))
+                    .accessibilityLabel(Text("Settings", bundle: #bundle))
                     .accessibilityIdentifier("account.button")
                 }
             }
