@@ -50,7 +50,18 @@ enum LibraryListScene: String, PreviewScene {
 }
 
 #Preview("Library") {
-    PreviewSession(server: .silent) { LibraryScreen(session: $0) }
+    PreviewSession(server: .answering { request in
+        if request.path.hasSuffix("/rest/hsGetAcquisitions") {
+            return SampleServer.acquisitionsAnswer([
+                SampleServer.acquisition("ac_1", target: "tr_3", state: "downloading", extra: "\"percent\":40"),
+            ])
+        }
+        return SampleServer.answer(request)
+    }, prepare: { session, _ in
+        await session.fetches.refresh()
+    }) { session in
+        LibraryScreen(session: session)
+    }
 }
 
 #Preview("Albums", arguments: LibraryListScene.allCases) { scene in

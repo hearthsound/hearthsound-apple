@@ -176,6 +176,27 @@ enum SampleServer {
     {"id":"ac_1","targetId":"tr_remote","state":"downloading","percent":42}
     """
 
+    /// One acquisition row as the acquisition list sends it.
+    ///
+    /// - Parameters:
+    ///   - id: The acquisition id.
+    ///   - target: The target's client id, a song or an album.
+    ///   - state: The lifecycle state.
+    ///   - extra: Further members, each followed by a comma when more follow.
+    /// - Returns: The JSON object.
+    static func acquisition(_ id: String, target: String, state: String, extra: String = "") -> String {
+        let separator = extra.isEmpty ? "" : ","
+        return "{\"id\":\"\(id)\",\"targetId\":\"\(target)\",\"state\":\"\(state)\"\(separator)\(extra)}"
+    }
+
+    /// An `hsGetAcquisitions` answer with the given rows, newest first.
+    ///
+    /// - Parameter rows: The acquisition row objects.
+    /// - Returns: The stub answer.
+    static func acquisitionsAnswer(_ rows: [String]) -> StubResponse {
+        envelope("\"acquisitions\":{\"acquisition\":[\(rows.joined(separator: ","))]}")
+    }
+
     /// The acquisition row of the remote sample song after a failed fetch.
     static let failedAcquisition = """
     {"id":"ac_1","targetId":"tr_remote","state":"failed",\
@@ -215,6 +236,8 @@ enum SampleServer {
             return streamAnswer
         case "/rest/getLyricsBySongId":
             return envelope(syncedLyricsAnswer)
+        case "/rest/hsGetAcquisitions":
+            return acquisitionsAnswer([])
         case "/rest/getOpenSubsonicExtensions":
             return envelope("\"type\":\"hearthsound\",\"serverVersion\":\"0.7.2\"")
         case "/api/v1/setup":

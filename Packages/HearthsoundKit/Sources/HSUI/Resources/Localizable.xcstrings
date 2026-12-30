@@ -361,6 +361,28 @@
         }
       }
     },
+    "Cancelled": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancelled"
+          }
+        }
+      }
+    },
+    "Cancelling": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancelling"
+          }
+        }
+      }
+    },
     "Certificate": {
       "localizations": {
         "en": {
@@ -481,6 +503,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Could Not Search"
+          }
+        }
+      }
+    },
+    "Could not cancel.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not cancel."
           }
         }
       }
@@ -667,6 +700,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Enter your server's address on your local network."
+          }
+        }
+      }
+    },
+    "Fetches": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fetches"
           }
         }
       }
@@ -1195,6 +1239,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Not synced to the music"
+          }
+        }
+      }
+    },
+    "Nothing Is Being Fetched": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nothing Is Being Fetched"
           }
         }
       }
@@ -1843,6 +1898,17 @@
         }
       }
     },
+    "Songs the server gets for you show up here while they are on their way.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Songs the server gets for you show up here while they are on their way."
+          }
+        }
+      }
+    },
     "Songs you add with Play Next or Play Last show up here.": {
       "localizations": {
         "en": {
@@ -2135,6 +2201,28 @@
         }
       }
     },
+    "Unknown Album": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unknown Album"
+          }
+        }
+      }
+    },
+    "Unknown Song": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unknown Song"
+          }
+        }
+      }
+    },
     "Up Next": {
       "localizations": {
         "en": {
@@ -2354,6 +2442,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "You are offline"
+          }
+        }
+      }
+    },
+    "You may not cancel this.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You may not cancel this."
           }
         }
       }

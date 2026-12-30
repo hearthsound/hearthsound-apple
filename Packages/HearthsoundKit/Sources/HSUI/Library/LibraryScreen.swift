@@ -4,7 +4,7 @@ import Foundation
 import HSScreens
 import SwiftUI
 
-/// The Library tab: links to Playlists, Artists, Albums, Songs and Liked.
+/// The Library tab: links to Playlists, Artists, Albums, Songs, Liked and, where fetching is available, Fetches.
 struct LibraryScreen: View {
     /// The signed-in session.
     let session: SessionModel
@@ -46,6 +46,24 @@ struct LibraryScreen: View {
                 } icon: {
                     Image(systemName: "heart")
                 }
+            }
+            if session.showsFetches {
+                NavigationLink(value: Route.fetches) {
+                    HStack(spacing: 8) {
+                        Label {
+                            Text("Fetches", bundle: #bundle)
+                        } icon: {
+                            Image(systemName: "arrow.down.circle")
+                        }
+                        Spacer(minLength: 4)
+                        if session.fetches.count > 0 {
+                            Text(verbatim: "\(session.fetches.count)")
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .accessibilityIdentifier("library.fetches")
             }
         }
         .listStyle(.plain)

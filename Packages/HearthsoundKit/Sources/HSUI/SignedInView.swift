@@ -27,6 +27,8 @@ enum Route: Hashable {
     case songs
     /// The liked shelves and liked songs.
     case liked
+    /// The songs and albums the server is fetching.
+    case fetches
     /// All liked albums.
     case likedAlbums
     /// All liked artists.
@@ -182,6 +184,8 @@ struct SignedInView: View {
             SongsScreen(session: session)
         case .liked:
             LikedScreen(session: session)
+        case .fetches:
+            FetchesScreen(session: session)
         case .likedAlbums:
             LikedAlbumsScreen(session: session)
         case .likedArtists:
