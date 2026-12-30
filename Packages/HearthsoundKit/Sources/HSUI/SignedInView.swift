@@ -71,9 +71,13 @@ final class Router {
 
     /// Pushes one route on the selected tab, closing the player first.
     ///
+    /// A route already on top is not pushed again, so a double tap on a card
+    /// does not open the same page twice.
+    ///
     /// - Parameter route: The route to push.
     func open(_ route: Route) {
         showsPlayer = false
+        if paths[tab]?.last == route { return }
         paths[tab, default: []].append(route)
     }
 }
@@ -335,6 +339,7 @@ private struct TabRootHeading: View {
                 .font(.largeTitle)
                 .fontWeight(.bold)
                 .lineLimit(1)
+                .fixedSize()
             if !status.isEmpty {
                 Text(verbatim: status)
                     .font(.footnote)
@@ -342,7 +347,6 @@ private struct TabRootHeading: View {
                     .lineLimit(1)
             }
         }
-        .fixedSize()
         .dynamicTypeSize(...DynamicTypeSize.xLarge)
         .accessibilityShowsLargeContentViewer()
         .accessibilityElement(children: .combine)
