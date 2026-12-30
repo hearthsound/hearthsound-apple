@@ -749,8 +749,10 @@ package struct NativeAPI: Sendable {
 
     /// Maps a queue item to the song model.
     ///
-    /// The queue item carries no library, explicit or artwork flag, so the
-    /// store keeps the stored flags for songs it already holds.
+    /// The queue item carries no library, explicit or artwork flag. The store
+    /// keeps the stored flags for songs it already holds, and the library
+    /// sync reads real library membership from the availability endpoint for
+    /// the queue collections it stores.
     ///
     /// - Parameter item: The generated queue item.
     /// - Returns: The mapped song, with the joined artist as one credit.

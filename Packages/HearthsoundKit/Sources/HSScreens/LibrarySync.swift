@@ -639,9 +639,9 @@ package final class LibrarySync {
 
     /// Fetches and stores one song list with a known revision.
     ///
-    /// The queue endpoint used for liked, playlist, artist and library songs
-    /// carries no explicit or library flag, so their songs keep the stored
-    /// flags when another endpoint already stored them.
+    /// The queue endpoint used for liked, playlist and artist songs carries no
+    /// library flag, so their library membership is read from the
+    /// availability endpoint. A library queue holds only library songs.
     ///
     /// A stopped sync returns nil without a request.
     ///
@@ -655,7 +655,11 @@ package final class LibrarySync {
             let songs: [Song]
             let keepsDetails: Bool
             switch collection {
-            case .liked, .playlist, .artist, .library:
+            case .liked, .playlist, .artist:
+                let queued = try await native.songs(in: collection)
+                songs = try await applyingLibraryState(queued)
+                keepsDetails = true
+            case .library:
                 songs = try await native.songs(in: collection)
                 keepsDetails = true
             case .album(let id):
@@ -675,6 +679,32 @@ package final class LibrarySync {
             return nil
         } catch {
             return report(error)
+        }
+    }
+
+    /// Reads the caller's real library membership for songs that came from a
+    /// queue, which carries no library flag.
+    ///
+    /// - Parameter songs: The songs from a queue.
+    /// - Returns: The songs with the membership the availability endpoint
+    ///   reports; a song the server omits keeps its queue value.
+    /// - Throws: `HSError` when a request fails.
+    private func applyingLibraryState(_ songs: [Song]) async throws -> [Song] {
+        guard !songs.isEmpty else { return songs }
+        var inLibrary: [String: Bool] = [:]
+        let batchSize = 100
+        var start = 0
+        while start < songs.count {
+            let end = min(start + batchSize, songs.count)
+            let ids = songs[start..<end].map(\.id)
+            for row in try await rest.availability(ids: ids) {
+                inLibrary[row.id] = row.inLibrary
+            }
+            start = end
+        }
+        return songs.map { song in
+            guard let isInLibrary = inLibrary[song.id] else { return song }
+            return song.applying(EntityChange(id: song.id, inLibrary: isInLibrary))
         }
     }
 

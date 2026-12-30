@@ -50,6 +50,15 @@ private func queueAnswer(source: String) -> StubResponse {
         """)
 }
 
+/// An availability answer that keeps every asked song in the library.
+private func availabilityAnswer(_ request: StubRequest) -> StubResponse {
+    let rows = request.formValues
+        .filter { $0.name == "id" }
+        .map { entry in #"{"id":"\#(entry.value)","state":"local","inLibrary":true}"# }
+        .joined(separator: ",")
+    return restEnvelope(#""availabilities":{"availability":[\#(rows)]}"#)
+}
+
 /// Collects the latest values a stream yielded.
 private final class Latest<Value: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
@@ -95,6 +104,8 @@ struct LibrarySyncTests {
                 return json(#"{"items":[]}"#)
             case "/api/v1/library/queue":
                 return queueAnswer(source: request.queryValue("source") ?? "")
+            case "/rest/hsGetAvailability":
+                return availabilityAnswer(request)
             default:
                 return json("{}", status: 404)
             }
@@ -196,6 +207,8 @@ struct LibrarySyncTests {
                 return playlistsEnvelope(firstChanged: "c2", firstName: "Renamed")
             case "/api/v1/library/queue":
                 return queueAnswer(source: request.queryValue("source") ?? "")
+            case "/rest/hsGetAvailability":
+                return availabilityAnswer(request)
             default:
                 return json(#"{"items":[]}"#)
             }
@@ -243,6 +256,8 @@ struct LibrarySyncTests {
                 return restEnvelope(#""artists":{"index":[]}"#)
             case "/api/v1/library/queue":
                 return queueAnswer(source: request.queryValue("source") ?? "")
+            case "/rest/hsGetAvailability":
+                return availabilityAnswer(request)
             default:
                 return json("{}", status: 404)
             }
@@ -366,6 +381,8 @@ struct LibrarySyncTests {
                 return json(#"{"items":[]}"#)
             case "/api/v1/library/queue":
                 return queueAnswer(source: request.queryValue("source") ?? "")
+            case "/rest/hsGetAvailability":
+                return availabilityAnswer(request)
             default:
                 return json("{}", status: 404)
             }
@@ -495,5 +512,57 @@ struct LibrarySyncTests {
         #expect(error == nil)
         try? await Task.sleep(for: .milliseconds(80))
         #expect(harness.server.requests.isEmpty)
+    }
+
+    /// A song that comes in through a playlist queue takes its library
+    /// membership from the availability answer, not the queue's default.
+    @MainActor
+    @Test func playlistQueueSongTakesLibraryMembershipFromAvailability() async throws {
+        let harness = try ScreensHarness { request in
+            switch request.path {
+            case "/rest/getPlaylists":
+                return playlistsEnvelope(firstChanged: "c1")
+            case "/api/v1/library/queue":
+                return json("""
+                    {"source":"\(request.queryValue("source") ?? "")","startIndex":0,"items":[
+                      {"id":"tr_queue","title":"Song","coverArt":"tr_1","availability":"local","liked":false,"disliked":false}
+                    ]}
+                    """)
+            case "/rest/hsGetAvailability":
+                return restEnvelope(
+                    #""availabilities":{"availability":[{"id":"tr_queue","state":"remote","inLibrary":false}]}"#
+                )
+            default:
+                return json("{}", status: 404)
+            }
+        }
+        defer { harness.shutdown() }
+
+        let store = LibraryStore(
+            accountID: "acct-sync",
+            supportDirectory: harness.supportDirectory,
+            log: quietLog()
+        )
+        defer { store.erase() }
+        let connection = ServerConnection(
+            address: harness.server.baseURL,
+            apiKey: "k",
+            clientName: "hearthsound-ios-test"
+        )
+        let sync = LibrarySync(
+            native: NativeAPI(connection: connection, http: harness.client),
+            rest: RestClient(connection: connection, http: harness.client),
+            store: store,
+            clock: harness.clock
+        )
+
+        let error = await sync.refresh(.songs(.playlist("pl_1")))
+        #expect(error == nil)
+        let stored = store.songs(in: .playlist("pl_1"))?.first
+        #expect(stored?.inLibrary == false)
+        #expect(harness.server.requests.contains {
+            $0.path == "/rest/hsGetAvailability" &&
+                $0.formValues.contains { $0.name == "id" && $0.value == "tr_queue" }
+        })
     }
 }
