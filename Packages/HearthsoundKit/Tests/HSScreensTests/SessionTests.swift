@@ -128,12 +128,17 @@ struct SessionTests {
         })
         #expect(session.playback.phase == .playing)
         #expect(harness.engine.stopCount == stopsBefore)
+        let revisionBefore = session.libraryRevision
         await poll {
             harness.server.requests.contains {
                 $0.path == "/api/v1/auth/session" && $0.header("authorization") == "Bearer hs_new_key"
             }
         }
+        #expect(harness.server.requests.contains {
+            $0.path == "/api/v1/auth/session" && $0.header("authorization") == "Bearer hs_new_key"
+        })
         #expect(session.reauthentication == nil)
+        await poll { session.libraryRevision > revisionBefore }
 
         await session.signOut()
     }
