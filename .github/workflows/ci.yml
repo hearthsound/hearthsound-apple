@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-# Builds and tests the app in the iOS simulator on every push to main and on pull requests.
+# Builds the app and runs the unit tests on every push to main and on pull requests.
 name: CI
 
 on:
@@ -18,10 +18,8 @@ jobs:
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
       SETTINGS: >-
-        -project Hearthsound.xcodeproj -scheme Hearthsound -derivedDataPath DerivedData
-        -skipPackagePluginValidation CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO
-        COMPILATION_CACHE_ENABLE_CACHING=YES
-      DESTINATION: platform=iOS Simulator,name=iPhone 18 Pro
+        -project Hearthsound.xcodeproj -derivedDataPath DerivedData -skipPackagePluginValidation
+        COMPILER_INDEX_STORE_ENABLE=NO COMPILATION_CACHE_ENABLE_CACHING=YES
     steps:
       - uses: actions/checkout@v7
       # Xcode looks compiled code up by its content, so a cache from an older commit helps with everything that did not change since.
@@ -34,10 +32,15 @@ jobs:
             DerivedData/CompilationCache.noindex
           key: xcode-27.3-${{ hashFiles('**/Package.resolved') }}-${{ github.sha }}
           restore-keys: xcode-27.3-${{ hashFiles('**/Package.resolved') }}-
-      - name: Build
+      - name: Build the app
         run: >
-          xcodebuild build-for-testing $SETTINGS -destination "$DESTINATION"
-          -showBuildTimingSummary -resultBundlePath Build.xcresult
+          xcodebuild build $SETTINGS -scheme Hearthsound -destination 'generic/platform=iOS Simulator'
+          ARCHS=arm64 CODE_SIGNING_ALLOWED=NO -showBuildTimingSummary -resultBundlePath App.xcresult
+      # The tests run on the Mac itself. A simulator takes minutes to start here, and the tests need nothing from it.
+      - name: Build the tests
+        run: >
+          xcodebuild build-for-testing $SETTINGS -scheme HearthsoundUnit -destination 'platform=macOS'
+          -showBuildTimingSummary -resultBundlePath Tests.xcresult
       - name: Save packages and compiled code
         if: steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
@@ -48,15 +51,16 @@ jobs:
           key: ${{ steps.cache.outputs.cache-primary-key }}
       - name: Test
         run: >
-          xcodebuild test-without-building $SETTINGS -destination "$DESTINATION"
+          xcodebuild test-without-building $SETTINGS -scheme HearthsoundUnit -destination 'platform=macOS'
           -resultBundlePath Test.xcresult
       - name: Show failures
         if: failure()
         run: |
-          if [ -d Build.xcresult ]; then
-            xcrun xcresulttool get build-results --path Build.xcresult \
+          for bundle in App.xcresult Tests.xcresult; do
+            [ -d "$bundle" ] || continue
+            xcrun xcresulttool get build-results --path "$bundle" \
               | jq -r '.errors[]? | "::error title=Build::\(.message | gsub("\n"; " "))"'
-          fi
+          done
           if [ -d Test.xcresult ]; then
             xcrun xcresulttool get test-results tests --path Test.xcresult \
               | jq -r '.. | objects | select(.nodeType == "Test Case" and .result == "Failed") | .name as $test

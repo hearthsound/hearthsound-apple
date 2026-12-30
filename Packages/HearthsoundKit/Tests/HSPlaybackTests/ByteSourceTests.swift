@@ -305,10 +305,11 @@ struct ByteSourceTests {
                 probe.set(error: .unreachable)
             }
         }
-        await poll { server.requests.count >= 3 }
+        // The source starts at 0 by itself, before or after the read asks for 400,000. Either way the part after that comes next, not the gap.
+        let starts = { @Sendable in server.requests.compactMap { parseRange($0.header("range"))?.0 } }
+        await poll { starts().contains(450_000) }
         await poll { probe.data != nil }
-        let starts = server.requests.compactMap { parseRange($0.header("range"))?.0 }
-        #expect(Array(starts.prefix(3)) == [0, 400_000, 450_000])
+        #expect(Array(starts().drop { $0 != 400_000 }.prefix(2)) == [400_000, 450_000])
         #expect(probe.data == original.subdata(in: 400_000..<401_000))
         reader.cancel()
     }

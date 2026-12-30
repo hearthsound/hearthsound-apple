@@ -1,0 +1,103 @@
+{
+  "configurations" : [
+    {
+      "id" : "5B1C6B0E-3E0B-4B57-9C58-7A2F0C1D9E44",
+      "name" : "Default",
+      "options" : {
+
+      }
+    }
+  ],
+  "defaultOptions" : {
+    "diagnosticCollectionPolicy" : "Never",
+    "environmentVariableEntries" : [
+      {
+        "key" : "LIBDISPATCH_COOPERATIVE_POOL_STRICT",
+        "value" : "1"
+      }
+    ]
+  },
+  "testTargets" : [
+    {
+      "parallelizable" : false,
+      "target" : {
+        "containerPath" : "container:Packages\/HearthsoundKit",
+        "identifier" : "HSModelTests",
+        "name" : "HSModelTests"
+      }
+    },
+    {
+      "parallelizable" : false,
+      "target" : {
+        "containerPath" : "container:Packages\/HearthsoundKit",
+        "identifier" : "HSTransportTests",
+        "name" : "HSTransportTests"
+      }
+    },
+    {
+      "parallelizable" : false,
+      "target" : {
+        "containerPath" : "container:Packages\/HearthsoundKit",
+        "identifier" : "HSNativeAPITests",
+        "name" : "HSNativeAPITests"
+      }
+    },
+    {
+      "parallelizable" : false,
+      "target" : {
+        "containerPath" : "container:Packages\/HearthsoundKit",
+        "identifier" : "HSRestAPITests",
+        "name" : "HSRestAPITests"
+      }
+    },
+    {
+      "parallelizable" : false,
+      "target" : {
+        "containerPath" : "container:Packages\/HearthsoundKit",
+        "identifier" : "HSEventsTests",
+        "name" : "HSEventsTests"
+      }
+    },
+    {
+      "parallelizable" : false,
+      "target" : {
+        "containerPath" : "container:Packages\/HearthsoundKit",
+        "identifier" : "HSStoreTests",
+        "name" : "HSStoreTests"
+      }
+    },
+    {
+      "parallelizable" : false,
+      "target" : {
+        "containerPath" : "container:Packages\/HearthsoundKit",
+        "identifier" : "HSCarModelTests",
+        "name" : "HSCarModelTests"
+      }
+    },
+    {
+      "parallelizable" : false,
+      "target" : {
+        "containerPath" : "container:Packages\/HearthsoundKit",
+        "identifier" : "HSPlaybackTests",
+        "name" : "HSPlaybackTests"
+      }
+    },
+    {
+      "parallelizable" : false,
+      "target" : {
+        "containerPath" : "container:Packages\/HearthsoundKit",
+        "identifier" : "HSScreensTests",
+        "name" : "HSScreensTests"
+      }
+    },
+    {
+      "parallelizable" : false,
+      "target" : {
+        "containerPath" : "container:Packages\/HearthsoundKit",
+        "identifier" : "HSAudioEngineTests",
+        "name" : "HSAudioEngineTests"
+      }
+    }
+  ],
+  "version" : 1
+}
