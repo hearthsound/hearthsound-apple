@@ -1398,6 +1398,7 @@ struct PlaybackControllerTests {
             canAcquire: true,
             mediaDirectory: mediaDirectory,
             library: library,
+            songCache: SongCache(accountID: "second", cachesDirectory: harness.directory, library: library),
             http: harness.client,
             clock: harness.clock
         )
@@ -1731,11 +1732,308 @@ struct PlaybackControllerTests {
         #expect(harness.media.lastState?.song.id == "tr_2")
     }
 
+    // MARK: - Songs kept on the phone
+
+    /// A kept song starts from its file without the server, and a reset of the media services opens that file again.
+    @MainActor
+    @Test func keptSongPlaysAndSurvivesServicesResetWithoutTheServer() async throws {
+        let harness = try PlaybackHarness { request in
+            if request.path.hasSuffix("/rest/getSong") {
+                return StubResponse(status: 503)
+            }
+            if request.path.hasSuffix("/rest/stream") {
+                return audioResponse()
+            }
+            return envelope("")
+        }
+        defer { harness.shutdown() }
+        _ = try await keepSong("tr_1", in: harness)
+        let song = Song(id: "tr_1", title: "Kept", artists: [], duration: 120, availability: .local)
+        harness.controller.play([song], startingAt: 0)
+        await poll { harness.engine.loadRecords.count == 1 }
+        let first = try #require(harness.engine.loadRecords.first)
+        #expect(first.item.source is FileSource)
+        #expect(first.item.contentType == "audio/flac")
+        #expect(first.item.timeBase == 0)
+        #expect(first.position == 0)
+        #expect(harness.controller.isKept)
+        #expect(harness.controller.file?.suffix == "flac")
+
+        // The server cannot be asked: playback goes on with the kept file.
+        await poll { harness.server.requests.contains { $0.path.hasSuffix("/rest/getSong") } }
+        try? await Task.sleep(for: .milliseconds(80))
+        #expect(harness.controller.phase == .buffering)
+        harness.engine.emit(.playing, token: first.item.token)
+        await poll { harness.controller.phase == .playing }
+        #expect(!harness.server.requests.contains { $0.path.hasSuffix("/rest/stream") })
+
+        harness.session.emit(.servicesReset)
+        await poll { harness.engine.loadRecords.count == 2 }
+        let second = try #require(harness.engine.loadRecords.last)
+        #expect(second.item.source is FileSource)
+        #expect(second.item.contentType == "audio/flac")
+        #expect(harness.controller.isKept)
+        #expect(harness.engine.resetCount == 1)
+        #expect(!harness.server.requests.contains { $0.path.hasSuffix("/rest/stream") })
+        #expect(harness.library.keptSong(songID: "tr_1") != nil)
+    }
+
+    /// A kept copy that no longer matches the server's stored file is removed while it plays on.
+    @MainActor
+    @Test func changedStoredFileRemovesTheKeptCopy() async throws {
+        let harness = try PlaybackHarness(handler: storedSongsHandler())
+        defer { harness.shutdown() }
+        let changed = StoredFile(contentType: "audio/flac", suffix: "flac", size: 999, duration: 120)
+        _ = try await keepSong("tr_1", in: harness, file: changed)
+        let song = Song(id: "tr_1", title: "Kept", artists: [], duration: 120, availability: .local)
+        harness.controller.play([song], startingAt: 0)
+        await poll { harness.engine.loadRecords.count == 1 }
+        let load = try #require(harness.engine.loadRecords.first)
+        #expect(load.item.source is FileSource)
+
+        await poll { harness.library.keptSong(songID: "tr_1") == nil }
+        #expect(harness.library.keptSong(songID: "tr_1") == nil, "the stale copy was not removed")
+        #expect(harness.engine.loadRecords.count == 1, "the change reloaded the song")
+        harness.engine.emit(.playing, token: load.item.token)
+        await poll { harness.controller.phase == .playing }
+        #expect(harness.controller.phase == .playing)
+    }
+
+    /// A kept file that cannot be decoded is removed and the song plays from the server instead.
+    @MainActor
+    @Test func undecodableKeptCopyFallsBackToTheServer() async throws {
+        let harness = try PlaybackHarness(handler: storedSongsHandler())
+        defer { harness.shutdown() }
+        _ = try await keepSong("tr_1", in: harness)
+        let originalName = try #require(harness.library.keptSong(songID: "tr_1")).fileName
+        let song = Song(id: "tr_1", title: "Kept", artists: [], duration: 120, availability: .local)
+        harness.controller.play([song], startingAt: 0)
+        await poll { harness.engine.loadRecords.count == 1 }
+        let load = try #require(harness.engine.loadRecords.first)
+        #expect(load.item.source is FileSource)
+        harness.engine.emit(.playing, token: load.item.token)
+        await poll { harness.controller.phase == .playing }
+        harness.engine.emit(.position(20, received: nil), token: load.item.token)
+        await poll { harness.controller.position == 20 }
+
+        harness.engine.emit(.failed(.decoding), token: load.item.token)
+        await poll { harness.engine.loadRecords.count == 2 }
+        let retry = try #require(harness.engine.loadRecords.last)
+        #expect(!(retry.item.source is FileSource))
+        #expect(retry.item.contentType == "audio/flac")
+        #expect(retry.position == 20)
+        #expect(!harness.controller.isKept)
+        await poll { harness.library.keptSong(songID: "tr_1")?.fileName != originalName }
+        #expect(harness.library.keptSong(songID: "tr_1")?.fileName != originalName, "the undecodable copy was not removed")
+        await poll { harness.server.requests.contains { $0.path.hasSuffix("/rest/stream") } }
+        #expect(harness.server.requests.contains { $0.path.hasSuffix("/rest/stream") })
+    }
+
+    /// A kept transcode plays from the phone, and a broken one is fetched again as a transcode at the same place.
+    @MainActor
+    @Test func keptTranscodeFallsBackToATranscode() async throws {
+        let harness = try PlaybackHarness { request in
+            if request.path.hasSuffix("/rest/getSong") {
+                return songResponse(id: requestID(request) ?? "", contentType: "audio/wavpack", suffix: "wv", duration: 120)
+            }
+            if request.path.hasSuffix("/rest/stream") {
+                return audioResponse()
+            }
+            return envelope("")
+        }
+        defer { harness.shutdown() }
+        let file = StoredFile(contentType: "audio/wavpack", suffix: "wv", size: 12345, duration: 120)
+        _ = try await keepSong("tr_1", in: harness, file: file, isTranscode: true)
+        let originalName = try #require(harness.library.keptSong(songID: "tr_1")).fileName
+        let song = Song(id: "tr_1", title: "Packed", artists: [], duration: 120, availability: .local)
+        harness.controller.play([song], startingAt: 0)
+        await poll { harness.engine.loadRecords.count == 1 }
+        let load = try #require(harness.engine.loadRecords.first)
+        #expect(load.item.source is FileSource)
+        #expect(load.item.contentType == "audio/ogg")
+        #expect(harness.controller.file?.suffix == "wv", "the quality label must name the stored format")
+        #expect(harness.controller.isKept)
+        harness.engine.emit(.playing, token: load.item.token)
+        await poll { harness.controller.phase == .playing }
+        harness.engine.emit(.position(12, received: nil), token: load.item.token)
+        await poll { harness.controller.position == 12 }
+
+        harness.engine.emit(.failed(.decoding), token: load.item.token)
+        await poll { harness.engine.loadRecords.count == 2 }
+        let retry = try #require(harness.engine.loadRecords.last)
+        #expect(!(retry.item.source is FileSource))
+        #expect(retry.item.contentType == "audio/ogg")
+        #expect(retry.item.timeBase == 12)
+        #expect(!harness.controller.isKept)
+        await poll { harness.library.keptSong(songID: "tr_1")?.fileName != originalName }
+        let stream = try #require(harness.server.requests.last { $0.path.hasSuffix("/rest/stream") })
+        #expect(stream.queryValue("format") == "opus")
+    }
+
+    /// The next song kept on the phone is prepared from its file without waiting for the server.
+    @MainActor
+    @Test func keptNextSongIsPreparedFromTheCache() async throws {
+        let harness = try PlaybackHarness(handler: storedSongsHandler())
+        defer { harness.shutdown() }
+        _ = try await keepSong("tr_2", in: harness)
+        let songs = [
+            Song(id: "tr_1", title: "One", artists: [], duration: 120, availability: .local),
+            Song(id: "tr_2", title: "Two", artists: [], duration: 100, availability: .local),
+        ]
+        harness.controller.play(songs, startingAt: 0)
+        await poll { harness.engine.loadRecords.count == 1 }
+        let first = try #require(harness.engine.loadRecords.first)
+        harness.engine.emit(.playing, token: first.item.token)
+        await poll { harness.controller.phase == .playing }
+        harness.engine.emit(.position(90, received: nil), token: first.item.token)
+        await poll { harness.engine.nextCalls.count == 1 }
+        let prepared = try #require(harness.engine.nextCalls.first ?? nil)
+        #expect(prepared.source is FileSource)
+        #expect(prepared.contentType == "audio/flac")
+        #expect(prepared.token != first.item.token)
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(harness.library.keptSong(songID: "tr_2") != nil, "the matching kept copy was removed")
+    }
+
+    /// An upgrade event removes a song's kept copy, even when another song plays.
+    @MainActor
+    @Test func upgradeRemovesTheKeptCopy() async throws {
+        let harness = try PlaybackHarness(handler: storedSongsHandler())
+        defer { harness.shutdown() }
+        _ = try await keepSong("tr_2", in: harness)
+        let song = Song(id: "tr_1", title: "One", artists: [], duration: 120, availability: .local)
+        harness.controller.play([song], startingAt: 0)
+        await poll { harness.engine.loadRecords.count == 1 }
+        let load = try #require(harness.engine.loadRecords.first)
+        harness.engine.emit(.playing, token: load.item.token)
+        await poll { harness.controller.phase == .playing }
+
+        harness.controller.apply(.trackUpgraded(songID: "tr_2", shift: 0, contentType: "audio/flac"))
+        await poll { harness.library.keptSong(songID: "tr_2") == nil }
+        #expect(harness.library.keptSong(songID: "tr_2") == nil)
+    }
+
+    /// Picking a kept song while another plays starts it at once without asking whether it exists.
+    @MainActor
+    @Test func pickStartsWithAKeptSongWhileBusy() async throws {
+        let harness = try PlaybackHarness { request in
+            if request.path.hasSuffix("/rest/getSong") {
+                return songResponse(id: requestID(request) ?? "", contentType: "audio/flac", suffix: "flac", duration: 120)
+            }
+            if request.path.hasSuffix("/rest/stream") {
+                return audioResponse()
+            }
+            return envelope("")
+        }
+        defer { harness.shutdown() }
+        _ = try await keepSong("tr_kept", in: harness)
+        let playing = Song(id: "tr_1", title: "One", artists: [], duration: 120, availability: .local)
+        harness.controller.play([playing], startingAt: 0)
+        await poll { harness.engine.loadRecords.count == 1 }
+        let first = try #require(harness.engine.loadRecords.first)
+        harness.engine.emit(.playing, token: first.item.token)
+        await poll { harness.controller.phase == .playing }
+
+        let kept = Song(id: "tr_kept", title: "Kept", artists: [], duration: 120, availability: .remote)
+        let outcome = await harness.controller.pick([kept], startingAt: 0, shuffled: false, source: nil)
+        if case .started = outcome {
+        } else {
+            Issue.record("the kept song did not start: \(outcome)")
+        }
+        await poll { harness.engine.loadRecords.count == 2 }
+        let second = try #require(harness.engine.loadRecords.last)
+        #expect(second.item.source is FileSource)
+        #expect(harness.controller.queue.songs.map(\.id) == ["tr_kept"])
+    }
+
+    /// A downloaded file is kept once every byte arrived.
+    @MainActor
+    @Test func finishedDownloadIsKept() async throws {
+        let audio = Data((0..<12345).map { UInt8(truncatingIfNeeded: $0) })
+        let harness = try PlaybackHarness { request in
+            if request.path.hasSuffix("/rest/getSong") {
+                return songResponse(id: requestID(request) ?? "", contentType: "audio/flac", suffix: "flac", duration: 120)
+            }
+            if request.path.hasSuffix("/rest/stream") {
+                return StubResponse.data(audio, status: 206, headers: [
+                    "Content-Type": "audio/flac",
+                    "Content-Range": "bytes 0-\(audio.count - 1)/\(audio.count)",
+                    "ETag": "\"v1\"",
+                    "Accept-Ranges": "bytes",
+                ])
+            }
+            return envelope("")
+        }
+        defer { harness.shutdown() }
+        let song = Song(id: "tr_1", title: "Stored", artists: [], duration: 120, availability: .local)
+        harness.controller.play([song], startingAt: 0)
+        await poll { harness.library.keptSong(songID: "tr_1") != nil }
+        let row = try #require(harness.library.keptSong(songID: "tr_1"))
+        #expect(row.byteCount == Int64(audio.count))
+        #expect(!row.isTranscode)
+        #expect(row.file.suffix == "flac")
+        #expect(FileManager.default.fileExists(atPath: harness.songCache.directory.appendingPathComponent(row.fileName).path))
+    }
+
+    /// A download that never finished is not kept.
+    @MainActor
+    @Test func incompleteDownloadIsNotKept() async throws {
+        let harness = try PlaybackHarness { request in
+            if request.path.hasSuffix("/rest/getSong") {
+                return songResponse(id: requestID(request) ?? "", contentType: "audio/flac", suffix: "flac", duration: 120)
+            }
+            if request.path.hasSuffix("/rest/stream") {
+                let range = request.header("range") ?? ""
+                if range.hasPrefix("bytes=0-") {
+                    return StubResponse.data(Data(count: 6000), status: 206, headers: [
+                        "Content-Type": "audio/flac",
+                        "Content-Range": "bytes 0-5999/12345",
+                        "ETag": "\"v1\"",
+                        "Accept-Ranges": "bytes",
+                    ])
+                }
+                return StubResponse(status: 503)
+            }
+            return envelope("")
+        }
+        defer { harness.shutdown() }
+        let song = Song(id: "tr_1", title: "Stored", artists: [], duration: 120, availability: .local)
+        harness.controller.play([song], startingAt: 0)
+        await poll {
+            harness.server.requests.filter { $0.path.hasSuffix("/rest/stream") }.count >= 2
+        }
+        try? await Task.sleep(for: .milliseconds(120))
+        #expect(harness.library.keptSong(songID: "tr_1") == nil)
+    }
+
     // MARK: - Prepared next song
 
     /// A form value of a request, when present.
     private func formValue(_ request: StubRequest, _ name: String) -> String? {
         request.formValues.first { $0.name == name }?.value
+    }
+
+    /// Puts a file for a song in the harness's songs folder, as if it had played before.
+    ///
+    /// - Parameters:
+    ///   - songID: The song's client id.
+    ///   - harness: The test harness.
+    ///   - file: The stored file the kept copy stands for; the stub's own by default.
+    ///   - isTranscode: Whether the kept file is a transcode.
+    /// - Returns: The kept file's URL.
+    @discardableResult
+    private func keepSong(
+        _ songID: String,
+        in harness: PlaybackHarness,
+        file: StoredFile? = nil,
+        isTranscode: Bool = false
+    ) async throws -> URL {
+        try FileManager.default.createDirectory(at: harness.songCache.directory, withIntermediateDirectories: true)
+        let url = harness.songCache.directory.appendingPathComponent(UUID().uuidString.lowercased())
+        try Data(count: 4096).write(to: url)
+        let stored = file ?? StoredFile(contentType: "audio/flac", suffix: "flac", size: 12345, duration: 120)
+        await harness.songCache.keep(linkedFile: url, songID: songID, file: stored, isTranscode: isTranscode)
+        return url
     }
 
     /// A stub handler answering stored-file lookups, streams and the reporting endpoints for any song id.

@@ -35,6 +35,11 @@ private func makeSearch(_ harness: ScreensHarness) -> SearchModel {
     let native = NativeAPI(connection: connection, http: harness.client)
     let rest = RestClient(connection: connection, http: harness.client)
     let account = sampleAccount(address: harness.server.baseURL)
+    let library = LibraryStore(
+        accountID: "search",
+        supportDirectory: harness.supportDirectory,
+        log: HSLog { _, _ in }
+    )
     let playback = PlaybackController(
         engine: harness.engine,
         session: harness.session,
@@ -42,11 +47,8 @@ private func makeSearch(_ harness: ScreensHarness) -> SearchModel {
         rest: rest,
         canAcquire: account.canAcquire,
         mediaDirectory: MediaDirectory(accountID: "search", cachesDirectory: harness.cachesDirectory),
-        library: LibraryStore(
-            accountID: "search",
-            supportDirectory: harness.supportDirectory,
-            log: HSLog { _, _ in }
-        ),
+        library: library,
+        songCache: SongCache(accountID: "search", cachesDirectory: harness.cachesDirectory, library: library),
         http: harness.client,
         clock: harness.clock
     )

@@ -122,6 +122,7 @@ final class PlaybackHarness {
     let clock: ManualClock
     let controller: PlaybackController
     let library: LibraryStore
+    let songCache: SongCache
     let directory: URL
 
     /// Creates a harness around a stub handler.
@@ -178,6 +179,8 @@ final class PlaybackHarness {
             log: HSLog { _, _ in }
         )
         self.library = library
+        let songCache = SongCache(accountID: resolvedAccount.id, cachesDirectory: directory, library: library)
+        self.songCache = songCache
         self.controller = PlaybackController(
             engine: engine,
             session: session,
@@ -186,6 +189,7 @@ final class PlaybackHarness {
             canAcquire: resolvedAccount.canAcquire,
             mediaDirectory: mediaDirectory,
             library: library,
+            songCache: songCache,
             http: client,
             clock: clock,
             shuffle: shuffle

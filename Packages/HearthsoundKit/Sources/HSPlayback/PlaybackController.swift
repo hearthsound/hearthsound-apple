@@ -128,6 +128,8 @@ public final class PlaybackController: MediaCommandHandling {
     public private(set) var received: TimeInterval?
     /// The stored file of the current song, when its file is known; nil while a growing stream plays or no file is known yet.
     public private(set) var file: StoredFile?
+    /// Whether the current song plays from the copy kept on the phone.
+    package var isKept: Bool { currentKept != nil }
     /// Whether the current song plays from a growing stream that the server keeps fetching.
     public var isGrowingStream: Bool {
         currentDelivery == .growing
@@ -186,9 +188,14 @@ public final class PlaybackController: MediaCommandHandling {
         let contentType: String
         /// Whether a transcode is limited to stereo channels.
         let limitsToStereo: Bool
+        /// The kept copy the source reads, when it reads one.
+        let kept: KeptSong?
+
+        /// Whether the source reads a kept copy.
+        var isKept: Bool { kept != nil }
     }
 
-    /// One song's source built from its stored file.
+    /// One song's source built from its stored file, or from the copy kept on the phone.
     private struct PlayableSource {
         /// The source handed to the engine.
         let source: any ByteSource
@@ -204,6 +211,11 @@ public final class PlaybackController: MediaCommandHandling {
         let limitsToStereo: Bool
         /// The connection revision the source was built for.
         let revision: Int
+        /// The kept copy the source reads, when it reads one.
+        let kept: KeptSong?
+
+        /// Whether the source reads a kept copy.
+        var isKept: Bool { kept != nil }
     }
 
     private let engine: any AudioEngine
@@ -212,6 +224,7 @@ public final class PlaybackController: MediaCommandHandling {
     private var rest: RestClient
     private let mediaDirectory: MediaDirectory
     private let library: LibraryStore
+    private let songCache: SongCache
     private let http: HTTPClient
     private let clock: any HSTiming
     private let acquisition: AcquisitionService
@@ -262,6 +275,10 @@ public final class PlaybackController: MediaCommandHandling {
     private var growingTask: Task<Void, Never>?
     private var betterFile: BetterFile?
     private var betterFileTask: Task<Void, Never>?
+    /// The kept copy the current song plays from, when it plays from one.
+    private var currentKept: KeptSong?
+    /// Looks the kept copy up against the server once, beside playback.
+    private var keptCheckTask: Task<Void, Never>?
     /// The stored file the loaded audio was built from, when it was built from one.
     private var loadedFile: StoredFile?
     /// How many better files were taken over, to tell a seek that switched files.
@@ -284,6 +301,7 @@ public final class PlaybackController: MediaCommandHandling {
     ///   - canAcquire: Whether the signed-in account may acquire remote songs.
     ///   - mediaDirectory: The cache directory for fetched audio files.
     ///   - library: The library store holding pending plays and player settings.
+    ///   - songCache: The songs kept on the phone for offline playing.
     ///   - http: The HTTP client for streaming sources.
     ///   - clock: The clock for retries and deactivation.
     ///   - now: The wall clock for play start times.
@@ -296,6 +314,7 @@ public final class PlaybackController: MediaCommandHandling {
         canAcquire: Bool,
         mediaDirectory: MediaDirectory,
         library: LibraryStore,
+        songCache: SongCache,
         http: HTTPClient,
         clock: any HSTiming = SystemTiming(),
         now: @escaping @Sendable () -> Date = { Date() },
@@ -308,6 +327,7 @@ public final class PlaybackController: MediaCommandHandling {
         self.canAcquire = canAcquire
         self.mediaDirectory = mediaDirectory
         self.library = library
+        self.songCache = songCache
         self.http = http
         self.clock = clock
         self.shuffleOrder = shuffle
@@ -481,6 +501,13 @@ public final class PlaybackController: MediaCommandHandling {
             return .started
         }
         dropPendingPick()
+        // A song kept on the phone starts at once, as a stored one does.
+        if await songCache.kept(songID: target.id) != nil {
+            guard generation == pickGeneration else { return .replaced }
+            startQueue(songs, startingAt: index, shuffled: shuffled, source: source, readyMode: nil)
+            return .started
+        }
+        guard generation == pickGeneration else { return .replaced }
         do {
             let lookup = try await rest.song(id: target.id)
             guard generation == pickGeneration else { return .replaced }
@@ -525,6 +552,13 @@ public final class PlaybackController: MediaCommandHandling {
             return .started
         }
         dropPendingPick()
+        if await songCache.kept(songID: target.id) != nil {
+            guard generation == pickGeneration else { return .replaced }
+            guard let index = index(ofEntry: entry.id) else { return .replaced }
+            jumpToQueueIndex(index, readyMode: nil)
+            return .started
+        }
+        guard generation == pickGeneration else { return .replaced }
         do {
             let lookup = try await rest.song(id: target.id)
             guard generation == pickGeneration else { return .replaced }
@@ -1060,6 +1094,7 @@ public final class PlaybackController: MediaCommandHandling {
     ///   - songID: The song whose file was replaced.
     ///   - shift: What to add to a position in the old file to get the same moment in the better one.
     private func fileUpgraded(songID: String, shift: TimeInterval) {
+        forgetKeptCopy(songID: songID)
         if let entry = upcomingEntry, entry.song.id == songID,
            prepared?.entryID == entry.id || preparingEntryID == entry.id {
             withdrawPrepared()
@@ -1076,6 +1111,15 @@ public final class PlaybackController: MediaCommandHandling {
         betterFileTask?.cancel()
         betterFileTask = Task { [weak self] in
             await self?.replaceCurrentFile(songID: songID, shift: shift, token: expected)
+        }
+    }
+
+    /// Forgets the copy of a song kept on the phone, because the server has a better file now.
+    ///
+    /// - Parameter songID: The song whose file changed.
+    private func forgetKeptCopy(songID: String) {
+        Task { [songCache] in
+            await songCache.remove(songID: songID)
         }
     }
 
@@ -1124,6 +1168,7 @@ public final class PlaybackController: MediaCommandHandling {
         guard let better = betterFile else { return }
         betterFile = nil
         loadedFile = better.file
+        currentKept = nil
         file = better.file
         currentDelivery = better.playable.delivery
         currentContentType = better.playable.contentType
@@ -1189,7 +1234,7 @@ public final class PlaybackController: MediaCommandHandling {
             guard let lookup = try? await self.rest.song(id: song.id) else { return }
             guard self.isCurrent(expected) else { return }
             self.onSongRead?(lookup.song)
-            if self.currentDelivery != .growing {
+            if self.currentDelivery != .growing, self.currentKept == nil {
                 self.file = lookup.file
             }
         }
@@ -1230,6 +1275,7 @@ public final class PlaybackController: MediaCommandHandling {
         duration = song.duration
         file = nil
         loadedFile = nil
+        currentKept = nil
         awaitsPositionPublish = false
         cancelDeactivation()
         enqueueEngine { [engine = self.engine] in
@@ -1253,6 +1299,15 @@ public final class PlaybackController: MediaCommandHandling {
             return
         }
         startReadyMode = nil
+        if let kept = await songCache.kept(songID: song.id) {
+            guard isCurrent(expected) else { return }
+            if await loadKept(kept, token: expected, at: 0) {
+                checkKept(kept, token: expected)
+                return
+            }
+            await songCache.remove(songID: song.id)
+        }
+        guard isCurrent(expected) else { return }
         do {
             let lookup = try await rest.song(id: song.id)
             guard isCurrent(expected) else { return }
@@ -1290,6 +1345,7 @@ public final class PlaybackController: MediaCommandHandling {
         do {
             let playable = try makeSource(for: file, songID: song.id, at: start)
             guard isCurrent(expected) else { playable.source.close(); return }
+            currentKept = playable.kept
             limitsToStereo = playable.limitsToStereo
             sourceRevision = playable.revision
             await loadEngine(
@@ -1309,17 +1365,118 @@ public final class PlaybackController: MediaCommandHandling {
         }
     }
 
+    /// Loads the copy of the song kept on the phone, at a position.
+    ///
+    /// - Parameters:
+    ///   - kept: The kept copy.
+    ///   - expected: The token of the current song.
+    ///   - start: The position to start at.
+    /// - Returns: False when the kept file cannot be opened, so the song must come from the server.
+    private func loadKept(_ kept: KeptSong, token expected: Int, at start: TimeInterval) async -> Bool {
+        guard isCurrent(expected), currentSong != nil else { return false }
+        let playable: PlayableSource
+        do {
+            playable = try makeKeptSource(for: kept, at: start)
+        } catch {
+            return false
+        }
+        file = kept.file
+        loadedFile = kept.isTranscode ? nil : kept.file
+        currentKept = kept
+        limitsToStereo = playable.limitsToStereo
+        sourceRevision = playable.revision
+        await loadEngine(
+            token: expected,
+            source: playable.source,
+            contentType: playable.contentType,
+            timeBase: 0,
+            at: start,
+            delivery: .raw
+        )
+        return true
+    }
+
+    /// Looks the kept copy up on the server beside playback: a changed file drops the kept copy, this play goes on.
+    ///
+    /// Errors other than an unauthorized answer are ignored, since the kept copy plays on its own.
+    ///
+    /// - Parameters:
+    ///   - kept: The kept copy being played.
+    ///   - expected: The token of the current song.
+    private func checkKept(_ kept: KeptSong, token expected: Int) {
+        keptCheckTask?.cancel()
+        keptCheckTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let lookup = try await self.rest.song(id: kept.songID)
+                if let row = lookup?.song, self.isCurrent(expected) {
+                    self.onSongRead?(row)
+                }
+                // The copy is stale even when the listener skipped the song: the next play must not use it.
+                if let file = lookup?.file, Self.keptCopyIsStale(kept, against: file) {
+                    await self.songCache.remove(songID: kept.songID)
+                }
+            } catch let error as HSError {
+                if error == .unauthorized, self.isCurrent(expected) {
+                    self.onUnauthorized?()
+                }
+            } catch {
+                // The kept copy plays on its own.
+            }
+        }
+    }
+
+    /// Whether the server's stored file no longer matches the kept copy's stored file.
+    ///
+    /// - Parameters:
+    ///   - kept: The kept copy.
+    ///   - file: The stored file the server reports now.
+    /// - Returns: True when size or suffix differ.
+    private static func keptCopyIsStale(_ kept: KeptSong, against file: StoredFile) -> Bool {
+        file.size != kept.file.size || file.suffix.lowercased() != kept.file.suffix.lowercased()
+    }
+
+    /// Checks a kept copy prepared for the next song against the server, beside playback.
+    ///
+    /// A stale copy is removed and the next song is prepared again from the server.
+    ///
+    /// - Parameters:
+    ///   - kept: The kept copy.
+    ///   - entryID: The queue entry the copy is prepared for.
+    private func checkPreparedKept(_ kept: KeptSong, entryID: Int) {
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let lookup = try await self.rest.song(id: kept.songID)
+                if let file = lookup?.file, Self.keptCopyIsStale(kept, against: file) {
+                    await self.songCache.remove(songID: kept.songID)
+                    guard self.prepared?.entryID == entryID, self.prepared?.kept != nil else { return }
+                    self.withdrawPrepared()
+                    self.prepareNextIfNeeded()
+                }
+            } catch let error as HSError {
+                if error == .unauthorized, self.upcomingEntry?.id == entryID {
+                    self.onUnauthorized?()
+                }
+            } catch {
+                // The kept copy plays on its own.
+            }
+        }
+    }
+
     /// Loads a growing stream from the beginning.
     private func loadGrowing(token expected: Int) async {
         guard isCurrent(expected), let song = currentSong else { return }
         file = nil
         loadedFile = nil
+        currentKept = nil
         do {
             let source = try makeLinearSource(
                 songID: song.id,
                 delivery: .growing,
                 offset: 0,
-                limitsToStereo: limitsToStereo
+                limitsToStereo: limitsToStereo,
+                file: nil
             )
             guard isCurrent(expected) else { source.close(); return }
             sourceRevision = connectionRevision
@@ -1352,7 +1509,7 @@ public final class PlaybackController: MediaCommandHandling {
         let stereo = FormatPolicy.limitsToStereo(channels: file.channels)
         let delivery = FormatPolicy.delivery(contentType: file.contentType, suffix: file.suffix)
         if delivery == .raw {
-            let source = try makeRangedSource(songID: songID)
+            let source = try makeRangedSource(songID: songID, file: file)
             return PlayableSource(
                 source: source,
                 contentType: file.contentType,
@@ -1360,7 +1517,8 @@ public final class PlaybackController: MediaCommandHandling {
                 offset: start,
                 delivery: .raw,
                 limitsToStereo: stereo,
-                revision: connectionRevision
+                revision: connectionRevision,
+                kept: nil
             )
         }
         let offset = transcodeStart(start, limitsToStereo: stereo)
@@ -1368,7 +1526,8 @@ public final class PlaybackController: MediaCommandHandling {
             songID: songID,
             delivery: .transcode,
             offset: offset,
-            limitsToStereo: stereo
+            limitsToStereo: stereo,
+            file: file
         )
         return PlayableSource(
             source: source,
@@ -1377,16 +1536,51 @@ public final class PlaybackController: MediaCommandHandling {
             offset: 0,
             delivery: .transcode,
             limitsToStereo: stereo,
-            revision: connectionRevision
+            revision: connectionRevision,
+            kept: nil
         )
     }
 
-    /// Builds a ranged source for a stored raw stream.
-    private func makeRangedSource(songID: String) throws -> RangedSource {
+    /// Builds the source that reads the copy of a song kept on the phone.
+    ///
+    /// A kept transcode is an Ogg Opus file; any other kept file plays as its stored file did.
+    ///
+    /// - Parameters:
+    ///   - kept: The kept copy.
+    ///   - start: The position within the kept file.
+    /// - Returns: The source and its delivery facts.
+    private func makeKeptSource(for kept: KeptSong, at start: TimeInterval) throws -> PlayableSource {
+        let source = try FileSource(url: kept.url)
+        let stereo = FormatPolicy.limitsToStereo(channels: kept.file.channels)
+        let contentType = kept.isTranscode ? FormatPolicy.transcodedContentType : kept.file.contentType
+        return PlayableSource(
+            source: source,
+            contentType: contentType,
+            timeBase: 0,
+            offset: start,
+            delivery: .raw,
+            limitsToStereo: stereo,
+            revision: connectionRevision,
+            kept: kept
+        )
+    }
+
+    /// Builds a ranged source for a stored raw stream, keeping the file on the phone once every byte arrived.
+    ///
+    /// - Parameters:
+    ///   - songID: The song's client id.
+    ///   - file: The stored file, when known; without it the file is not kept.
+    /// - Returns: The source.
+    private func makeRangedSource(songID: String, file: StoredFile?) throws -> RangedSource {
         let fileURL = try mediaDirectory.createFile()
         let sparse = try SparseFile(url: fileURL)
         let request = rest.streamRequest(id: songID, delivery: .raw)
-        return RangedSource(request: request, http: http, file: sparse)
+        return RangedSource(
+            request: request,
+            http: http,
+            file: sparse,
+            onComplete: file.map { keepWhenComplete(songID: songID, file: $0, isTranscode: false) }
+        )
     }
 
     /// The position a transcode can start at: stereo-limited ones start on whole seconds.
@@ -1394,12 +1588,23 @@ public final class PlaybackController: MediaCommandHandling {
         stereo ? position.rounded(.down) : position
     }
 
-    /// Builds a linear source for a transcode or growing stream.
+    /// Builds a linear source for a transcode or growing stream, keeping a whole transcode once every byte arrived.
+    ///
+    /// Quick copies, and transcodes that start after the beginning of the song, are never kept.
+    ///
+    /// - Parameters:
+    ///   - songID: The song's client id.
+    ///   - delivery: What the stream delivers.
+    ///   - offset: The position the stream starts at.
+    ///   - stereo: Whether a transcode is limited to stereo channels.
+    ///   - file: The stored file, when known; without it the stream is not kept.
+    /// - Returns: The source.
     private func makeLinearSource(
         songID: String,
         delivery: Delivery,
         offset: TimeInterval,
-        limitsToStereo stereo: Bool
+        limitsToStereo stereo: Bool,
+        file: StoredFile?
     ) throws -> LinearSource {
         let fileURL = try mediaDirectory.createFile()
         let sparse = try SparseFile(url: fileURL)
@@ -1409,7 +1614,43 @@ public final class PlaybackController: MediaCommandHandling {
             offset: offset,
             limitsToStereo: stereo
         )
-        return LinearSource(request: request, http: http, file: sparse)
+        let keep: (@Sendable (URL) -> Void)? = if delivery == .transcode, offset <= 0, let file {
+            keepWhenComplete(songID: songID, file: file, isTranscode: true)
+        } else {
+            nil
+        }
+        return LinearSource(request: request, http: http, file: sparse, onComplete: keep)
+    }
+
+    /// Makes the completion callback that hard-links a finished file into the songs folder and records it.
+    ///
+    /// The link is made at once, before the source can remove its temporary file, so no byte is copied;
+    /// the row is saved afterwards.
+    ///
+    /// - Parameters:
+    ///   - songID: The song's client id.
+    ///   - file: The stored file the source was built from.
+    ///   - isTranscode: Whether the source is a transcode.
+    /// - Returns: The callback the source calls when every byte arrived.
+    private nonisolated func keepWhenComplete(
+        songID: String,
+        file: StoredFile,
+        isTranscode: Bool
+    ) -> @Sendable (URL) -> Void {
+        let cache = songCache
+        let directory = songCache.directory
+        let fileName = UUID().uuidString.lowercased()
+        return { sourceURL in
+            let linked = directory.appendingPathComponent(fileName)
+            do {
+                try FileManager.default.linkItem(at: sourceURL, to: linked)
+            } catch {
+                return
+            }
+            Task {
+                await cache.keep(linkedFile: linked, songID: songID, file: file, isTranscode: isTranscode)
+            }
+        }
     }
 
     /// Activates the audio session and loads the item into the engine.
@@ -1681,6 +1922,33 @@ public final class PlaybackController: MediaCommandHandling {
     ///   - entryID: The id of its queue entry.
     ///   - preparedToken: The token the engine reports when the song starts.
     private func prepare(song: Song, entryID: Int, token preparedToken: Int) async {
+        if let kept = await songCache.kept(songID: song.id) {
+            guard !Task.isCancelled, preparingEntryID == entryID, upcomingEntry?.id == entryID else { return }
+            if let playable = try? makeKeptSource(for: kept, at: 0) {
+                guard !Task.isCancelled, preparingEntryID == entryID, upcomingEntry?.id == entryID else {
+                    playable.source.close()
+                    return
+                }
+                preparingEntryID = nil
+                prepareTask = nil
+                prepared = PreparedSong(
+                    token: preparedToken,
+                    entryID: entryID,
+                    song: song,
+                    file: kept.file,
+                    delivery: .raw,
+                    contentType: playable.contentType,
+                    limitsToStereo: playable.limitsToStereo,
+                    kept: kept
+                )
+                let item = EngineItem(token: preparedToken, source: playable.source, contentType: playable.contentType, timeBase: 0)
+                await performEngine { [engine = self.engine] in
+                    await engine.setNext(item)
+                }
+                checkPreparedKept(kept, entryID: entryID)
+                return
+            }
+        }
         do {
             let lookup = try await rest.song(id: song.id)
             guard !Task.isCancelled, preparingEntryID == entryID, upcomingEntry?.id == entryID else { return }
@@ -1707,7 +1975,8 @@ public final class PlaybackController: MediaCommandHandling {
                 file: file,
                 delivery: playable.delivery,
                 contentType: playable.contentType,
-                limitsToStereo: playable.limitsToStereo
+                limitsToStereo: playable.limitsToStereo,
+                kept: nil
             )
             let item = EngineItem(
                 token: preparedToken,
@@ -1770,7 +2039,8 @@ public final class PlaybackController: MediaCommandHandling {
         currentContentType = song.contentType
         limitsToStereo = song.limitsToStereo
         file = song.file
-        loadedFile = song.file
+        loadedFile = song.kept?.isTranscode == true ? nil : song.file
+        currentKept = song.kept
         currentAcquisitionRetry = false
         streamRetryAttempts = 0
         streamRetryPosition = 0
@@ -1867,6 +2137,26 @@ public final class PlaybackController: MediaCommandHandling {
             finalFailure(token: expected, .playback(error))
             return
         }
+        if let kept = currentKept, error == .decoding {
+            // The kept copy cannot be decoded: remove it and load the stored file from the server at the same place.
+            currentKept = nil
+            let target = position
+            recoveryTask?.cancel()
+            recoveryTask = Task { [weak self] in
+                guard let self else { return }
+                await self.songCache.remove(songID: kept.songID)
+                await self.loadStored(file: kept.file, token: expected, at: target)
+            }
+            return
+        }
+        if error == .sourceReplaced {
+            // The server's file changed while it was being received: look the song up again before any more arrives.
+            recoveryTask?.cancel()
+            recoveryTask = Task { [weak self] in
+                await self?.resolveAgain(token: expected)
+            }
+            return
+        }
         if currentDelivery == .raw, error == .decoding, !rawFallbackUsed {
             rawFallbackUsed = true
             let target = position
@@ -1883,6 +2173,39 @@ public final class PlaybackController: MediaCommandHandling {
         scheduleRecovery(error: error, token: expected, target: .current)
     }
 
+    /// Looks a changed song up again and loads it at the current position.
+    ///
+    /// - Parameter expected: The token of the current song.
+    private func resolveAgain(token expected: Int) async {
+        guard isCurrent(expected), let song = currentSong else { return }
+        let target = position
+        do {
+            let lookup = try await rest.song(id: song.id)
+            guard isCurrent(expected) else { return }
+            if let row = lookup?.song {
+                onSongRead?(row)
+            }
+            if let file = lookup?.file {
+                await loadStored(file: file, token: expected, at: target)
+            } else if currentDelivery == .growing {
+                await loadGrowing(token: expected)
+            } else {
+                scheduleRecovery(error: .notFound, token: expected, target: .lookup)
+            }
+        } catch let error as HSError {
+            guard isCurrent(expected) else { return }
+            if error == .unauthorized {
+                onUnauthorized?()
+                finalFailure(token: expected, .playback(error))
+            } else {
+                scheduleRecovery(error: error, token: expected, target: .lookup)
+            }
+        } catch {
+            guard isCurrent(expected) else { return }
+            scheduleRecovery(error: .unreachable, token: expected, target: .lookup)
+        }
+    }
+
     /// Reloads the song as a transcode starting at a position.
     private func reloadAsTranscode(at target: TimeInterval, token expected: Int) async {
         guard isCurrent(expected), let song = currentSong else { return }
@@ -1892,9 +2215,11 @@ public final class PlaybackController: MediaCommandHandling {
                 songID: song.id,
                 delivery: .transcode,
                 offset: target,
-                limitsToStereo: limitsToStereo
+                limitsToStereo: limitsToStereo,
+                file: file
             )
             guard isCurrent(expected) else { source.close(); return }
+            currentKept = nil
             sourceRevision = connectionRevision
             await loadEngine(
                 token: expected,
@@ -1995,13 +2320,33 @@ public final class PlaybackController: MediaCommandHandling {
         let target = position
         switch currentDelivery {
         case .raw:
+            if let kept = currentKept {
+                if let playable = try? makeKeptSource(for: kept, at: target) {
+                    sourceRevision = connectionRevision
+                    await loadEngine(
+                        token: expected,
+                        source: playable.source,
+                        contentType: playable.contentType,
+                        timeBase: 0,
+                        at: target,
+                        delivery: .raw
+                    )
+                    return
+                }
+                // The kept file is gone: play the stored file from the server again, raw or transcoded as it needs.
+                currentKept = nil
+                await songCache.remove(songID: kept.songID)
+                await loadStored(file: kept.file, token: expected, at: target)
+                return
+            }
             guard let contentType = currentContentType else {
                 await reloadAsTranscode(at: target, token: expected)
                 return
             }
             do {
-                let source = try makeRangedSource(songID: song.id)
+                let source = try makeRangedSource(songID: song.id, file: file)
                 guard isCurrent(expected) else { source.close(); return }
+                currentKept = nil
                 sourceRevision = connectionRevision
                 await loadEngine(
                     token: expected,
@@ -2205,6 +2550,7 @@ public final class PlaybackController: MediaCommandHandling {
         currentDelivery = nil
         currentContentType = nil
         loadedFile = nil
+        currentKept = nil
         awaitsPositionPublish = false
         phase = .idle
         position = 0
@@ -2318,6 +2664,8 @@ public final class PlaybackController: MediaCommandHandling {
         refreshTask = nil
         recoveryTask?.cancel()
         recoveryTask = nil
+        keptCheckTask?.cancel()
+        keptCheckTask = nil
         growingTask?.cancel()
         growingTask = nil
         betterFileTask?.cancel()

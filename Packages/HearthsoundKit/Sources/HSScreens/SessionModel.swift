@@ -52,6 +52,12 @@ package final class SessionModel {
     package let playback: PlaybackController
     /// The local library database.
     package let library: LibraryStore
+    /// The songs played before, kept on the phone.
+    package let songCache: SongCache
+    /// The space kept songs may use, in bytes; zero is Off.
+    package private(set) var songCacheLimit: Int64
+    /// The space kept songs use now, or nil while it is being counted.
+    package private(set) var songCacheUsed: Int64?
     /// The refresher keeping the library database in step with the server.
     package let sync: LibrarySync
     /// The search model.
@@ -143,6 +149,14 @@ package final class SessionModel {
             log: log
         )
         self.library = library
+        let songCache = SongCache(
+            accountID: account.id,
+            cachesDirectory: dependencies.cachesDirectory,
+            library: library
+        )
+        self.songCache = songCache
+        self.songCacheLimit = max(0, library.setting(Int64.self, key: SongCache.limitKey) ?? SongCache.defaultLimit)
+        Task { await songCache.prepare() }
         let playback = PlaybackController(
             engine: dependencies.engine,
             session: dependencies.session,
@@ -151,6 +165,7 @@ package final class SessionModel {
             canAcquire: account.canAcquire,
             mediaDirectory: mediaDirectory,
             library: library,
+            songCache: songCache,
             http: http,
             clock: clock
         )
@@ -444,6 +459,22 @@ package final class SessionModel {
         }
     }
 
+    /// Counts the space the kept songs use, for the account screen.
+    package func refreshSongCacheUsage() async {
+        songCacheUsed = nil
+        let used = await songCache.usedBytes()
+        songCacheUsed = used
+    }
+
+    /// Changes the space kept songs may use, and counts what they use afterwards.
+    ///
+    /// - Parameter limit: The limit in bytes; zero is Off.
+    package func setSongCacheLimit(_ limit: Int64) async {
+        songCacheLimit = max(0, limit)
+        await songCache.setLimit(songCacheLimit)
+        await refreshSongCacheUsage()
+    }
+
     /// Dismisses the re-authentication sheet.
     package func cancelReauthentication() {
         reauthentication?.cancel()
@@ -469,7 +500,9 @@ package final class SessionModel {
         lyrics.stop()
         sync.stop()
         home.stop()
+        await songCache.removeAll()
         library.erase()
+        songCacheUsed = nil
         await events.finishSignals()
         await events.stop()
 
