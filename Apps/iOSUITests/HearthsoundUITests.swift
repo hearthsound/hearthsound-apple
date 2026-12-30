@@ -82,6 +82,7 @@ final class HearthsoundUITests: XCTestCase {
         surroundRow.tap()
         openNowPlaying()
         XCTAssertTrue(waitForElapsedToAdvance(timeout: 15), "5.1 song did not play")
+        pauseInPlayer()
         dismissPlayer()
 
         // (b) Fixture Song 1: shows acquisition progress, then plays.
@@ -91,6 +92,7 @@ final class HearthsoundUITests: XCTestCase {
         firstRow.tap()
         openNowPlaying()
         checkAcquisitionProgressAndPlayback()
+        pauseInPlayer()
 
         // (c) Fixture Song 2: the acquisition fails with a reason and Try Again.
         dismissPlayer()
@@ -279,6 +281,93 @@ final class HearthsoundUITests: XCTestCase {
             scrollTo(mostPlayedTitle, maxSwipes: 14),
             "Most Played shelf not kept after relaunch"
         )
+
+        // Player, queue and lyrics: play the Test Playlist from Tone flac and pause it, add Long mp3 with Play Next
+        // from its menu, remove it from the queue, open lyrics on Tone flac, and find the restored mini player after
+        // a relaunch.
+        for _ in 0..<10 {
+            app.swipeDown(velocity: .fast)
+        }
+        XCTAssertTrue(playlistCard.waitForExistence(timeout: 10), "Test Playlist card missing after relaunch")
+        var revisitDrags = 0
+        while !playlistCard.isHittable && revisitDrags < 4 {
+            let y = playlistCard.frame.midY
+            let origin = app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
+            let from = origin.withOffset(CGVector(dx: app.frame.width - 60, dy: y))
+            let to = origin.withOffset(CGVector(dx: 40, dy: y))
+            from.press(forDuration: 0.05, thenDragTo: to)
+            revisitDrags += 1
+        }
+        XCTAssertTrue(playlistCard.isHittable, "Test Playlist card stayed off the shelf's screen after relaunch")
+        playlistCard.tap()
+        let toneRow = songRow(titled: "Tone flac")
+        XCTAssertTrue(toneRow.waitForExistence(timeout: 15), "playlist songs did not load again")
+        toneRow.tap()
+        openNowPlaying()
+        XCTAssertTrue(
+            app.staticTexts["player.title"].waitForExistence(timeout: 10),
+            "player did not open on Tone flac"
+        )
+        pauseInPlayer()
+        let queueButton = app.buttons["player.queue"]
+        XCTAssertTrue(queueButton.waitForExistence(timeout: 5), "queue button missing")
+        queueButton.tap()
+        XCTAssertTrue(
+            app.staticTexts["Playing Next"].firstMatch.waitForExistence(timeout: 5),
+            "queue panel did not open"
+        )
+        attach("13-queue")
+        dismissPlayer()
+
+        search("Long mp3")
+        let longRow = songRow(titled: "Long mp3")
+        XCTAssertTrue(longRow.waitForExistence(timeout: 15), "Long mp3 row did not appear")
+        let longID = String(longRow.identifier.dropFirst("song.row.".count))
+        let longMenu = app.buttons["song.menu.\(longID)"].firstMatch
+        XCTAssertTrue(longMenu.waitForExistence(timeout: 5), "row menu button missing")
+        longMenu.tap()
+        let playNext = app.buttons["Play Next"].firstMatch
+        XCTAssertTrue(playNext.waitForExistence(timeout: 5), "Play Next menu item missing")
+        playNext.tap()
+        Thread.sleep(forTimeInterval: 0.6)
+
+        openNowPlaying()
+        queueButton.tap()
+        // The queue row carries the duration as well as the title and artist, unlike the search row behind the player.
+        let upcoming = app.buttons.matching(
+            NSPredicate(format: "label BEGINSWITH 'Long mp3, Long Test,'")
+        ).firstMatch
+        XCTAssertTrue(upcoming.waitForExistence(timeout: 10), "Long mp3 did not show under Playing Next")
+        attach("14-queue-with-long-mp3")
+        upcoming.swipeLeft()
+        let remove = app.buttons["Remove"].firstMatch
+        if remove.waitForExistence(timeout: 2) {
+            remove.tap()
+        }
+        XCTAssertTrue(
+            waitUntil(timeout: 10) { !upcoming.exists },
+            "Long mp3 stayed in the queue after Remove"
+        )
+
+        let lyricsButton = app.buttons["player.lyrics"]
+        XCTAssertTrue(lyricsButton.waitForExistence(timeout: 5), "lyrics button missing")
+        lyricsButton.tap()
+        let lyricLine = app.descendants(matching: .any).matching(
+            NSPredicate(format: "identifier BEGINSWITH 'lyrics.line.'")
+        ).firstMatch
+        XCTAssertTrue(lyricLine.waitForExistence(timeout: 15), "synced lyrics did not appear for Tone flac")
+        attach("15-lyrics")
+        dismissPlayer()
+
+        app.terminate()
+        app.launch()
+        let miniPlayer = app.buttons["mini.open"]
+        XCTAssertTrue(miniPlayer.waitForExistence(timeout: 30), "mini player did not come back after relaunch")
+        XCTAssertTrue(
+            miniPlayer.label.contains("Tone flac"),
+            "mini player shows \(miniPlayer.label) after relaunch"
+        )
+        attach("16-mini-player-restored")
         signOut()
     }
 
@@ -576,6 +665,19 @@ final class HearthsoundUITests: XCTestCase {
                 waitUntil(timeout: 2) { !self.app.keyboards.firstMatch.exists }
                 return
             }
+        }
+    }
+
+    /// Pauses the current song in the open player, so the next pick from a list starts its own queue at once.
+    private func pauseInPlayer() {
+        let button = app.buttons["player.playPause"].firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: 10), "play button missing")
+        if button.label == "Pause" {
+            button.tap()
+            XCTAssertTrue(
+                waitUntil(timeout: 5) { button.exists && button.label == "Play" },
+                "playback did not pause"
+            )
         }
     }
 

@@ -254,6 +254,34 @@ struct ContractTests {
         let mp3Song = try #require(toneResults.songs.first { $0.title == "Tone mp3" })
         try await rest.setQueue(current: flacSong.id, next: [mp3Song.id])
 
+        // Lyrics: Tone flac has ten synced lines; Tone mp3 has plain lines.
+        let flacLyrics = try #require(try await rest.lyrics(id: flacSong.id))
+        #expect(flacLyrics.isSynced)
+        #expect(flacLyrics.lines.count == 10)
+        #expect(flacLyrics.lines.first?.text == "Line one of the tone")
+        let mp3Lyrics = try #require(try await rest.lyrics(id: mp3Song.id))
+        #expect(!mp3Lyrics.isSynced)
+        #expect(mp3Lyrics.lines.first?.text == "First verse, line one")
+
+        // Saving a queue stores its songs, place and position; reading it back gives the same.
+        try await rest.savePlayQueueByIndex(ids: [flacSong.id, mp3Song.id], currentIndex: 1, position: 12.5)
+        let savedQueue = try #require(try await rest.savedQueue())
+        #expect(savedQueue.songs.map(\.id) == [flacSong.id, mp3Song.id])
+        #expect(savedQueue.currentIndex == 1)
+        #expect(savedQueue.position == 12.5)
+        #expect(savedQueue.changedBy == "hearthsound-contract")
+
+        // The active acquisition list reads; ended fetches are not in it, and cancelling one the server never had is
+        // not found.
+        let activeAcquisitions = try await rest.acquisitions(count: 500)
+        #expect(!activeAcquisitions.contains { $0.targetID == fixtureOne.id || $0.targetID == fixtureTwo.id })
+        do {
+            try await rest.cancelAcquisition(id: "ac_01mb3835m0ewrr8pzz1etmtrrp")
+            Issue.record("cancelling an acquisition the server never had succeeded")
+        } catch let error as HSError {
+            #expect(error == .notFound)
+        }
+
         // Revoking the key invalidates it.
         try await native.revokeKey(id: keyID)
         do {
