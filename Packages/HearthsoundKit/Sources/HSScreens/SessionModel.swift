@@ -206,6 +206,7 @@ package final class SessionModel {
         playback.onQueueMoved = { [weak self] current, next in
             self?.lyrics.moved(current: current?.id, ahead: next?.id)
         }
+        playback.announceRestoredQueue()
 
         sync.onLibraryChanged = { [weak self] in
             guard let self else { return }
@@ -262,6 +263,9 @@ package final class SessionModel {
         }
         playback.drainPendingPlays()
         startRefresh()
+        Task { [weak self] in
+            await self?.playback.restoreFromServer()
+        }
         Task { [weak self] in
             await self?.home.refresh(includingRandom: true)
         }
@@ -447,8 +451,9 @@ package final class SessionModel {
         sceneBecameActive()
     }
 
-    /// The scene entered the background: stop the events only when idle or failed.
+    /// The scene entered the background: save the queue and position, and stop the events only when idle or failed.
     package func sceneEnteredBackground() {
+        playback.flushSavedQueue()
         switch playback.phase {
         case .idle, .failed:
             Task { [weak self] in
@@ -569,6 +574,9 @@ package final class SessionModel {
             sync.refreshAll()
             playback.drainPendingPlays()
             lyrics.reconnected()
+            Task { [weak self] in
+                await self?.playback.restoreFromServer()
+            }
             Task { [weak self] in
                 await self?.home.refresh(includingRandom: false)
             }

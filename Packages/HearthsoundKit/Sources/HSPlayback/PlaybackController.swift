@@ -225,6 +225,7 @@ public final class PlaybackController: MediaCommandHandling {
     private let mediaDirectory: MediaDirectory
     private let library: LibraryStore
     private let songCache: SongCache
+    private let queueKeeper: QueueKeeper
     private let http: HTTPClient
     private let clock: any HSTiming
     private let acquisition: AcquisitionService
@@ -252,6 +253,14 @@ public final class PlaybackController: MediaCommandHandling {
     private var token = 0
     private var issuedTokens = 0
     private var currentSong: Song?
+    /// Where the current song resumes from, while the restored queue has not played yet.
+    private var resumePosition: TimeInterval?
+    /// The queue entry the resume position belongs to.
+    private var resumeEntryID: Int?
+    /// Whether the server's saved queue was read already.
+    private var serverQueueChecked = false
+    /// Whether the server's saved queue is being read now.
+    private var serverQueueFetching = false
     private var currentDelivery: Delivery?
     private var limitsToStereo = false
     private var currentContentType: String?
@@ -328,6 +337,7 @@ public final class PlaybackController: MediaCommandHandling {
         self.mediaDirectory = mediaDirectory
         self.library = library
         self.songCache = songCache
+        self.queueKeeper = QueueKeeper(library: library, rest: rest, clock: clock)
         self.http = http
         self.clock = clock
         self.shuffleOrder = shuffle
@@ -358,6 +368,7 @@ public final class PlaybackController: MediaCommandHandling {
         }
         media.commands = self
         startEventLoops()
+        restore()
     }
 
     // MARK: - Public controls
@@ -922,6 +933,7 @@ public final class PlaybackController: MediaCommandHandling {
         case .playing, .buffering:
             setPhase(.paused)
             reporter.paused(position: position)
+            notePosition(force: true, sendQueue: true)
             enqueueEngine { [engine = self.engine] in
                 await engine.pause()
             }
@@ -977,6 +989,8 @@ public final class PlaybackController: MediaCommandHandling {
             queue.currentIndex = 0
         }
         isPlayRequested = true
+        resumePosition = nil
+        resumeEntryID = nil
         startCurrentSong(acquisitionRetry: false)
     }
 
@@ -990,6 +1004,9 @@ public final class PlaybackController: MediaCommandHandling {
         let targetIndex = (position > 3 || index == 0) ? index : index - 1
         queue.currentIndex = targetIndex
         isPlayRequested = true
+        // A restarted song plays from the beginning, not from a restored position.
+        resumePosition = nil
+        resumeEntryID = nil
         startCurrentSong(acquisitionRetry: false)
     }
 
@@ -1001,7 +1018,17 @@ public final class PlaybackController: MediaCommandHandling {
     /// - Parameter position: The requested song position in seconds.
     public func seek(to position: TimeInterval) {
         let requested = max(0, position)
-        guard phase != .idle, currentSong != nil else { return }
+        if phase == .idle {
+            // A restored song moves where it will resume from; nothing is loaded yet.
+            guard let entry = queue.currentEntry else { return }
+            self.position = requested
+            positionDate = Date()
+            resumePosition = requested
+            resumeEntryID = entry.id
+            notePosition(force: true)
+            return
+        }
+        guard currentSong != nil else { return }
         let expected = token
         Task { [weak self] in
             await self?.performSeek(to: requested, token: expected)
@@ -1037,6 +1064,7 @@ public final class PlaybackController: MediaCommandHandling {
         acquisition.updateRest(updated)
         pendingAcquisition.updateRest(updated)
         reporter.updateRest(updated)
+        queueKeeper.updateRest(updated)
         withdrawPrepared()
     }
 
@@ -1047,6 +1075,7 @@ public final class PlaybackController: MediaCommandHandling {
 
     /// Stops playback for good when the account signs out.
     package func shutdown() {
+        queueKeeper.stop()
         stop()
         dropPendingPick()
         pickGeneration += 1
@@ -1054,6 +1083,167 @@ public final class PlaybackController: MediaCommandHandling {
         unshuffled = nil
         notifyQueueMoved()
         media.commands = nil
+    }
+
+    /// Restores the queue last saved on this phone, paused at the same position, without loading any audio.
+    ///
+    /// Does nothing when the queue is not empty or something plays. Call once when the session opens.
+    package func restore() {
+        guard queue.isEmpty, queue.currentIndex == nil, phase == .idle, currentSong == nil else { return }
+        guard let stored = QueueKeeper.storedQueue(in: library) else { return }
+        let saved = QueueKeeper.storedPosition(in: library)
+        let position = saved.flatMap { saved in
+            saved.index == stored.currentIndex && saved.songID == stored.songs[stored.currentIndex].id
+                ? saved.seconds
+                : nil
+        } ?? 0
+        let positions = stored.unshuffled.flatMap { positions in
+            Self.isPermutation(positions, count: stored.songs.count) ? positions : nil
+        }
+        isShuffled = positions != nil
+        installRestored(songs: stored.songs, currentIndex: stored.currentIndex, unshuffledPositions: positions, position: position)
+    }
+
+    /// Restores the queue another device last saved on the server, when this phone has none, paused at the same position.
+    ///
+    /// Does nothing once the server was read, or while a queue is loaded or playing. A shuffle setting keeps shuffle on
+    /// with the order the queue came in.
+    package func restoreFromServer() async {
+        guard !serverQueueChecked, !serverQueueFetching else { return }
+        // The phone's own queue wins; the server's is only read when there is none.
+        guard queue.isEmpty, queue.currentIndex == nil, phase == .idle, currentSong == nil else {
+            serverQueueChecked = true
+            return
+        }
+        serverQueueFetching = true
+        defer { serverQueueFetching = false }
+        do {
+            let saved = try await rest.savedQueue()
+            serverQueueChecked = true
+            guard queue.isEmpty, queue.currentIndex == nil, phase == .idle, currentSong == nil,
+                  let saved, saved.songs.indices.contains(saved.currentIndex) else { return }
+            // With shuffle on, the queue arrived in shuffled order; its unshuffled order is the order it came in.
+            let positions = isShuffled ? Array(0..<saved.songs.count) : nil
+            installRestored(songs: saved.songs, currentIndex: saved.currentIndex, unshuffledPositions: positions, position: saved.position)
+        } catch let error as HSError {
+            if error == .unauthorized {
+                onUnauthorized?()
+            }
+        } catch {
+            // The next connection tries again.
+        }
+    }
+
+    /// Writes the queue and its position at once and sends the queue to the server, for the app entering the background.
+    package func flushSavedQueue() {
+        queueKeeper.flush()
+    }
+
+    /// Installs a restored queue, paused at a position, without loading or reporting anything.
+    ///
+    /// - Parameters:
+    ///   - songs: The songs in play order.
+    ///   - currentIndex: The index of the song playback stopped at.
+    ///   - unshuffledPositions: The play-order positions in the order shuffle replaced, when shuffle is on.
+    ///   - position: The position within that song, in seconds.
+    private func installRestored(
+        songs: [Song],
+        currentIndex: Int,
+        unshuffledPositions: [Int]?,
+        position seconds: TimeInterval
+    ) {
+        guard songs.indices.contains(currentIndex) else { return }
+        let entries = makeEntries(songs)
+        queue = Queue(entries: entries, currentIndex: currentIndex)
+        unshuffled = unshuffledPositions.map { positions in positions.map { entries[$0] } }
+        let entry = entries[currentIndex]
+        var position = max(0, seconds)
+        if let duration = entry.song.duration, duration > 0, position >= duration {
+            // A position past the end starts the song again.
+            position = 0
+        }
+        self.position = position
+        positionDate = Date()
+        duration = entry.song.duration
+        resumePosition = position
+        resumeEntryID = entry.id
+        if let stored = storedQueue() {
+            queueKeeper.restored(
+                stored,
+                position: StoredQueuePosition(index: stored.currentIndex, songID: entry.song.id, seconds: position)
+            )
+        }
+        notifyQueueMoved()
+    }
+
+    /// Whether the values are each index from zero up to the count exactly once.
+    ///
+    /// - Parameters:
+    ///   - positions: The values to check.
+    ///   - count: How many indices there are.
+    /// - Returns: True when they form a permutation.
+    private static func isPermutation(_ positions: [Int], count: Int) -> Bool {
+        guard positions.count == count else { return false }
+        return Set(positions) == Set(0..<count)
+    }
+
+    /// The queue as it is kept: trimmed around the current song, with the shuffle order as play-order positions.
+    ///
+    /// - Returns: The stored queue, or nil when the queue is empty.
+    private func storedQueue() -> StoredQueue? {
+        let entries = queue.entries
+        guard !entries.isEmpty else { return nil }
+        let current = queue.currentIndex ?? 0
+        guard entries.indices.contains(current) else { return nil }
+        let start = Self.storedQueueStart(count: entries.count, currentIndex: current)
+        let end = min(start + Self.storedQueueLimit, entries.count)
+        let range = start..<end
+        let songs = range.map { entries[$0].song }
+        var positions: [Int]?
+        if let unshuffled, !unshuffled.isEmpty {
+            let playOrder = Dictionary(uniqueKeysWithValues: entries.enumerated().map { ($0.element.id, $0.offset) })
+            positions = unshuffled.compactMap { entry in
+                guard let index = playOrder[entry.id], range.contains(index) else { return nil }
+                return index - start
+            }
+            if positions?.isEmpty == true {
+                positions = nil
+            }
+        }
+        return StoredQueue(songs: songs, unshuffled: positions, currentIndex: current - start)
+    }
+
+    /// How many songs a stored queue keeps at most.
+    private static let storedQueueLimit = 1000
+    /// How many songs before the current one a stored queue keeps.
+    private static let storedQueueBefore = 500
+
+    /// The first index a stored queue keeps, so the current song sits near the middle.
+    ///
+    /// - Parameters:
+    ///   - count: The queue's length.
+    ///   - currentIndex: The current song's index.
+    /// - Returns: The first kept index.
+    private static func storedQueueStart(count: Int, currentIndex: Int) -> Int {
+        guard count > storedQueueLimit else { return 0 }
+        return min(max(currentIndex - storedQueueBefore, 0), count - storedQueueLimit)
+    }
+
+    /// Records the current position with the queue keeper.
+    ///
+    /// - Parameters:
+    ///   - force: Whether the position is written even when it moved less than five seconds.
+    ///   - sendQueue: Whether the queue is sent to the server as well.
+    private func notePosition(force: Bool, sendQueue: Bool = false) {
+        guard let index = queue.currentIndex, queue.entries.indices.contains(index) else { return }
+        let entry = queue.entries[index]
+        // The stored queue is trimmed around the current song, so the position uses its index there.
+        let storedIndex = index - Self.storedQueueStart(count: queue.entries.count, currentIndex: index)
+        queueKeeper.positionChanged(
+            StoredQueuePosition(index: storedIndex, songID: entry.song.id, seconds: position),
+            force: force,
+            sendQueue: sendQueue
+        )
     }
 
     /// Applies one server event to the playback queues and the acquisition flows.
@@ -1220,13 +1410,20 @@ public final class PlaybackController: MediaCommandHandling {
             }
             pendingPlan = .newQueue(songs: songs, originalIndex: originalIndex, shuffled: shuffled, source: source)
         }
+        if let stored = storedQueue() {
+            queueKeeper.songsChanged(stored)
+        }
     }
 
     /// Reads the current song again, so a like, rating or library change made elsewhere reaches the player.
     ///
     /// The lookup only feeds `onSongRead` and the stored file, never the playback state.
     package func refreshCurrentSong() {
-        guard let song = currentSong, phase != .idle else { return }
+        guard phase != .idle else {
+            refreshRestoredSong()
+            return
+        }
+        guard let song = currentSong else { return }
         let expected = token
         refreshTask?.cancel()
         refreshTask = Task { [weak self] in
@@ -1238,6 +1435,24 @@ public final class PlaybackController: MediaCommandHandling {
                 self.file = lookup.file
             }
         }
+    }
+
+    /// Reads the restored current song again while nothing plays, so a like or library change made elsewhere shows.
+    private func refreshRestoredSong() {
+        guard let song = queue.current else { return }
+        refreshTask?.cancel()
+        refreshTask = Task { [weak self] in
+            guard let self else { return }
+            guard let lookup = try? await self.rest.song(id: song.id) else { return }
+            guard self.phase == .idle, self.queue.current?.id == song.id else { return }
+            self.onSongRead?(lookup.song)
+        }
+    }
+
+    /// Tells the listener which song is current for a queue restored before the listener was given the callback.
+    package func announceRestoredQueue() {
+        guard phase == .idle, queue.current != nil else { return }
+        notifyQueueMoved()
     }
 
     /// Asks the acquisition flows to resync with the server after lost events.
@@ -1255,6 +1470,10 @@ public final class PlaybackController: MediaCommandHandling {
             return
         }
         let song = entry.song
+        if entry.id != resumeEntryID {
+            resumePosition = nil
+            resumeEntryID = nil
+        }
         reporter.finished(position: position)
         startReadyMode = readyMode
         token = nextToken()
@@ -1269,7 +1488,7 @@ public final class PlaybackController: MediaCommandHandling {
         streamRetryAttempts = 0
         streamRetryPosition = 0
         rawFallbackUsed = false
-        position = 0
+        position = resumePosition ?? 0
         positionDate = Date()
         received = nil
         duration = song.duration
@@ -1299,9 +1518,10 @@ public final class PlaybackController: MediaCommandHandling {
             return
         }
         startReadyMode = nil
+        let start = resumePosition ?? 0
         if let kept = await songCache.kept(songID: song.id) {
             guard isCurrent(expected) else { return }
-            if await loadKept(kept, token: expected, at: 0) {
+            if await loadKept(kept, token: expected, at: start) {
                 checkKept(kept, token: expected)
                 return
             }
@@ -1315,10 +1535,19 @@ public final class PlaybackController: MediaCommandHandling {
                 onSongRead?(row)
             }
             if let file = lookup?.file {
-                await loadStored(file: file, token: expected, at: 0)
+                await loadStored(file: file, token: expected, at: start)
             } else if !canAcquire {
                 finalFailure(token: expected, .acquisition(reason: .permissionDenied, detail: nil))
             } else {
+                // A song that must be fetched starts from the beginning.
+                if resumePosition != nil || resumeEntryID != nil || position != 0 {
+                    resumePosition = nil
+                    resumeEntryID = nil
+                    position = 0
+                    positionDate = Date()
+                    publishNowPlaying()
+                    notePosition(force: true)
+                }
                 acquisition.request(id: song.id, retry: currentAcquisitionRetry)
             }
         } catch let error as HSError {
@@ -1831,6 +2060,8 @@ public final class PlaybackController: MediaCommandHandling {
             guard isPlayRequested else { break }
             cancelDeactivation()
             setPhase(.playing)
+            resumePosition = nil
+            resumeEntryID = nil
             if let song = currentSong {
                 reporter.started(token: token, song: song)
             }
@@ -1839,6 +2070,7 @@ public final class PlaybackController: MediaCommandHandling {
             if phase != .paused {
                 setPhase(.paused)
             }
+            notePosition(force: true, sendQueue: true)
             scheduleDeactivation()
         case .position(let value, let receivedValue):
             position = value
@@ -1855,6 +2087,7 @@ public final class PlaybackController: MediaCommandHandling {
             if streamRetryAttempts > 0, value >= streamRetryPosition + 10 {
                 streamRetryAttempts = 0
             }
+            notePosition(force: false)
             prepareNextIfNeeded()
         case .duration(let value):
             duration = value
@@ -2393,6 +2626,7 @@ public final class PlaybackController: MediaCommandHandling {
                 position = target
                 positionDate = Date()
                 publishNowPlaying()
+                notePosition(force: true)
             }
             return
         }
@@ -2410,6 +2644,7 @@ public final class PlaybackController: MediaCommandHandling {
                     position = fallback
                     positionDate = Date()
                     publishNowPlaying()
+                    notePosition(force: true)
                 }
             }
         case .raw, .none:
@@ -2557,6 +2792,12 @@ public final class PlaybackController: MediaCommandHandling {
         positionDate = Date()
         received = nil
         isPlayRequested = false
+        resumePosition = nil
+        resumeEntryID = nil
+        notePosition(force: true, sendQueue: true)
+        if let stored = storedQueue() {
+            queueKeeper.queueChanged(stored, seconds: position)
+        }
         publishNowPlaying()
         notifyQueueMoved()
         cancelDeactivation()
@@ -2647,6 +2888,9 @@ public final class PlaybackController: MediaCommandHandling {
 
     /// Declares the current and upcoming songs of the queue to the server.
     private func reportQueue() {
+        if let stored = storedQueue() {
+            queueKeeper.queueChanged(stored, seconds: position)
+        }
         guard let index = queue.currentIndex, queue.entries.indices.contains(index) else {
             reporter.queueChanged(current: nil, next: [])
             return
