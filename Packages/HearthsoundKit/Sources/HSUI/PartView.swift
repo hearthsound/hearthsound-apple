@@ -89,7 +89,7 @@ struct PartView<Value: Sendable, Content: View>: View {
         }
         .onChange(of: session.connectionStatus) { old, new in
             guard new == .online, old != .online else { return }
-            if case .failed = part.phase {
+            if part.refreshError != nil {
                 Task { await part.refresh() }
             }
         }

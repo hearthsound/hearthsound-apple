@@ -474,6 +474,7 @@ package final class SessionModel {
             playback.resync()
             search.resync()
             sync.refreshAll()
+            libraryRevision += 1
             Task { [weak self] in
                 await self?.home.refresh(includingRandom: false)
             }
