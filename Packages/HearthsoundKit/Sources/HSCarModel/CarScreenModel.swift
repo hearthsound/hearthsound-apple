@@ -31,6 +31,8 @@ package final class CarScreenModel {
     private var latest: Latest?
     private var refreshError: HSError?
     private var isRefreshing = false
+    private var refreshesAgain = false
+    private var albumRevision = 0
     private var streamTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
 
@@ -107,6 +109,10 @@ package final class CarScreenModel {
         rebuild()
         observePlayback()
         refreshOwnPart()
+        if case .songs(.album(let id), _) = route {
+            albumRevision = session.entityRevisions[id] ?? 0
+            observeAlbum(id)
+        }
     }
 
     /// Stops following streams and playback state.
@@ -117,6 +123,7 @@ package final class CarScreenModel {
         refreshTask?.cancel()
         refreshTask = nil
         isRefreshing = false
+        refreshesAgain = false
     }
 
     /// Rebuilds the content, for example after the car's list limits change.
@@ -222,6 +229,26 @@ package final class CarScreenModel {
         }
     }
 
+    /// Reads the open album again whenever the server stored more about it.
+    ///
+    /// The first look at an album may answer with a part of its songs; the server then fetches the rest and announces it.
+    private func observeAlbum(_ id: String) {
+        withObservationTracking {
+            _ = session.entityRevisions[id]
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.isActive else { return }
+                self.observeAlbum(id)
+                let revision = self.session.entityRevisions[id] ?? 0
+                guard revision != self.albumRevision else { return }
+                self.albumRevision = revision
+                // A running refresh may have asked before the server knew more.
+                self.refreshesAgain = self.isRefreshing
+                self.refreshOwnPart()
+            }
+        }
+    }
+
     /// Refreshes this screen's own library part, rebuilding on the result.
     private func refreshOwnPart() {
         guard let part = refreshPart, !isRefreshing, isActive else { return }
@@ -234,6 +261,10 @@ package final class CarScreenModel {
             guard self.isActive, !Task.isCancelled else { return }
             self.refreshError = error
             self.rebuild()
+            if self.refreshesAgain {
+                self.refreshesAgain = false
+                self.refreshOwnPart()
+            }
         }
     }
 
