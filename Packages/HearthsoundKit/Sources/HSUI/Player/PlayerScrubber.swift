@@ -13,6 +13,7 @@ struct PlayerScrubber: View {
     let session: SessionModel
 
     @State private var scrubPosition: TimeInterval?
+    @State private var scrubSongID: String?
 
     /// The slider and its time labels.
     var body: some View {
@@ -36,10 +37,14 @@ struct PlayerScrubber: View {
                 },
                 onEditingChanged: { editing in
                     if editing {
+                        scrubSongID = playback.currentQueueSong?.id
                         scrubPosition = min(playback.position, upper)
-                    } else if let target = scrubPosition {
+                    } else {
+                        if let target = scrubPosition, scrubSongID == playback.currentQueueSong?.id {
+                            playback.seek(to: target)
+                        }
                         scrubPosition = nil
-                        playback.seek(to: target)
+                        scrubSongID = nil
                     }
                 }
             )
@@ -63,6 +68,15 @@ struct PlayerScrubber: View {
                 Text(verbatim: remainingText(playback, current: current))
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
+            }
+        }
+        .onChange(of: playback.currentQueueSong?.id) { _, _ in
+            scrubPosition = nil
+            scrubSongID = nil
+        }
+        .onChange(of: isInteractive(playback)) { _, interactive in
+            if !interactive {
+                scrubPosition = nil
             }
         }
     }
@@ -89,8 +103,8 @@ struct PlayerScrubber: View {
     ///   - upper: The slider's upper bound.
     /// - Returns: The enabled upper bound.
     private func enabledBound(_ playback: PlaybackController, upper: TimeInterval) -> TimeInterval {
-        guard let received = playback.received else { return upper }
-        return min(max(0, received), upper)
+        guard playback.isGrowingStream else { return upper }
+        return min(max(0, playback.received ?? 0), upper)
     }
 
     /// Whether the listener may drag the slider: not while resolving, waiting or after a failure.

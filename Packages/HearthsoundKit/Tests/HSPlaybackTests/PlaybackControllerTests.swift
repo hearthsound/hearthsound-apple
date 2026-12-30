@@ -175,6 +175,47 @@ struct PlaybackControllerTests {
         harness.engine.emit(.position(5, received: 30), token: load.item.token)
         await poll { harness.controller.received == 30 }
         #expect(harness.controller.position == 5)
+        #expect(harness.controller.isGrowingStream)
+        #expect(harness.controller.file == nil)
+    }
+
+    /// A lookup while a growing stream plays never gives it a stored file, so no quality label appears early.
+    @MainActor
+    @Test func refreshDuringGrowingKeepsNoFile() async throws {
+        let stored = Locked(false)
+        let harness = try PlaybackHarness { request in
+            if request.path.hasSuffix("/rest/getSong") {
+                return stored.get()
+                    ? songResponse(id: "tr_1", contentType: "audio/flac", suffix: "flac")
+                    : songResponse(id: "tr_1", contentType: "", suffix: "")
+            }
+            if request.path.hasSuffix("/rest/hsAcquire") {
+                return acquireResponse([
+                    #"{"id":"ac_g","targetId":"tr_1","state":"downloading","percent":10,"progressive":true}"#,
+                ])
+            }
+            if request.path.hasSuffix("/rest/stream") {
+                return audioResponse()
+            }
+            return envelope("")
+        }
+        defer { harness.shutdown() }
+
+        let song = Song(id: "tr_1", title: "Growing", artists: [], duration: 180, availability: .acquiring)
+        harness.controller.play([song], startingAt: 0)
+        await poll { harness.engine.loadRecords.count == 1 }
+        let load = try #require(harness.engine.loadRecords.first)
+        harness.engine.emit(.playing, token: load.item.token)
+        await poll { harness.controller.phase == .playing }
+
+        stored.set(true)
+        harness.controller.refreshCurrentSong()
+        await poll {
+            harness.server.requests.filter { $0.path.hasSuffix("/rest/getSong") }.count >= 2
+        }
+        try? await Task.sleep(for: .milliseconds(60))
+        #expect(harness.controller.file == nil)
+        #expect(harness.controller.isGrowingStream)
     }
 
     /// Checks a pause while waiting for the acquisition makes the song load paused.

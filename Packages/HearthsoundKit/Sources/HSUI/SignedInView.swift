@@ -84,7 +84,7 @@ struct SignedInView: View {
 
     @State private var router = Router()
     @Namespace private var playerNamespace
-    @State private var showsSignIn = false
+    @State private var playerCovering = false
 
     /// The tab view, or the update notice with the account button.
     var body: some View {
@@ -97,45 +97,21 @@ struct SignedInView: View {
         }
         .environment(router)
         .fullScreenCover(isPresented: playerShown, onDismiss: {
-            if session.reauthentication != nil {
-                showsSignIn = true
-            }
+            playerCovering = false
+            router.showsPlayer = false
         }) {
             PlayerView(session: session)
                 .environment(router)
                 .navigationTransition(.zoom(sourceID: "player", in: playerNamespace))
+                .onAppear {
+                    playerCovering = true
+                }
         }
         .sheet(isPresented: signInPresented) {
             if let model = session.reauthentication {
                 NavigationStack {
                     SignInView(model: model, onCancel: session.cancelReauthentication)
                 }
-            }
-        }
-        .onChange(of: session.reauthentication != nil) { _, needsSignIn in
-            if needsSignIn {
-                if router.showsPlayer {
-                    router.showsPlayer = false
-                } else {
-                    showsSignIn = true
-                }
-            } else {
-                showsSignIn = false
-            }
-        }
-        .onChange(of: router.showsPlayer) { _, shown in
-            if !shown, session.reauthentication != nil {
-                showsSignIn = true
-            }
-        }
-        .onChange(of: session.requiresUpdate) { _, required in
-            if required {
-                router.showsPlayer = false
-            }
-        }
-        .onChange(of: session.playback.queue.items.isEmpty) { _, empty in
-            if empty {
-                router.showsPlayer = false
             }
         }
     }
@@ -240,28 +216,32 @@ struct SignedInView: View {
         }
     }
 
-    /// Whether the full player is shown, driven by the router so navigation can close it.
+    /// Whether the full player is shown: the router wants it, and nothing it cannot cover is happening.
+    ///
+    /// The player closes when re-authentication starts, when an update is required and when the queue
+    /// empties, so the Sign In sheet never has to open over it.
     private var playerShown: Binding<Bool> {
         Binding(
-            get: { router.showsPlayer },
+            get: {
+                router.showsPlayer
+                    && session.reauthentication == nil
+                    && !session.requiresUpdate
+                    && !session.playback.queue.items.isEmpty
+            },
             set: { router.showsPlayer = $0 }
         )
     }
 
-    /// Whether the sign-in sheet is shown; dismissing it by hand cancels re-authentication.
+    /// Whether the sign-in sheet is shown: re-authentication is wanted and the player cover is not on screen.
+    ///
+    /// The sheet waits for the cover's dismissal, because one view cannot present two modals at once.
+    /// Dismissing the sheet by hand cancels re-authentication.
     private var signInPresented: Binding<Bool> {
         Binding(
-            get: { showsSignIn },
+            get: { session.reauthentication != nil && !playerCovering },
             set: { presented in
-                if presented {
-                    showsSignIn = true
-                } else {
-                    if showsSignIn {
-                        showsSignIn = false
-                    }
-                    if session.reauthentication != nil {
-                        session.cancelReauthentication()
-                    }
+                if !presented, session.reauthentication != nil {
+                    session.cancelReauthentication()
                 }
             }
         )

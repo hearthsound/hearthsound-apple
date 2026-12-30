@@ -69,18 +69,31 @@ struct PlayerView: View {
 
     /// The landscape layout: the cover on the left, the rest on the right.
     ///
+    /// With accessibility text sizes the right column scrolls, so the answers fit.
+    ///
     /// - Parameter song: The current song.
     /// - Returns: The layout.
     private func landscapeLayout(_ song: Song) -> some View {
         GeometryReader { proxy in
             let side = max(min(proxy.size.height - 48, proxy.size.width * 0.4), 100)
+            let draggable = !dynamicTypeSize.isAccessibilitySize
             HStack(spacing: 24) {
-                artwork(song, side: side)
-                VStack(spacing: 10) {
-                    header
-                    info(song)
-                    Spacer(minLength: 0)
-                    bottom(song)
+                artwork(song, side: side, draggable: draggable)
+                if dynamicTypeSize.isAccessibilitySize {
+                    ScrollView {
+                        VStack(spacing: 10) {
+                            header
+                            info(song, draggable: false)
+                            bottom(song)
+                        }
+                    }
+                } else {
+                    VStack(spacing: 10) {
+                        header
+                        info(song)
+                        Spacer(minLength: 0)
+                        bottom(song)
+                    }
                 }
             }
             .padding(.horizontal, 24)
@@ -97,8 +110,8 @@ struct PlayerView: View {
         ScrollView {
             VStack(spacing: 20) {
                 header
-                artwork(song, side: 200)
-                info(song)
+                artwork(song, side: 200, draggable: false)
+                info(song, draggable: false)
                 bottom(song)
             }
             .padding(.horizontal, 24)
@@ -130,8 +143,9 @@ struct PlayerView: View {
     /// - Parameters:
     ///   - song: The current song.
     ///   - side: The side length in points.
+    ///   - draggable: Whether pulling it down closes the player.
     /// - Returns: The artwork view.
-    private func artwork(_ song: Song, side: CGFloat) -> some View {
+    private func artwork(_ song: Song, side: CGFloat, draggable: Bool = true) -> some View {
         let isRequested = session.playback.isPlayRequested
         return ArtworkView(
             id: song.hasImage ? song.artworkID : nil,
@@ -144,21 +158,23 @@ struct PlayerView: View {
         .scaleEffect(isRequested ? 1 : 0.94)
         .animation(.spring(duration: 0.35), value: isRequested)
         .contentShape(Rectangle())
-        .gesture(dismissDrag)
+        .modifier(DismissDragModifier(isEnabled: draggable, drag: dismissDrag))
         .accessibilityIdentifier("player.artwork")
     }
 
     /// The title, artist or failed like, status, like button and More menu.
     ///
-    /// - Parameter song: The current song.
+    /// - Parameters:
+    ///   - song: The current song.
+    ///   - draggable: Whether pulling it down closes the player.
     /// - Returns: The info row.
-    private func info(_ song: Song) -> some View {
+    private func info(_ song: Song, draggable: Bool = true) -> some View {
         HStack(alignment: .center, spacing: 8) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(song.title)
                     .font(.title3)
                     .fontWeight(.semibold)
-                    .lineLimit(1)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                     .accessibilityIdentifier("player.title")
                 if let failure = session.actions.failures[song.id] {
                     Text(verbatim: failure.message)
@@ -184,7 +200,7 @@ struct PlayerView: View {
             moreMenu(song)
         }
         .contentShape(Rectangle())
-        .gesture(dismissDrag)
+        .modifier(DismissDragModifier(isEnabled: draggable, drag: dismissDrag))
     }
 
     /// The like toggle, filled red while liked.
@@ -281,5 +297,26 @@ struct PlayerView: View {
                     dismiss()
                 }
             }
+    }
+}
+
+/// Adds the pull-down gesture that closes the player, when the layout allows it.
+private struct DismissDragModifier<Drag: Gesture>: ViewModifier {
+    /// Whether pulling down closes the player.
+    let isEnabled: Bool
+    /// The gesture that recognizes the pull.
+    let drag: Drag
+
+    /// The content, with the pull gesture while enabled.
+    ///
+    /// - Parameter content: The content.
+    /// - Returns: The content with or without the gesture.
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if isEnabled {
+            content.gesture(drag)
+        } else {
+            content
+        }
     }
 }

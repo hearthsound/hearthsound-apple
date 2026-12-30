@@ -83,6 +83,10 @@ public final class PlaybackController: MediaCommandHandling {
     public private(set) var received: TimeInterval?
     /// The stored file of the current song, when its file is known; nil while a growing stream plays or no file is known yet.
     public private(set) var file: StoredFile?
+    /// Whether the current song plays from a growing stream that the server keeps fetching.
+    public var isGrowingStream: Bool {
+        currentDelivery == .growing
+    }
     /// Whether playback is requested (as opposed to paused).
     public private(set) var isPlayRequested = false
     /// Whether the queue plays in shuffled order.
@@ -998,6 +1002,7 @@ public final class PlaybackController: MediaCommandHandling {
     /// Loads a growing stream from the beginning.
     private func loadGrowing(token expected: Int) async {
         guard isCurrent(expected), let song = currentSong else { return }
+        file = nil
         do {
             let source = try makeLinearSource(
                 songID: song.id,
