@@ -106,7 +106,8 @@ struct LibraryActionsTests {
         actions.rate(4, id: "al_1", feedback: Feedback())
         #expect(actions.unsettledIDs == ["al_1"])
         await poll { ratingValues(harness.server) == ["4"] }
-        try? await Task.sleep(for: .milliseconds(100))
+        // The quiet time counts from the moment the write finished, so the clock may only move after that.
+        await poll { !actions.hasPendingWrite("al_1") }
         #expect(actions.unsettledIDs == ["al_1"])
 
         harness.clock.advance(by: .seconds(LibraryActions.settleWindow + 0.5))
