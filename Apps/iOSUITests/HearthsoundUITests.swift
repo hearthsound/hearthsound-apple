@@ -19,16 +19,13 @@ final class HearthsoundUITests: XCTestCase {
         let password = environment("HS_PASSWORD") ?? ""
         let proxyURL = environment("HS_PROXY_URL")
 
+        app.launchEnvironment = try signInEnvironment(serverURL: serverURL, user: user, password: password)
         app.launch()
+        app.launchEnvironment = [:]
         ensureSignedOut()
         attach("01-connect")
 
-        let bareAddress = serverURL
-            .replacingOccurrences(of: "https://", with: "")
-            .replacingOccurrences(of: "http://", with: "")
-        connect(to: bareAddress)
-        waitForSignIn()
-        signIn(username: user, password: password)
+        connectAndSignIn(serverURL: serverURL, user: user, password: password)
         attach("02-signed-in-search")
 
         // (a) Stored tone: search, play, elapsed advances, pause, seek, next.
@@ -141,8 +138,7 @@ final class HearthsoundUITests: XCTestCase {
         let user = environment("HS_USER") ?? "admin"
         let password = environment("HS_PASSWORD") ?? ""
 
-        app.launch()
-        ensureSignedIn(serverURL: serverURL, user: user, password: password)
+        try launchSignedIn(serverURL: serverURL, user: user, password: password)
 
         // Home shows Recently Played with Test Playlist, which opens and plays.
         let homeTab = tabButton("Home")
@@ -381,8 +377,7 @@ final class HearthsoundUITests: XCTestCase {
         let user = environment("HS_USER") ?? "admin"
         let password = environment("HS_PASSWORD") ?? ""
 
-        app.launch()
-        ensureSignedIn(serverURL: serverURL, user: user, password: password)
+        try launchSignedIn(serverURL: serverURL, user: user, password: password)
 
         search("Blue Band 2")
         let artist = app.buttons.matching(
@@ -433,8 +428,7 @@ final class HearthsoundUITests: XCTestCase {
         let user = environment("HS_USER") ?? "admin"
         let password = environment("HS_PASSWORD") ?? ""
 
-        app.launch()
-        ensureSignedIn(serverURL: serverURL, user: user, password: password)
+        try launchSignedIn(serverURL: serverURL, user: user, password: password)
 
         search("Blue Band 2")
         let artist = app.buttons.matching(
@@ -699,7 +693,7 @@ final class HearthsoundUITests: XCTestCase {
         app.tabBars.buttons[title].firstMatch
     }
 
-    /// Ensures the app is signed out before the flow begins.
+    /// Brings a launched app to Connect, signing out whatever account it was left with.
     private func ensureSignedOut() {
         let deadline = Date().addingTimeInterval(30)
         while Date() < deadline {
@@ -722,48 +716,114 @@ final class HearthsoundUITests: XCTestCase {
         XCTFail("app did not reach Connect or a signed-in screen")
     }
 
-    /// Ensures the app is signed in to the given server, connecting when
-    /// signed out and signing out first when signed in to another server.
-    private func ensureSignedIn(serverURL: String, user: String, password: String) {
-        let deadline = Date().addingTimeInterval(40)
-        while Date() < deadline {
-            dismissSystemPromptIfNeeded()
-            if tabButton("Home").exists && app.textFields["signin.username"].exists {
-                // A saved account the server no longer accepts shows the Sign
-                // In sheet over the tabs: back out, sign out and connect anew.
-                let cancel = app.buttons["Cancel"].firstMatch
-                if cancel.exists {
-                    cancel.tap()
-                    Thread.sleep(forTimeInterval: 0.5)
-                    signOut()
-                    continue
-                }
-            }
-            if tabButton("Home").exists {
-                return
-            }
-            if app.textFields["connect.address"].exists {
-                let bareAddress = serverURL
-                    .replacingOccurrences(of: "https://", with: "")
-                    .replacingOccurrences(of: "http://", with: "")
-                connect(to: bareAddress)
-                waitForSignIn()
-                signIn(username: user, password: password)
-                return
-            }
-            if accountButton.exists {
-                signOut()
-                continue
-            }
-            let cancel = app.buttons["Cancel"].firstMatch
-            if cancel.exists {
-                cancel.tap()
-                Thread.sleep(forTimeInterval: 0.5)
-                continue
-            }
-            Thread.sleep(forTimeInterval: 0.2)
+    /// Launches the app signed in to the test server, whatever account it was left with.
+    ///
+    /// It opens on the test server through the app's debug sign-in, clears the sign-in from later launches, then
+    /// signs out and in through the screens. A signed-in screen does not tell which server it belongs to, and a
+    /// test may not read or change another server's library.
+    private func launchSignedIn(serverURL: String, user: String, password: String) throws {
+        app.launchEnvironment = try signInEnvironment(serverURL: serverURL, user: user, password: password)
+        app.launch()
+        app.launchEnvironment = [:]
+        ensureSignedOut()
+        connectAndSignIn(serverURL: serverURL, user: user, password: password)
+    }
+
+    /// The app's debug sign-in variables for the test server.
+    ///
+    /// The key is made through the server's sign-in API with the test account's password, so the app opens on the
+    /// test server whatever account it was left with: another account is neither read nor changed.
+    private func signInEnvironment(serverURL: String, user: String, password: String) throws -> [String: String] {
+        ["HS_SIGN_IN_URL": serverURL, "HS_SIGN_IN_KEY": try makeKey(serverURL: serverURL, user: user, password: password)]
+    }
+
+    /// Signs in to the server through its API, creates a device key and ends the temporary web session.
+    private func makeKey(serverURL: String, user: String, password: String) throws -> String {
+        struct Login: Decodable { let csrfToken: String }
+        struct Created: Decodable { let secret: String }
+        let base = URL(string: serverURL.trimmingCharacters(in: CharacterSet(charactersIn: "/")))!
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.finishTasksAndInvalidate() }
+
+        let login = try send(session, to: base.appendingPathComponent("api/v1/auth/login"),
+                              body: ["username": user, "password": password])
+        guard login.response.statusCode == 200 else {
+            throw failure("sign-in answered \(login.response.statusCode)")
         }
-        XCTFail("app did not reach sign-in")
+        let csrf = try JSONDecoder().decode(Login.self, from: login.body).csrfToken
+        guard let cookie = login.response.value(forHTTPHeaderField: "Set-Cookie")?
+            .split(separator: ";").first.map(String.init), cookie.hasPrefix("hs_session=") else {
+            throw failure("sign-in answer had no hs_session cookie")
+        }
+        let headers = ["Cookie": cookie, "X-Hearthsound-CSRF": csrf]
+        let created = try send(session, to: base.appendingPathComponent("api/v1/me/api-keys"),
+                               headers: headers, body: ["name": "Hearthsound UI tests"])
+        guard created.response.statusCode == 201 else {
+            throw failure("creating a key answered \(created.response.statusCode)")
+        }
+        _ = try? send(session, to: base.appendingPathComponent("api/v1/auth/logout"), headers: headers)
+        return try JSONDecoder().decode(Created.self, from: created.body).secret
+    }
+
+    /// One answer of the server's HTTP API.
+    private struct Answer: Sendable {
+        let response: HTTPURLResponse
+        let body: Data
+    }
+
+    /// A box for the answer of one request sent from a test.
+    private final class AnswerBox: @unchecked Sendable {
+        var value: Result<Answer, Error>?
+    }
+
+    /// Sends one request to the server from the test runner and waits for its answer.
+    private func send(
+        _ session: URLSession,
+        to url: URL,
+        headers: [String: String] = [:],
+        body: [String: String]? = nil
+    ) throws -> Answer {
+        var request = URLRequest(url: url, timeoutInterval: 20)
+        if let body {
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
+        for (name, value) in headers {
+            request.setValue(value, forHTTPHeaderField: name)
+        }
+        let box = AnswerBox()
+        let done = DispatchSemaphore(value: 0)
+        session.dataTask(with: request) { data, response, error in
+            if let error {
+                box.value = .failure(error)
+            } else if let response = response as? HTTPURLResponse {
+                box.value = .success(Answer(response: response, body: data ?? Data()))
+            } else {
+                box.value = .failure(NSError(domain: "HearthsoundUITests", code: 1,
+                                             userInfo: [NSLocalizedDescriptionKey: "no HTTP answer" + url.absoluteString]))
+            }
+            done.signal()
+        }.resume()
+        if done.wait(timeout: .now() + 25) == .timedOut {
+            throw failure("no answer from \(url.absoluteString)")
+        }
+        return try box.value!.get()
+    }
+
+    /// An error for a test-side request that did not work.
+    private func failure(_ message: String) -> NSError {
+        NSError(domain: "HearthsoundUITests", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+    }
+
+    /// Connects to the server from the Connect form and signs in, typing the address without its scheme.
+    private func connectAndSignIn(serverURL: String, user: String, password: String) {
+        let bareAddress = serverURL
+            .replacingOccurrences(of: "https://", with: "")
+            .replacingOccurrences(of: "http://", with: "")
+        connect(to: bareAddress)
+        waitForSignIn()
+        signIn(username: user, password: password)
     }
 
     /// Signs out through the account sheet and returns to Connect.
