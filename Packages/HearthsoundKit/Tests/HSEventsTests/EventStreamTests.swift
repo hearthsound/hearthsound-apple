@@ -303,7 +303,7 @@ struct EventStreamTests {
 
         #expect(harness.server.requests.map { $0.header("last-event-id") } == ["18446744073709551615", "6", "7", "7"])
         #expect(log.all == [
-            .connected, .resync, .event(.trackAvailability(songID: "tr_7", availability: .local)), .disconnected,
+            .resync, .connected, .event(.trackAvailability(songID: "tr_7", availability: .local)), .disconnected,
             .connected, .event(.trackAvailability(songID: "tr_8", availability: .local)), .disconnected,
             // Lost events on a reconnect are news.
             .connected, .event(.notice(level: "warn", message: "Events were lost.", code: "events-lost")), .resync, .disconnected,

@@ -103,6 +103,13 @@ package final class SessionModel {
     private var refreshPending = false
     private var refreshed = false
     private var started = false
+    /// Whether the event stream is connected, so that a change after a read is heard of.
+    private var isConnected = false
+    /// The content read that waits for the event stream, with its time limit.
+    private var waitingRead: Task<Void, Never>?
+    private var waitingReadIncludesRandom = false
+    /// How long a content read waits for the event stream, in seconds.
+    private static let connectionPatience: TimeInterval = 2
     private var searchLists: [WeakSearchList] = []
 
     /// Creates a session.
@@ -284,9 +291,7 @@ package final class SessionModel {
         Task { [weak self] in
             await self?.playback.restoreFromServer()
         }
-        Task { [weak self] in
-            await self?.home.refresh(includingRandom: true)
-        }
+        readContent(includingRandom: true)
     }
 
     /// Whether the Fetches row is shown in Library: a build that can fetch, for an account that may or sees
@@ -463,11 +468,8 @@ package final class SessionModel {
             await self.events.start()
             await self.events.wake()
         }
-        sync.refreshAll()
+        readContent(includingRandom: false)
         playback.refreshCurrentSong()
-        Task { [weak self] in
-            await self?.home.refresh(includingRandom: false)
-        }
     }
 
     /// The network path changed: start the events and reconnect at once.
@@ -480,6 +482,7 @@ package final class SessionModel {
         playback.flushSavedQueue()
         switch playback.phase {
         case .idle, .failed:
+            isConnected = false
             Task { [weak self] in
                 await self?.events.stop()
             }
@@ -519,6 +522,8 @@ package final class SessionModel {
         isSigningOut = true
         startTask?.cancel()
         startTask = nil
+        waitingRead?.cancel()
+        waitingRead = nil
         refreshTask?.cancel()
         refreshTask = nil
         consumerTask?.cancel()
@@ -591,26 +596,62 @@ package final class SessionModel {
         }
     }
 
+    /// Reads the library, the Home shelves and the fetches, once the event stream is connected.
+    ///
+    /// A read before that could miss a change made in between, and would have to be repeated. When the stream cannot
+    /// connect or takes too long, the content is read without it. Calls that arrive while one waits join it.
+    ///
+    /// - Parameter includingRandom: Whether the random shelves are drawn again.
+    private func readContent(includingRandom: Bool) {
+        guard !isSigningOut else { return }
+        waitingReadIncludesRandom = waitingReadIncludesRandom || includingRandom
+        if isConnected {
+            readContentNow()
+            return
+        }
+        guard waitingRead == nil else { return }
+        let clock = self.clock
+        waitingRead = Task { [weak self] in
+            try? await clock.sleep(for: Self.connectionPatience)
+            guard !Task.isCancelled else { return }
+            self?.readContentNow()
+        }
+    }
+
+    /// Reads the content at once, in place of a read that still waits.
+    private func readContentNow() {
+        waitingRead?.cancel()
+        waitingRead = nil
+        let includingRandom = waitingReadIncludesRandom
+        waitingReadIncludesRandom = false
+        sync.refreshAll()
+        Task { [weak self] in
+            await self?.fetches.refresh()
+        }
+        Task { [weak self] in
+            await self?.home.refresh(includingRandom: includingRandom)
+        }
+    }
+
     /// Handles one event stream signal.
     private func handle(_ signal: EventSignal) async {
         guard !isSigningOut else { return }
         switch signal {
         case .connected:
             connectionStatus = .online
+            isConnected = true
             startRefresh()
-            sync.refreshAll()
+            readContentNow()
             playback.drainPendingPlays()
             lyrics.reconnected()
             Task { [weak self] in
                 await self?.playback.restoreFromServer()
             }
-            Task { [weak self] in
-                await self?.fetches.refresh()
-            }
-            Task { [weak self] in
-                await self?.home.refresh(includingRandom: false)
-            }
         case .disconnected:
+            isConnected = false
+            if waitingRead != nil {
+                readContentNow()
+            }
             do {
                 try await rest.ping()
                 connectionStatus = .online
@@ -640,13 +681,10 @@ package final class SessionModel {
             acquisitions.reset()
             playback.resync()
             search.resync()
-            sync.refreshAll()
             libraryRevision += 1
-            Task { [weak self] in
-                await self?.fetches.refresh()
-            }
-            Task { [weak self] in
-                await self?.home.refresh(includingRandom: false)
+            // On a new connection, its `connected` follows and reads the content.
+            if isConnected {
+                readContentNow()
             }
         case .unauthorized:
             openReauthentication()
@@ -807,6 +845,7 @@ package final class SessionModel {
         )
 
         consumerTask?.cancel()
+        isConnected = false
         await events.finishSignals()
         await events.stop()
         guard !isSigningOut else {

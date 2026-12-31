@@ -12,7 +12,8 @@ package enum EventSignal: Sendable, Equatable {
     case disconnected
     /// A server event arrived.
     case event(ServerEvent)
-    /// The client should refetch its state.
+    /// Events were missed, so the client should refetch its state. When a new connection is the reason, this comes
+    /// just before its `connected`.
     case resync
     /// The server rejected the credential; the stream stays stopped.
     case unauthorized
@@ -224,10 +225,10 @@ package actor EventStream {
                     outcome = .unauthorized
                 } else if (200..<300).contains(stream.response.statusCode) {
                     armWatchdog(token: token)
-                    yieldSignal(.connected)
                     if resumeID == nil {
                         yieldSignal(.resync)
                     }
+                    yieldSignal(.connected)
                     for try await chunk in stream.chunks {
                         guard running, !Task.isCancelled, id == runID else { break }
                         if chunk.isEmpty { continue }

@@ -900,10 +900,14 @@ struct SessionTests {
         #expect(session.playback.queue.songs.first?.feedback.isLiked == false)
     }
 
-    /// Fetches are read when the session connects, read again on resync while the screen is closed, and forgotten
-    /// on sign-out; the Fetches row follows the account's permissions.
+    /// A launch reads the fetches once, however many reasons it has to, reads them again after lost events while the
+    /// screen is closed, and forgets them on sign-out; the Fetches row follows the account's permissions.
     @MainActor
     @Test func fetchesLoadOnConnectAndClearOnSignOut() async throws {
+        // The first frame only opens the stream; the second one reports lost events.
+        let lost = Data(
+            "event: system.notice\ndata: {\"at\":1,\"type\":\"system.notice\",\"data\":{\"level\":\"warn\",\"message\":\"Events were lost.\",\"code\":\"events-lost\"}}\n\n".utf8
+        )
         let harness = try ScreensHarness { request in
             switch request.path {
             case "/api/v1/events":
@@ -911,7 +915,8 @@ struct SessionTests {
                     status: 200,
                     headers: ["Content-Type": "text/event-stream"],
                     body: .chunks([
-                        .init(Data(": keepalive\n\n".utf8)),
+                        .init(lost),
+                        .init(lost, delay: .milliseconds(500)),
                         .init(Data(": keepalive\n\n".utf8), delay: .seconds(10)),
                     ])
                 )
@@ -943,12 +948,14 @@ struct SessionTests {
         )
         #expect(session.showsFetches)
         session.start()
+        session.sceneBecameActive()
+        session.networkChanged()
         await poll { session.fetches.rows.count == 1 && session.fetches.count == 1 }
-        await poll { harness.server.requests.filter { $0.path == "/rest/hsGetAcquisitions" }.count >= 2 }
         #expect(session.fetches.rows[0].id == "ac_1")
         #expect(session.fetches.rows[0].status == .downloading(percent: 40))
-        let reads = harness.server.requests.filter { $0.path == "/rest/hsGetAcquisitions" }.count
-        #expect(reads >= 2, "connected and resync each read the list, only \(reads) read")
+        let reads = { harness.server.requests.filter { $0.path == "/rest/hsGetAcquisitions" }.count }
+        await poll { reads() >= 2 }
+        #expect(reads() == 2, "one read for the launch and one for the lost events, not \(reads())")
 
         await session.signOut()
         #expect(session.fetches.rows.isEmpty)
@@ -984,5 +991,42 @@ struct SessionTests {
             clock: harness.clock
         )
         #expect(!other.showsFetches)
+    }
+
+    /// The content is read without the event stream when the server is slow to accept it.
+    @MainActor
+    @Test func contentIsReadWhileTheEventStreamHangs() async throws {
+        let gate = DispatchSemaphore(value: 0)
+        let harness = try ScreensHarness { request in
+            if request.path == "/api/v1/events" {
+                gate.wait()
+            }
+            return json("{}", status: 404)
+        }
+        defer {
+            gate.signal()
+            harness.shutdown()
+        }
+        let account = sampleAccount(address: harness.server.baseURL)
+        _ = try await harness.accountStore.save(account)
+        try harness.secrets.setSecret("hs_key", for: account.id)
+        let session = SessionModel(
+            account: account,
+            key: "hs_key",
+            clientName: "hearthsound-ios-test",
+            dependencies: harness.dependencies,
+            http: harness.client,
+            trustPolicy: harness.trustPolicy,
+            accountStore: harness.accountStore,
+            clock: harness.clock
+        )
+        session.start()
+        await poll {
+            harness.clock.advance(by: .seconds(1))
+            return harness.server.requests.contains { $0.path == "/rest/hsGetAcquisitions" }
+        }
+        #expect(harness.server.requests.contains { $0.path == "/rest/hsGetAcquisitions" })
+        gate.signal()
+        await session.signOut()
     }
 }
