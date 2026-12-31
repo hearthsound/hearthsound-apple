@@ -252,7 +252,7 @@ private struct ArtistContent: View {
             playError = await session.play(.artist(detail.id), shuffled: shuffled)
         }
     }
-
+}
 
 /// The artist biography, cut at four lines with a More button only when text
 /// is left over.
@@ -298,5 +298,4 @@ private struct BiographyText: View {
             }
         }
     }
-}
 }
