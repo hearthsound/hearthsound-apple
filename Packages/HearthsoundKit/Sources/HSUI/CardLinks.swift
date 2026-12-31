@@ -72,7 +72,7 @@ struct ArtistCardLink: View {
     /// The artist shown.
     let artist: Artist
     /// The card width, or nil to fill the proposed width.
-    var width: CGFloat? = CardLayout.shelfWidth
+    var width: CGFloat? = CardLayout.artistShelfWidth
     /// Whether an artist in the library shows the check mark on the portrait.
     var showsLibraryMark = false
     /// Whether the card keeps the space for a subtitle under the name empty.

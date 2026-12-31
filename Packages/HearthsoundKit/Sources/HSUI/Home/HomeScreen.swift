@@ -127,7 +127,7 @@ struct HomeScreen: View {
                 title: HomeText.title(section, seedName: seedName),
                 route: HomeText.route(section)
             ) {
-                ShelfCards(session: session, items: items)
+                ShelfCards(session: session, items: items, canMixKinds: section.kind == .recent)
             }
         case .songs(let songs):
             VStack(alignment: .leading, spacing: ShelfHeader.contentSpacing) {
@@ -154,6 +154,9 @@ struct HomeScreen: View {
 private struct ShelfCards: View {
     let session: SessionModel
     let items: [ShelfItem]
+    /// Whether the section can hold artist cards next to album or playlist
+    /// cards, whatever it holds now. Its artist cards then match their size.
+    let canMixKinds: Bool
 
     /// The cards, with the edition labels of all albums on the shelf.
     var body: some View {
@@ -175,20 +178,11 @@ private struct ShelfCards: View {
                 ArtistCardLink(
                     session: session,
                     artist: artist,
-                    reservesSubtitle: mixesKinds
+                    width: canMixKinds ? CardLayout.shelfWidth : CardLayout.artistShelfWidth,
+                    reservesSubtitle: canMixKinds
                 )
             case .playlist(let playlist):
                 PlaylistCardLink(session: session, playlist: playlist)
-            }
-        }
-    }
-
-    /// Whether the shelf holds an album or playlist card next to an artist card.
-    private var mixesKinds: Bool {
-        items.contains { item in
-            switch item {
-            case .album, .playlist: return true
-            case .artist: return false
             }
         }
     }
@@ -242,7 +236,7 @@ private struct HomeShelfPlaceholder: View {
         if section.kind == .artist {
             Circle()
                 .fill(.quaternary)
-                .frame(width: CardLayout.shelfWidth, height: CardLayout.shelfWidth)
+                .frame(width: CardLayout.artistShelfWidth, height: CardLayout.artistShelfWidth)
         } else {
             RoundedRectangle(cornerRadius: ArtworkView.cornerRadius(side: CardLayout.shelfWidth))
                 .fill(.quaternary)

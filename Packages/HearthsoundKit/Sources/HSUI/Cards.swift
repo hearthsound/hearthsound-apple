@@ -7,8 +7,11 @@ import SwiftUI
 
 /// The sizes shared by the cards in a shelf.
 enum CardLayout {
-    /// The width of a card in a shelf.
+    /// The width of an album or playlist card in a shelf, and of an artist card
+    /// in a shelf that can also hold those.
     static let shelfWidth: CGFloat = 160
+    /// The width of an artist card in a shelf of artists only.
+    static let artistShelfWidth: CGFloat = 120
 }
 
 /// The text under a card. Hidden sample lines set the height, so all cards of
@@ -117,7 +120,7 @@ struct ArtistCard: View {
     /// The artwork loader.
     let loader: ArtworkLoader
     /// The card width, or nil to fill the proposed width.
-    var width: CGFloat? = CardLayout.shelfWidth
+    var width: CGFloat? = CardLayout.artistShelfWidth
     /// Whether an artist in the library shows the check mark on the portrait.
     var showsLibraryMark = false
     /// Whether the card keeps the space for a subtitle under the name empty,
