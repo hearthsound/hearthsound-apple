@@ -365,6 +365,18 @@ public enum SongCollection: Hashable, Sendable {
         }
     }
 
+    /// What a station started from this collection is seeded with: the album,
+    /// artist or playlist itself, and nil for the other collections.
+    package var stationSeed: StationSeed? {
+        switch self {
+        case .album(let id): return .album(id)
+        case .artist(let id): return .artist(id)
+        case .playlist(let id): return .playlist(id)
+        case .liked, .library, .artistTop, .artistPreview, .random:
+            return nil
+        }
+    }
+
     /// Where a queue started from this collection is recorded in Recently
     /// Played.
     ///
@@ -392,6 +404,8 @@ public enum PlaySource: Hashable, Sendable {
     case artist(String)
     /// One song picked on its own.
     case track(String)
+    /// A station started from one seed.
+    case station(StationSeed)
 }
 
 /// What the player does at the end of a song.

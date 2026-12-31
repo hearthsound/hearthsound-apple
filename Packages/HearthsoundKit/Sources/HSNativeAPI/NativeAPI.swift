@@ -639,7 +639,8 @@ package struct NativeAPI: Sendable {
     /// - Throws: `HSError` when the request fails.
     package func recordRecent(_ source: PlaySource) async throws {
         let kind: String
-        let id: String
+        var id: String?
+        var stationSeed: Components.Schemas.RadioSeedRequest?
         switch source {
         case .playlist(let value):
             kind = "playlist"
@@ -653,11 +654,15 @@ package struct NativeAPI: Sendable {
         case .track(let value):
             kind = "track"
             id = value
+        case .station(let value):
+            kind = "station"
+            id = nil
+            stationSeed = .init(genre: value.genreName, id: value.entityID, kind: value.kind)
         }
         let context = NativeCallContext()
         do {
             let output = try await NativeCallContextKey.$current.withValue(context) {
-                try await client.recordRecent(body: .json(.init(id: id, kind: kind)))
+                try await client.recordRecent(body: .json(.init(id: id, kind: kind, seed: stationSeed)))
             }
             switch output {
             case .noContent:
@@ -691,6 +696,139 @@ package struct NativeAPI: Sendable {
                     status: statusCode,
                     payload: payload,
                     retryAfter: context.retryAfter
+                )
+                throw error
+            }
+        } catch let error as HSError {
+            throw error
+        } catch {
+            if let error = NativeErrorUnwrap.hsError(from: error) { throw error }
+            throw HSError.decoding
+        }
+    }
+
+    /// Starts a radio station and returns its session and first songs.
+    ///
+    /// The songs are mapped with `inLibrary: false`; real library membership
+    /// arrives through `onSongRead` when a song is looked up to play.
+    ///
+    /// - Parameters:
+    ///   - seed: The station seed, or the songs Autoplay builds its station from.
+    ///   - excluding: Song ids the station must not serve, such as the queue.
+    /// - Returns: The station session and the first songs.
+    /// - Throws: `HSError` when the request fails.
+    package func startRadio(_ seed: RadioSeed, excluding: [String]) async throws -> StartedStation {
+        let requestSeed: Components.Schemas.RadioSeedRequest
+        switch seed {
+        case .station(let value):
+            requestSeed = .init(genre: value.genreName, id: value.entityID, kind: value.kind)
+        case .queue(let tracks):
+            requestSeed = .init(kind: "queue", tracks: tracks)
+        }
+        let body = Components.Schemas.RadioStartRequest(
+            count: nil,
+            exclude: excluding.isEmpty ? nil : excluding,
+            seed: requestSeed
+        )
+        let context = NativeCallContext()
+        do {
+            let output = try await NativeCallContextKey.$current.withValue(context) {
+                try await client.startRadio(body: .json(body))
+            }
+            switch output {
+            case .ok(let response):
+                let view = try response.body.json
+                let session = StationSession(
+                    id: view.id,
+                    seed: StationSeed(kind: view.kind, id: view.seedId, genre: view.genre),
+                    title: view.title
+                )
+                let songs = view.items.map { Self.song(from: $0).withInLibrary(false) }
+                return StartedStation(session: session, songs: songs)
+            case .badRequest(let response):
+                let problem = try? response.body.applicationProblemJson
+                throw NativeProblemMapping.error(
+                    status: 400, code: problem?.code, detail: problem?.detail, retryAfter: context.retryAfter
+                )
+            case .unauthorized(let response):
+                let problem = try? response.body.applicationProblemJson
+                throw NativeProblemMapping.error(
+                    status: 401, code: problem?.code, detail: problem?.detail, retryAfter: context.retryAfter
+                )
+            case .notFound(let response):
+                let problem = try? response.body.applicationProblemJson
+                throw NativeProblemMapping.error(
+                    status: 404, code: problem?.code, detail: problem?.detail, retryAfter: context.retryAfter
+                )
+            case .unprocessableContent(let response):
+                let problem = try? response.body.applicationProblemJson
+                throw NativeProblemMapping.error(
+                    status: 422, code: problem?.code, detail: problem?.detail, retryAfter: context.retryAfter
+                )
+            case .serviceUnavailable(let response):
+                let problem = try? response.body.applicationProblemJson
+                throw NativeProblemMapping.error(
+                    status: 503, code: problem?.code, detail: problem?.detail, retryAfter: context.retryAfter
+                )
+            case .undocumented(let statusCode, let payload):
+                let error = await NativeProblemMapping.error(
+                    status: statusCode, payload: payload, retryAfter: context.retryAfter
+                )
+                throw error
+            }
+        } catch let error as HSError {
+            throw error
+        } catch {
+            if let error = NativeErrorUnwrap.hsError(from: error) { throw error }
+            throw HSError.decoding
+        }
+    }
+
+    /// Serves the next songs of a station.
+    ///
+    /// - Parameters:
+    ///   - session: The station's server session id.
+    ///   - count: How many songs to ask for.
+    ///   - excluding: Song ids the station must not serve.
+    /// - Returns: The next songs; an empty list means the station ran out.
+    /// - Throws: `HSError` when the request fails.
+    package func nextRadioSongs(session: String, count: Int, excluding: [String]) async throws -> [Song] {
+        let body = Components.Schemas.RadioNextRequest(
+            count: Int32(count),
+            exclude: excluding.isEmpty ? nil : excluding
+        )
+        let context = NativeCallContext()
+        do {
+            let output = try await NativeCallContextKey.$current.withValue(context) {
+                try await client.nextRadioTracks(path: .init(id: session), body: .json(body))
+            }
+            switch output {
+            case .ok(let response):
+                let view = try response.body.json
+                return view.items.map { Self.song(from: $0).withInLibrary(false) }
+            case .badRequest(let response):
+                let problem = try? response.body.applicationProblemJson
+                throw NativeProblemMapping.error(
+                    status: 400, code: problem?.code, detail: problem?.detail, retryAfter: context.retryAfter
+                )
+            case .unauthorized(let response):
+                let problem = try? response.body.applicationProblemJson
+                throw NativeProblemMapping.error(
+                    status: 401, code: problem?.code, detail: problem?.detail, retryAfter: context.retryAfter
+                )
+            case .notFound(let response):
+                let problem = try? response.body.applicationProblemJson
+                throw NativeProblemMapping.error(
+                    status: 404, code: problem?.code, detail: problem?.detail, retryAfter: context.retryAfter
+                )
+            case .serviceUnavailable(let response):
+                let problem = try? response.body.applicationProblemJson
+                throw NativeProblemMapping.error(
+                    status: 503, code: problem?.code, detail: problem?.detail, retryAfter: context.retryAfter
+                )
+            case .undocumented(let statusCode, let payload):
+                let error = await NativeProblemMapping.error(
+                    status: statusCode, payload: payload, retryAfter: context.retryAfter
                 )
                 throw error
             }

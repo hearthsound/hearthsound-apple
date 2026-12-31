@@ -369,6 +369,26 @@ public struct Song: Codable, Hashable, Sendable, Identifiable {
         )
     }
 
+    /// Returns a copy with a new library membership.
+    ///
+    /// - Parameter inLibrary: Whether the requesting account's library holds it.
+    /// - Returns: A song with every other field unchanged.
+    package func withInLibrary(_ inLibrary: Bool) -> Song {
+        Song(
+            id: id,
+            title: title,
+            artists: artists,
+            albumID: albumID,
+            albumTitle: albumTitle,
+            duration: duration,
+            availability: availability,
+            inLibrary: inLibrary,
+            isExplicit: isExplicit,
+            hasImage: hasImage,
+            feedback: feedback
+        )
+    }
+
     /// Returns a copy of the song with an optimistic feedback or library change.
     ///
     /// - Parameter change: The change to apply.
