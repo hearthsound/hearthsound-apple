@@ -214,7 +214,6 @@ private struct CardMenu: View {
             inLibrary: status?.inLibrary ?? fallbackInLibrary,
             collection: collection,
             showsLike: true,
-            current: { session.entityStatuses[id]?.feedback ?? Feedback() },
             onFailure: onPlayFailure
         )
     }

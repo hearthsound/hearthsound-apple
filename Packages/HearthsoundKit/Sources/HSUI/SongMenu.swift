@@ -22,8 +22,6 @@ struct SongMenu: View {
     var artistID: String?
     /// The song the menu belongs to, when it is one song; adds Play Next and Play Last.
     var song: Song?
-    /// Reads the opinion at the moment of a tap; for menus that keep the values they were opened with.
-    var current: (() -> Feedback)?
 
     @Environment(Router.self) private var router
 
@@ -37,7 +35,7 @@ struct SongMenu: View {
             Divider()
         }
         Button {
-            session.actions.toggleLike(id: id, feedback: current?() ?? feedback)
+            session.actions.toggleLike(id: id, feedback: feedback)
         } label: {
             Label {
                 Text(feedback.isLiked ? "Remove Like" : "Like", bundle: #bundle)
@@ -46,7 +44,7 @@ struct SongMenu: View {
             }
         }
         Button {
-            session.actions.toggleDislike(id: id, feedback: current?() ?? feedback)
+            session.actions.toggleDislike(id: id, feedback: feedback)
         } label: {
             Label {
                 Text(feedback.isDisliked ? "Remove Dislike" : "Dislike", bundle: #bundle)
@@ -55,8 +53,8 @@ struct SongMenu: View {
             }
         }
         Divider()
-        RatingStars(rating: feedback.rating) { star in
-            session.actions.rate(star, id: id, feedback: current?() ?? feedback)
+        RatingMenu(rating: feedback.rating) { star in
+            session.actions.rate(star, id: id, feedback: feedback)
         }
         Divider()
         Button {

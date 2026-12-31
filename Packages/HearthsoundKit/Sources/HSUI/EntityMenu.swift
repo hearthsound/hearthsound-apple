@@ -48,8 +48,6 @@ struct EntityMenu: View {
     var collection: SongCollection?
     /// Whether the like toggle is offered.
     var showsLike = false
-    /// Reads the opinion at the moment of a tap; for menus that keep the values they were opened with.
-    var current: (() -> Feedback)?
     /// Called with the failure of Play Next or Play Last, or nil on success.
     var onFailure: ((HSError?) -> Void)?
 
@@ -66,7 +64,7 @@ struct EntityMenu: View {
         }
         if showsLike {
             Button {
-                session.actions.toggleLike(id: id, feedback: current?() ?? feedback)
+                session.actions.toggleLike(id: id, feedback: feedback)
             } label: {
                 Label {
                     Text(feedback.isLiked ? "Remove Like" : "Like", bundle: #bundle)
@@ -76,8 +74,8 @@ struct EntityMenu: View {
             }
             Divider()
         }
-        RatingStars(rating: feedback.rating) { star in
-            session.actions.rate(star, id: id, feedback: current?() ?? feedback)
+        RatingMenu(rating: feedback.rating) { star in
+            session.actions.rate(star, id: id, feedback: feedback)
         }
         Divider()
         Button {
