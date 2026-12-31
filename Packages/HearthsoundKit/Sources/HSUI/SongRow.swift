@@ -97,6 +97,15 @@ enum SongRowDetail: Equatable {
     case album
 }
 
+/// The latest feedback of one song row, read by its long-press menu at the
+/// moment of a tap, because an open long-press menu keeps the values it was
+/// built with.
+@MainActor
+private final class LiveFeedback {
+    /// The feedback the row's song has now.
+    var value = Feedback()
+}
+
 /// One song row: a button playing the song, with state marks and a menu.
 struct SongRow: View {
     /// The song shown.
@@ -111,6 +120,8 @@ struct SongRow: View {
     var showsLibraryMark = false
     /// The action for tapping the row.
     let onPlay: () -> Void
+    /// The feedback the long-press menu reads when a tap arrives.
+    @State private var live = LiveFeedback()
 
     /// The row content.
     var body: some View {
@@ -161,12 +172,24 @@ struct SongRow: View {
             .accessibilityLabel(Text("More", bundle: #bundle))
             .accessibilityIdentifier("song.menu.\(song.id)")
         }
+        .onChange(of: song.feedback, initial: true) { _, value in
+            live.value = value
+        }
         .contextMenu {
-            menu
+            SongMenu(
+                session: session,
+                id: song.id,
+                feedback: song.feedback,
+                inLibrary: song.inLibrary,
+                albumID: song.albumID,
+                artistID: song.artists.first?.id,
+                song: song,
+                current: { live.value }
+            )
         }
     }
 
-    /// The menu shown by the trailing button and the long press.
+    /// The menu shown by the trailing button.
     private var menu: some View {
         SongMenu(
             session: session,

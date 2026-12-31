@@ -54,10 +54,10 @@ struct LibraryActionsTests {
         )
     }
 
-    /// A caller that keeps passing the feedback it passed before, as an open
-    /// long-press menu does, toggles from the value the finished write showed.
+    /// A second tap after the first write finished builds on the feedback the
+    /// screen shows after that write.
     @MainActor
-    @Test func frozenCallerUsesShownValue() async throws {
+    @Test func tapAfterSuccessUsesScreenValue() async throws {
         let harness = try ScreensHarness { _ in restEnvelope("") }
         defer { harness.shutdown() }
         let actions = makeActions(harness)
@@ -66,105 +66,32 @@ struct LibraryActionsTests {
         await poll { feedbackValues(harness.server) == ["like"] }
         try? await Task.sleep(for: .milliseconds(100))
 
+        // The like was removed elsewhere, so the screen now shows no opinion.
         actions.toggleLike(id: "tr_1", feedback: Feedback())
-        await poll { feedbackValues(harness.server) == ["like", "none"] }
-        #expect(actions.failures.isEmpty)
-    }
-
-    /// A screen that refreshed to a new value is trusted: an external change
-    /// the screen shows is not hidden by the finished write.
-    @MainActor
-    @Test func refreshedScreenValueIsTrusted() async throws {
-        let harness = try ScreensHarness { _ in restEnvelope("") }
-        defer { harness.shutdown() }
-        let actions = makeActions(harness)
-
-        actions.toggleLike(id: "tr_1", feedback: Feedback())
-        await poll { feedbackValues(harness.server) == ["like"] }
-        try? await Task.sleep(for: .milliseconds(100))
-
-        // The song was disliked elsewhere, so the screen passes a new value.
-        actions.toggleLike(id: "tr_1", feedback: Feedback(isDisliked: true))
         await poll { feedbackValues(harness.server) == ["like", "like"] }
         #expect(actions.failures.isEmpty)
     }
 
-    /// Liking from an open menu after a finished rating keeps the shown rating.
+    /// The same star after an outside change rates again instead of clearing
+    /// the rating, and tapping the rating the screen shows clears it.
     @MainActor
-    @Test func likeAfterRatingKeepsShownRating() async throws {
+    @Test func sameStarAfterOutsideChangeRatesAgain() async throws {
         let harness = try ScreensHarness { _ in restEnvelope("") }
         defer { harness.shutdown() }
         let actions = makeActions(harness)
-        let changes = Locked<[EntityChange]>([])
-        actions.onChange = { change in
-            changes.update { $0.append(change) }
-        }
 
         actions.rate(4, id: "tr_1", feedback: Feedback())
         await poll { ratingValues(harness.server) == ["4"] }
         try? await Task.sleep(for: .milliseconds(100))
 
-        actions.toggleLike(id: "tr_1", feedback: Feedback())
-        await poll { feedbackValues(harness.server) == ["like"] }
-        #expect(changes.get() == [
-            EntityChange(id: "tr_1", feedback: Feedback(rating: 4)),
-            EntityChange(id: "tr_1", feedback: Feedback(isLiked: true, rating: 4)),
-        ])
-    }
-
-    /// Rating twice with the same old feedback follows the rating shown in
-    /// between: 3 to 5, then 5 to 3, rather than clearing it as if 3 still showed.
-    @MainActor
-    @Test func ratingFollowsShownValueWithOldFeedback() async throws {
-        let harness = try ScreensHarness { _ in restEnvelope("") }
-        defer { harness.shutdown() }
-        let actions = makeActions(harness)
-
-        actions.rate(5, id: "tr_1", feedback: Feedback(rating: 3))
-        await poll { ratingValues(harness.server) == ["5"] }
+        // The rating was cleared elsewhere, so the screen now shows none.
+        actions.rate(4, id: "tr_1", feedback: Feedback())
+        await poll { ratingValues(harness.server) == ["4", "4"] }
         try? await Task.sleep(for: .milliseconds(100))
 
-        actions.rate(3, id: "tr_1", feedback: Feedback(rating: 3))
-        await poll { ratingValues(harness.server) == ["5", "3"] }
-        try? await Task.sleep(for: .milliseconds(100))
-
-        // Tapping the rating shown now clears it.
-        actions.rate(3, id: "tr_1", feedback: Feedback(rating: 3))
-        await poll { ratingValues(harness.server) == ["5", "3", "0"] }
+        actions.rate(4, id: "tr_1", feedback: Feedback(rating: 4))
+        await poll { ratingValues(harness.server) == ["4", "4", "0"] }
         #expect(actions.failures.isEmpty)
-    }
-
-    /// A failed rating after a finished one restores the value the finished
-    /// write showed, not the old feedback the caller keeps passing.
-    @MainActor
-    @Test func failedRatingRestoresShownValue() async throws {
-        let attempts = Locked(0)
-        let harness = try ScreensHarness { request in
-            guard request.path == "/rest/setRating" else { return restEnvelope("") }
-            let attempt = attempts.update { count -> Int in
-                count += 1
-                return count
-            }
-            return attempt == 2 ? failureResponse : restEnvelope("")
-        }
-        defer { harness.shutdown() }
-        let actions = makeActions(harness)
-        let changes = Locked<[EntityChange]>([])
-        actions.onChange = { change in
-            changes.update { $0.append(change) }
-        }
-
-        actions.rate(5, id: "tr_1", feedback: Feedback(rating: 3))
-        await poll { ratingValues(harness.server) == ["5"] }
-        try? await Task.sleep(for: .milliseconds(100))
-
-        actions.rate(4, id: "tr_1", feedback: Feedback(rating: 3))
-        await poll { actions.failures["tr_1"] == .rating }
-        #expect(changes.get() == [
-            EntityChange(id: "tr_1", feedback: Feedback(rating: 5)),
-            EntityChange(id: "tr_1", feedback: Feedback(rating: 4)),
-            EntityChange(id: "tr_1", feedback: Feedback(rating: 5)),
-        ])
     }
 
     /// A second tap before the first write answers follows the first tap's

@@ -107,23 +107,9 @@ package final class LibraryActions {
         }
     }
 
-    /// The feedback a caller passed to the last write for one entity, and the
-    /// feedback that write showed.
-    ///
-    /// A screen that has not refreshed, such as an open long-press menu, keeps
-    /// passing its old feedback after the write has finished. While the same
-    /// value keeps arriving, the actions build on the shown value instead.
-    private struct RememberedFeedback {
-        /// The feedback the caller passed.
-        var passed: Feedback
-        /// The feedback the last write showed.
-        var shown: Feedback
-    }
-
     private var rest: RestClient
     private let clock: any HSTiming
     private var states: [String: EntityState] = [:]
-    private var remembered: [String: RememberedFeedback] = [:]
     private var failureTasks: [String: Task<Void, Never>] = [:]
     private var finishedAt: [String: TimeInterval] = [:]
 
@@ -174,7 +160,7 @@ package final class LibraryActions {
     ///   - id: The entity's client id.
     ///   - feedback: The feedback the screen shows before the tap.
     package func toggleLike(id: String, feedback: Feedback) {
-        let base = baseFeedback(id: id, feedback: feedback)
+        let base = feedback
         var state = states[id] ?? EntityState()
         if state.confirmedFeedback == nil {
             state.confirmedFeedback = base
@@ -201,7 +187,6 @@ package final class LibraryActions {
             }
         }
         states[id] = state
-        remember(id: id, passed: feedback, shown: shown)
         onChange?(EntityChange(id: id, feedback: shown))
     }
 
@@ -211,7 +196,7 @@ package final class LibraryActions {
     ///   - id: The entity's client id.
     ///   - feedback: The feedback the screen shows before the tap.
     package func toggleDislike(id: String, feedback: Feedback) {
-        let base = baseFeedback(id: id, feedback: feedback)
+        let base = feedback
         var state = states[id] ?? EntityState()
         if state.confirmedFeedback == nil {
             state.confirmedFeedback = base
@@ -238,7 +223,6 @@ package final class LibraryActions {
             }
         }
         states[id] = state
-        remember(id: id, passed: feedback, shown: shown)
         onChange?(EntityChange(id: id, feedback: shown))
     }
 
@@ -250,7 +234,7 @@ package final class LibraryActions {
     ///   - feedback: The feedback the screen shows before the change.
     package func setRating(_ rating: Int, id: String, feedback: Feedback) {
         let bounded = max(0, min(5, rating))
-        let base = baseFeedback(id: id, feedback: feedback)
+        let base = feedback
         var state = states[id] ?? EntityState()
         if state.confirmedFeedback == nil {
             state.confirmedFeedback = base
@@ -272,7 +256,6 @@ package final class LibraryActions {
             }
         }
         states[id] = state
-        remember(id: id, passed: feedback, shown: shown)
         onChange?(EntityChange(id: id, feedback: shown))
     }
 
@@ -284,7 +267,7 @@ package final class LibraryActions {
     ///   - id: The entity's client id.
     ///   - feedback: The feedback the screen shows before the tap.
     package func rate(_ star: Int, id: String, feedback: Feedback) {
-        let current = states[id]?.desiredRating ?? baseFeedback(id: id, feedback: feedback).rating
+        let current = states[id]?.desiredRating ?? feedback.rating
         setRating(star == current ? 0 : star, id: id, feedback: feedback)
     }
 
@@ -359,9 +342,6 @@ package final class LibraryActions {
         }
         states[id] = state.hasPending ? state : nil
         noteFinished(id)
-        if let shown = Self.shownFeedback(state) {
-            updateRememberedShown(id: id, shown: shown)
-        }
         if failures[id] == failure {
             failures[id] = nil
             failureTasks[id]?.cancel()
@@ -406,7 +386,6 @@ package final class LibraryActions {
         switch aspect {
         case .like, .rating:
             if let shown = Self.shownFeedback(state) {
-                updateRememberedShown(id: id, shown: shown)
                 onChange?(EntityChange(id: id, feedback: shown))
             }
         case .library:
@@ -429,46 +408,6 @@ package final class LibraryActions {
             }
             self.failureTasks[id] = nil
         }
-    }
-
-    /// The feedback a new write builds on.
-    ///
-    /// While the caller passes the same feedback it passed to the previous
-    /// write, it is a screen that has not refreshed, such as an open long-press
-    /// menu, so the value that write showed is used. A different value means
-    /// the screen has refreshed, and that value is trusted.
-    ///
-    /// - Parameters:
-    ///   - id: The entity's client id.
-    ///   - feedback: The feedback the caller passes.
-    /// - Returns: The feedback to build on.
-    private func baseFeedback(id: String, feedback: Feedback) -> Feedback {
-        guard let record = remembered[id], record.passed == feedback, record.shown != feedback else {
-            return feedback
-        }
-        return record.shown
-    }
-
-    /// Remembers what a write was given and showed for one entity.
-    ///
-    /// - Parameters:
-    ///   - id: The entity's client id.
-    ///   - feedback: The feedback the caller passed.
-    ///   - shown: The feedback the write showed.
-    private func remember(id: String, passed feedback: Feedback, shown: Feedback) {
-        remembered[id] = RememberedFeedback(passed: feedback, shown: shown)
-    }
-
-    /// Updates the shown value of an entity's remembered feedback, keeping what
-    /// the caller passed.
-    ///
-    /// - Parameters:
-    ///   - id: The entity's client id.
-    ///   - shown: The feedback now shown.
-    private func updateRememberedShown(id: String, shown: Feedback) {
-        guard var record = remembered[id] else { return }
-        record.shown = shown
-        remembered[id] = record
     }
 
     /// The feedback a state shows: confirmed values under any pending change.
