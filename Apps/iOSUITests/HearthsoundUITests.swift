@@ -642,7 +642,7 @@ final class HearthsoundUITests: XCTestCase {
         let passwordField = app.secureTextFields["signin.password"]
         XCTAssertTrue(passwordField.waitForExistence(timeout: 5), "password field missing")
         XCTAssertTrue(
-            waitUntil(timeout: 5) { passwordField.hasFocus },
+            waitUntil(timeout: 5) { passwordField.value(forKey: "hasKeyboardFocus") as? Bool == true },
             "username Return did not move to the password field"
         )
         passwordField.typeText(password)
