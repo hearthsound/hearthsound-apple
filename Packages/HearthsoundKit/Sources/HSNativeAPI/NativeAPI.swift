@@ -731,6 +731,8 @@ package struct NativeAPI: Sendable {
             seed: requestSeed
         )
         let context = NativeCallContext()
+        // The server may search its music sources for over 20 seconds before it answers.
+        context.timeout = 90
         do {
             let output = try await NativeCallContextKey.$current.withValue(context) {
                 try await client.startRadio(body: .json(body))
@@ -798,6 +800,8 @@ package struct NativeAPI: Sendable {
             exclude: excluding.isEmpty ? nil : excluding
         )
         let context = NativeCallContext()
+        // The server may search its music sources for over 20 seconds before it answers.
+        context.timeout = 90
         do {
             let output = try await NativeCallContextKey.$current.withValue(context) {
                 try await client.nextRadioTracks(path: .init(id: session), body: .json(body))
@@ -837,6 +841,106 @@ package struct NativeAPI: Sendable {
         } catch {
             if let error = NativeErrorUnwrap.hsError(from: error) { throw error }
             throw HSError.decoding
+        }
+    }
+
+    /// Reads the listener's Autoplay and artist-spacing settings.
+    ///
+    /// The settings endpoint types each value as an object but sends booleans
+    /// and numbers, so this reads the raw JSON tolerantly: a value of any other
+    /// type is ignored, and spacing is clamped to 1 to 10.
+    ///
+    /// - Returns: The stored preferences, with defaults for missing values.
+    /// - Throws: `HSError` when the request fails.
+    package func radioPreferences() async throws -> RadioPreferences {
+        let request = connection.native("/me/settings")
+        let (data, response) = try await http.data(for: request)
+        switch response.statusCode {
+        case 200:
+            struct Settings: Decodable {
+                let settings: [Entry]
+            }
+            struct Entry: Decodable {
+                let key: String
+                let value: TolerantValue?
+            }
+            struct TolerantValue: Decodable {
+                let bool: Bool?
+                let int: Int?
+
+                init(from decoder: Decoder) throws {
+                    let container = try decoder.singleValueContainer()
+                    if let value = try? container.decode(Bool.self) {
+                        bool = value
+                        int = nil
+                    } else if let value = try? container.decode(Int.self) {
+                        bool = nil
+                        int = value
+                    } else {
+                        bool = nil
+                        int = nil
+                    }
+                }
+            }
+            let decoded = try JSONDecoder().decode(Settings.self, from: data)
+            var preferences = RadioPreferences()
+            for entry in decoded.settings {
+                switch entry.key {
+                case "radio.autoplay":
+                    if let value = entry.value?.bool {
+                        preferences.isAutoplayOn = value
+                    }
+                case "radio.artist_spacing":
+                    if let value = entry.value?.int {
+                        preferences.artistSpacing = RadioPreferences.clampedSpacing(value)
+                    }
+                default:
+                    break
+                }
+            }
+            return preferences
+        default:
+            throw NativeProblemMapping.error(
+                status: response.statusCode,
+                body: data,
+                retryAfter: HTTPHeaderLookup.retryAfter(in: response)
+            )
+        }
+    }
+
+    /// Saves whether Autoplay is on.
+    ///
+    /// - Parameter isAutoplayOn: The new choice.
+    /// - Throws: `HSError` when the request fails.
+    package func setAutoplay(_ isAutoplayOn: Bool) async throws {
+        try await setRadioSettings(["radio.autoplay": isAutoplayOn])
+    }
+
+    /// Saves how many songs play on a station before the same artist comes back.
+    ///
+    /// - Parameter spacing: The spacing, clamped to 1 to 10.
+    /// - Throws: `HSError` when the request fails.
+    package func setArtistSpacing(_ spacing: Int) async throws {
+        try await setRadioSettings(["radio.artist_spacing": RadioPreferences.clampedSpacing(spacing)])
+    }
+
+    /// Sends one settings patch and maps a refused answer to `HSError`.
+    ///
+    /// - Parameter values: The setting values by key.
+    /// - Throws: `HSError` when the request fails.
+    private func setRadioSettings(_ values: [String: Any]) async throws {
+        let body = try JSONSerialization.data(withJSONObject: ["settings": values])
+        let request = connection.native("/me/settings", method: "PATCH", body: body)
+        let (data, response) = try await http.data(for: request)
+        switch response.statusCode {
+        case 200, 204:
+            return
+        default:
+            throw NativeProblemMapping.error(
+                status: response.statusCode,
+                body: data,
+                retryAfter: HTTPHeaderLookup.retryAfter(in: response)
+            )
         }
     }
 

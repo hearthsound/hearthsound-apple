@@ -42,6 +42,8 @@ enum QueueScene: String, PreviewScene {
     case stationFailed = "Station Failed"
     /// A station that ran out of songs.
     case ranOut = "Ran Out"
+    /// A queue at its last song with Autoplay on and its station request still out.
+    case autoplayReady = "Autoplay Ready"
 
     /// The queue songs.
     var songs: [Song] {
@@ -59,7 +61,7 @@ enum QueueScene: String, PreviewScene {
                 queuePreviewSong(5, availability: .unavailable),
                 queuePreviewSong(6),
             ]
-        case .stationPlaying, .stationFailed, .ranOut:
+        case .stationPlaying, .stationFailed, .ranOut, .autoplayReady:
             return []
         }
     }
@@ -87,6 +89,13 @@ enum QueueScene: String, PreviewScene {
                 }
                 return SampleServer.answer(request)
             }
+        case .autoplayReady:
+            return .answering { request in
+                if request.path.hasSuffix("/api/v1/radio") {
+                    DispatchSemaphore(value: 0).wait()
+                }
+                return SampleServer.answer(request)
+            }
         default:
             return .sample
         }
@@ -99,7 +108,7 @@ enum QueueScene: String, PreviewScene {
             return 6
         case .nothingUpcoming:
             return 1
-        case .fetching, .stationPlaying, .stationFailed, .ranOut:
+        case .fetching, .stationPlaying, .stationFailed, .ranOut, .autoplayReady:
             return 0
         }
     }
@@ -112,6 +121,17 @@ enum QueueScene: String, PreviewScene {
         case .stationPlaying, .stationFailed, .ranOut:
             return { session, engine in
                 await SamplePlayback.startStation(session, engine, at: 55)
+            }
+        case .autoplayReady:
+            return { session, engine in
+                await SamplePlayback.startPlaying(
+                    session,
+                    engine,
+                    songs: [queuePreviewSong(1), queuePreviewSong(2)],
+                    startingAt: 1,
+                    at: 55
+                )
+                session.playback.setAutoplay(true)
             }
         default:
             return { session, engine in

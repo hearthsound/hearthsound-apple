@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // AccountView: account details and sign out confirmation.
 import Foundation
+import HSModel
 import HSScreens
 import HSStore
 import SwiftUI
@@ -75,6 +76,53 @@ struct AccountView: View {
                     .accessibilityIdentifier("account.songCacheUsed")
                 } header: {
                     Text("Storage", bundle: #bundle)
+                }
+                Section {
+                    Toggle(isOn: Binding(
+                        get: { session.playback.isAutoplayOn },
+                        set: { session.radioPreferences.setAutoplay($0) }
+                    )) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Autoplay", bundle: #bundle)
+                            Text("When the queue ends, keep playing songs like the ones you played.", bundle: #bundle)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .accessibilityIdentifier("account.autoplay")
+                    if session.radioPreferences.autoplayFailed {
+                        Text("Could not save this setting.", bundle: #bundle)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                            .accessibilityIdentifier("account.autoplay.failure")
+                    }
+                    Picker(selection: Binding(
+                        get: { session.radioPreferences.artistSpacing },
+                        set: { session.radioPreferences.setArtistSpacing($0) }
+                    )) {
+                        ForEach(
+                            RadioPreferences.minimumSpacing...RadioPreferences.maximumSpacing,
+                            id: \.self
+                        ) { count in
+                            Text("\(count) songs", bundle: #bundle).tag(count)
+                        }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Artist Spacing", bundle: #bundle)
+                            Text("How many songs play on a station before the same artist comes back.", bundle: #bundle)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .accessibilityIdentifier("account.artistSpacing")
+                    if session.radioPreferences.spacingFailed {
+                        Text("Could not save this setting.", bundle: #bundle)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                            .accessibilityIdentifier("account.artistSpacing.failure")
+                    }
+                } header: {
+                    Text("Radio", bundle: #bundle)
                 }
             }
             .formActions {

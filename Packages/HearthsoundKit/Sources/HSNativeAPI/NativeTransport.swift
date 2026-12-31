@@ -10,6 +10,8 @@ package import OpenAPIRuntime
 final class NativeCallContext: @unchecked Sendable {
     /// The `Retry-After` header of the response, in seconds.
     var retryAfter: TimeInterval?
+    /// The request timeout in seconds, when the call needs more than the default.
+    var timeout: TimeInterval?
 }
 
 /// The task-local slot holding the current native call's metadata.
@@ -49,7 +51,8 @@ package struct NativeTransport: ClientTransport {
         guard let url = Self.url(baseURL: baseURL, path: request.path ?? "") else {
             throw HSError.unreachable
         }
-        var urlRequest = URLRequest(url: url, timeoutInterval: ServerConnection.defaultTimeout)
+        let timeout = NativeCallContextKey.current?.timeout ?? ServerConnection.defaultTimeout
+        var urlRequest = URLRequest(url: url, timeoutInterval: timeout)
         urlRequest.httpMethod = request.method.rawValue
         for field in request.headerFields {
             urlRequest.setValue(field.value, forHTTPHeaderField: field.name.rawName)

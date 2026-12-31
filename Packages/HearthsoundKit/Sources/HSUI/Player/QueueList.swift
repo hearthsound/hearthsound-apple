@@ -60,14 +60,31 @@ struct QueueList: View {
                     }
                     .listSectionSeparator(.hidden)
                 }
-                Section {
-                    if upcoming.isEmpty {
-                        if let note = playback.stationNote {
-                            stationNote(note)
-                        } else {
-                            emptyUpcoming
+                if playback.station?.seed == nil {
+                    Section {
+                        Toggle(isOn: Binding(
+                            get: { session.playback.isAutoplayOn },
+                            set: { session.radioPreferences.setAutoplay($0) }
+                        )) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Autoplay", bundle: #bundle)
+                                Text("Keep playing similar songs when the queue ends.", bundle: #bundle)
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
-                    } else {
+                        .accessibilityIdentifier("queue.autoplay")
+                        if session.radioPreferences.autoplayFailed {
+                            Text("Could not save this setting.", bundle: #bundle)
+                                .font(.footnote)
+                                .foregroundStyle(.red)
+                        }
+                    }
+                    .listSectionSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+                }
+                Section {
+                    if !upcoming.isEmpty {
                         ForEach(upcoming) { entry in
                             row(entry, at: .upcoming)
                                 .id(entry.id)
@@ -85,6 +102,11 @@ struct QueueList: View {
                         .reorderable()
                         // The reorderable rows draw their own default background; this clears it so the player shows through.
                         .listRowBackground(Color.clear)
+                    }
+                    if let note = playback.stationNote {
+                        stationNote(note)
+                    } else if upcoming.isEmpty {
+                        emptyUpcoming
                     }
                 } header: {
                     upcomingHeader(upcoming)
@@ -260,6 +282,14 @@ struct QueueList: View {
                     .multilineTextAlignment(.center)
             case .playing:
                 Text("Songs from this station appear here as they play.", bundle: #bundle)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            case .autoplayReady:
+                Text("Autoplay will keep playing similar songs after this.", bundle: #bundle)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            case .autoplayNeedsRepeatOff:
+                Text("Autoplay starts when Repeat is off.", bundle: #bundle)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
             }

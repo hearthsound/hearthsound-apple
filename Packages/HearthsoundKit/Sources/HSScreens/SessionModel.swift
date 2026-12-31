@@ -70,6 +70,8 @@ package final class SessionModel {
     package let home: HomeModel
     /// The station starts from menus and cards, with their failure marks.
     package let stations: StationsModel
+    /// The Autoplay and artist-spacing settings.
+    package let radioPreferences: RadioPreferencesModel
     /// The lyrics of the current song.
     package let lyrics: LyricsModel
     /// The songs and albums the server is fetching.
@@ -187,6 +189,7 @@ package final class SessionModel {
         self.playback = playback
         let stations = StationsModel(playback: playback, clock: clock)
         self.stations = stations
+        self.radioPreferences = RadioPreferencesModel(playback: playback, library: library, native: native)
         let imagesDirectory = dependencies.cachesDirectory
             .appendingPathComponent("accounts", isDirectory: true)
             .appendingPathComponent(account.id, isDirectory: true)
@@ -265,6 +268,9 @@ package final class SessionModel {
         stations.onUnauthorized = { [weak self] in
             self?.openReauthentication()
         }
+        radioPreferences.onUnauthorized = { [weak self] in
+            self?.openReauthentication()
+        }
         playback.onPicked = { [weak self] source in
             self?.recordPicked(source)
         }
@@ -333,6 +339,7 @@ package final class SessionModel {
     ///   - shuffled: Whether to start a shuffled queue.
     /// - Returns: Why nothing could be played, or nil on success.
     package func play(_ collection: SongCollection, shuffled: Bool) async -> HSError? {
+        let generation = playback.pickGeneration
         let list: [Song]
         switch await songs(in: collection) {
         case .success(let read):
@@ -340,6 +347,8 @@ package final class SessionModel {
         case .failure(let error):
             return error
         }
+        // Something newer started while the songs loaded: leave its playback alone.
+        guard playback.pickGeneration == generation else { return nil }
         guard !list.isEmpty else { return .notFound }
         if shuffled {
             guard list.contains(where: isPlayable) else { return .notFound }
@@ -540,6 +549,7 @@ package final class SessionModel {
         reauthentication = nil
         playback.shutdown()
         stations.stop()
+        radioPreferences.stop()
         lyrics.stop()
         fetches.stop()
         sync.stop()
@@ -639,6 +649,9 @@ package final class SessionModel {
         }
         Task { [weak self] in
             await self?.home.refresh(includingRandom: includingRandom)
+        }
+        Task { [weak self] in
+            await self?.radioPreferences.read()
         }
     }
 
@@ -845,6 +858,7 @@ package final class SessionModel {
         actions.update(rest: newRest)
         lyrics.updateRest(newRest)
         fetches.update(native: newNative, rest: newRest)
+        radioPreferences.update(native: newNative)
         playback.updateConnection(newConnection)
         search.update(native: newNative, canAcquire: user.canAcquire)
         artwork = ArtworkLoader(

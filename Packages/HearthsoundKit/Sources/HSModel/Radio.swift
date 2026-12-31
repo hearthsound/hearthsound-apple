@@ -160,6 +160,37 @@ public struct StationSession: Codable, Hashable, Sendable {
     }
 }
 
+/// The listener's Autoplay and artist-spacing choices.
+public struct RadioPreferences: Codable, Hashable, Sendable {
+    /// Whether a queue that ends keeps playing with a station built from it.
+    public var isAutoplayOn: Bool
+    /// How many songs play on a station before the same artist comes back, 1 to 10.
+    public var artistSpacing: Int
+
+    /// Creates radio preferences.
+    ///
+    /// - Parameters:
+    ///   - isAutoplayOn: Whether Autoplay is on; off by default.
+    ///   - artistSpacing: How many songs play before an artist returns; 4 by default.
+    public init(isAutoplayOn: Bool = false, artistSpacing: Int = 4) {
+        self.isAutoplayOn = isAutoplayOn
+        self.artistSpacing = artistSpacing
+    }
+
+    /// The lowest artist spacing the server accepts.
+    public static let minimumSpacing = 1
+    /// The highest artist spacing the server accepts.
+    public static let maximumSpacing = 10
+
+    /// Clamps a spacing value into the range the server accepts.
+    ///
+    /// - Parameter spacing: The spacing to clamp.
+    /// - Returns: The spacing clamped to 1 to 10.
+    public static func clampedSpacing(_ spacing: Int) -> Int {
+        min(max(spacing, minimumSpacing), maximumSpacing)
+    }
+}
+
 /// What a radio request asks the server to build a station from.
 package enum RadioSeed: Hashable, Sendable {
     /// A listener's station built from one entity.
