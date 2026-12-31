@@ -229,6 +229,7 @@ package final class SessionModel {
         actions.onChange = { [weak self] change in
             self?.spread(change)
         }
+        sync.unsettledIDs = { [weak actions] in actions?.unsettledIDs ?? [] }
         actions.onUnauthorized = { [weak self] in
             self?.openReauthentication()
         }

@@ -210,10 +210,12 @@ package final class LibraryStore: Sendable {
         }
     }
 
-    /// Replaces the stored album list.
+    /// Replaces the stored album list. Albums the list no longer holds leave the library.
     ///
-    /// - Parameter albums: The albums, in display order.
-    package func replaceAlbums(_ albums: [Album]) async {
+    /// - Parameters:
+    ///   - albums: The albums, in display order.
+    ///   - unsettled: The ids whose stored library membership is newer than the list.
+    package func replaceAlbums(_ albums: [Album], unsettled: Set<String> = []) async {
         guard !lifecycle.isClosed else { return }
         do {
             try await writer.write { db in
@@ -248,7 +250,7 @@ package final class LibraryStore: Sendable {
                         )
                     }
                 }
-                let ids = Set(albums.map(\.id))
+                let ids = unsettled.union(albums.map(\.id))
                 let stale = try String.fetchAll(
                     db,
                     sql: """
@@ -269,10 +271,12 @@ package final class LibraryStore: Sendable {
         }
     }
 
-    /// Replaces the stored artist list.
+    /// Replaces the stored artist list. Artists the list no longer holds leave the library.
     ///
-    /// - Parameter artists: The artists, in display order.
-    package func replaceArtists(_ artists: [Artist]) async {
+    /// - Parameters:
+    ///   - artists: The artists, in display order.
+    ///   - unsettled: The ids whose stored library membership is newer than the list.
+    package func replaceArtists(_ artists: [Artist], unsettled: Set<String> = []) async {
         guard !lifecycle.isClosed else { return }
         do {
             try await writer.write { db in
@@ -291,7 +295,7 @@ package final class LibraryStore: Sendable {
                         ]
                     )
                 }
-                let ids = Set(artists.map(\.id))
+                let ids = unsettled.union(artists.map(\.id))
                 let stale = try String.fetchAll(
                     db,
                     sql: """
@@ -1232,6 +1236,7 @@ package final class LibraryStore: Sendable {
                     inLibrary INTEGER
                 )
                 """)
+            try Self.fillEntityStatuses(db)
         }
         try migrator.migrate(writer)
     }
@@ -1251,6 +1256,34 @@ package final class LibraryStore: Sendable {
             ),
             inLibrary: row["inLibrary"] as Bool?
         )
+    }
+
+    /// Fills the status table from the library lists and entity pages already
+    /// stored, so card menus are right before the first refresh.
+    ///
+    /// A page that no longer decodes is skipped; the next refresh reads it again.
+    ///
+    /// - Parameter db: The database to fill.
+    private static func fillEntityStatuses(_ db: Database) throws {
+        try db.execute(sql: "INSERT INTO entityStatus (id, inLibrary) SELECT id, 1 FROM album")
+        try db.execute(sql: "INSERT INTO entityStatus (id, inLibrary) SELECT id, 1 FROM artist")
+        let pages = try Row.fetchCursor(
+            db,
+            sql: "SELECT key, value FROM page WHERE key LIKE 'album:%' OR key LIKE 'artist:%'"
+        )
+        let decoder = JSONDecoder()
+        while let row = try pages.next() {
+            let key: String = row["key"]
+            let value: String = row["value"]
+            let data = Data(value.utf8)
+            if key.hasPrefix("album:"), let page = try? decoder.decode(AlbumDetail.self, from: data) {
+                let status = EntityStatus(feedback: page.feedback, inLibrary: page.inLibrary)
+                try writeEntityStatus(db, id: page.id, status: status)
+            } else if let page = try? decoder.decode(ArtistDetail.self, from: data) {
+                let status = EntityStatus(feedback: page.feedback, inLibrary: page.inLibrary)
+                try writeEntityStatus(db, id: page.id, status: status)
+            }
+        }
     }
 
     /// Reads every stored album and artist status.

@@ -216,6 +216,41 @@ struct LibraryStorePagesTests {
         #expect(store.songs(in: .liked)?.first?.feedback == stored.feedback)
     }
 
+    /// Checks that the v4 migration takes the opinions and library memberships
+    /// from the lists and pages an older version stored.
+    @Test func migrationToV4KnowsStoredOpinions() async throws {
+        let directory = try makeSupportDirectory()
+        do {
+            let old = LibraryStore(accountID: "acct-1", supportDirectory: directory, log: quietLog())
+            await old.replaceAlbums([Album(id: "al_listed", title: "Listed")])
+            await old.replaceArtists([Artist(id: "ar_listed", name: "Listed")])
+            let opinion = Feedback(isLiked: true, rating: 4)
+            await old.replacePage(
+                AlbumDetail(id: "al_paged", title: "Paged", inLibrary: false, feedback: opinion),
+                key: .album("al_paged")
+            )
+        }
+        let file = directory
+            .appendingPathComponent("accounts", isDirectory: true)
+            .appendingPathComponent("acct-1", isDirectory: true)
+            .appendingPathComponent("library.sqlite")
+        try sql(
+            "DROP TABLE entityStatus; DELETE FROM grdb_migrations WHERE identifier = 'v4';",
+            at: file.path
+        )
+
+        let store = LibraryStore(accountID: "acct-1", supportDirectory: directory, log: quietLog())
+        defer { store.erase() }
+        var iterator = store.entityStatuses().makeAsyncIterator()
+        let statuses = await iterator.next() ?? [:]
+        #expect(statuses["al_listed"] == EntityStatus(inLibrary: true))
+        #expect(statuses["ar_listed"] == EntityStatus(inLibrary: true))
+        #expect(
+            statuses["al_paged"]
+                == EntityStatus(feedback: Feedback(isLiked: true, rating: 4), inLibrary: false)
+        )
+    }
+
     /// Checks a page round trip, and that JSON that no longer decodes reads as
     /// nothing stored.
     @Test func pageRoundTripAndUndecodableJSON() async throws {

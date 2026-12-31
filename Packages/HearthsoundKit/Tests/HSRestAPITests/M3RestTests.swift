@@ -248,7 +248,7 @@ struct M3RestTests {
             case "/rest/hsGetRecommendedAlbums":
                 return envelope("""
                     "recommendedAlbums":{"album":[
-                      {"id":"al_rec","name":"Recommended","artist":"Band",
+                      {"id":"al_rec","name":"Recommended","artist":"Band","userRating":4,
                        "hearthsound":{"availability":"local","inLibrary":true,"disliked":false}}
                     ]}
                     """)
@@ -282,11 +282,13 @@ struct M3RestTests {
         defer { client.invalidate() }
 
         let recommended = try await rest.recommendedAlbums(count: 20)
-        #expect(recommended.map(\.id) == ["al_rec"])
+        #expect(recommended.albums.map(\.id) == ["al_rec"])
+        #expect(recommended.statuses["al_rec"] == EntityStatus(feedback: Feedback(rating: 4), inLibrary: true))
 
         let similar = try await rest.similarArtistAlbums(count: 100)
         #expect(similar.albums.map(\.id) == ["al_sim"])
         #expect(similar.seedName == "The Band")
+        #expect(similar.statuses["al_sim"] == EntityStatus())
         seedEmpty.set(true)
         let unnamed = try await rest.similarArtistAlbums(count: 20)
         #expect(unnamed.seedName == nil)

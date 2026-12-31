@@ -511,19 +511,16 @@ package struct RestClient: Sendable {
         let rows = body.albumList2?.album ?? []
         let albums = rows.compactMap(Self.album(from:))
         var created: [String: Date] = [:]
-        var statuses: [String: EntityStatus] = [:]
         for row in rows {
-            guard let id = row.id else { continue }
-            if let date = Self.date(from: row.created) {
+            if let id = row.id, let date = Self.date(from: row.created) {
                 created[id] = date
             }
-            statuses[id] = Self.status(from: row)
         }
         return AlbumPage(
             albums: albums,
             rowCount: rows.count,
             created: created,
-            statuses: statuses
+            statuses: Self.statuses(from: rows)
         )
     }
 
@@ -596,11 +593,7 @@ package struct RestClient: Sendable {
                 inLibrary: row.hearthsound?.inLibrary ?? true
             )
         }
-        var statuses: [String: EntityStatus] = [:]
-        for row in albumRows {
-            guard let id = row.id else { continue }
-            statuses[id] = Self.status(from: row)
-        }
+        var statuses = Self.statuses(from: albumRows)
         for row in artistRows {
             guard let id = row.id else { continue }
             statuses[id] = Self.status(from: row)
@@ -624,27 +617,38 @@ package struct RestClient: Sendable {
     /// Lists the albums a listening service recommends.
     ///
     /// - Parameter count: How many albums, 1 through 100.
-    /// - Returns: The recommended albums.
+    /// - Returns: The recommended albums, and each one's opinion and library
+    ///   membership by id.
     /// - Throws: `HSError` when the request fails.
-    package func recommendedAlbums(count: Int) async throws -> [Album] {
+    package func recommendedAlbums(
+        count: Int
+    ) async throws -> (albums: [Album], statuses: [String: EntityStatus]) {
         let body = try await send(connection.rest("hsGetRecommendedAlbums", [
             ("size", String(count)),
         ]))
-        return (body.recommendedAlbums?.album ?? []).compactMap(Self.album(from:))
+        let rows = body.recommendedAlbums?.album ?? []
+        return (rows.compactMap(Self.album(from:)), Self.statuses(from: rows))
     }
 
     /// Lists albums by artists similar to the caller's most recent play.
     ///
     /// - Parameter count: How many albums, 1 through 100.
-    /// - Returns: The albums and the seed artist's name, when one is named.
+    /// - Returns: The albums, the seed artist's name, when one is named, and
+    ///   each album's opinion and library membership by id.
     /// - Throws: `HSError` when the request fails.
-    package func similarArtistAlbums(count: Int) async throws -> (albums: [Album], seedName: String?) {
+    package func similarArtistAlbums(
+        count: Int
+    ) async throws -> (albums: [Album], seedName: String?, statuses: [String: EntityStatus]) {
         let body = try await send(connection.rest("hsGetSimilarArtistAlbums", [
             ("size", String(count)),
         ]))
-        let albums = (body.similarArtistAlbums?.album ?? []).compactMap(Self.album(from:))
+        let rows = body.similarArtistAlbums?.album ?? []
         let name = body.similarArtistAlbums?.seedArtist?.name
-        return (albums, name.flatMap { $0.isEmpty ? nil : $0 })
+        return (
+            rows.compactMap(Self.album(from:)),
+            name.flatMap { $0.isEmpty ? nil : $0 },
+            Self.statuses(from: rows)
+        )
     }
 
     /// Records the caller's like, dislike or lack of opinion of an entity.
@@ -733,6 +737,16 @@ package struct RestClient: Sendable {
     /// Maps one album row's opinion and library membership.
     private static func status(from row: AlbumRow) -> EntityStatus {
         status(starred: row.starred, userRating: row.userRating, hearthsound: row.hearthsound)
+    }
+
+    /// Maps the opinion and library membership of every album row with an id.
+    private static func statuses(from rows: [AlbumRow]) -> [String: EntityStatus] {
+        var statuses: [String: EntityStatus] = [:]
+        for row in rows {
+            guard let id = row.id else { continue }
+            statuses[id] = status(from: row)
+        }
+        return statuses
     }
 
     /// Maps one artist row's opinion and library membership.

@@ -64,6 +64,13 @@ private func pageValue<V: Codable & Equatable & Sendable>(
     return await iterator.next() ?? nil
 }
 
+/// Reads the stored album and artist statuses.
+@MainActor
+private func currentStatuses(_ store: LibraryStore) async -> [String: EntityStatus] {
+    var iterator = store.entityStatuses().makeAsyncIterator()
+    return await iterator.next() ?? [:]
+}
+
 @Suite("LibrarySync M3")
 struct M3SyncTests {
     /// The Recently Added window keeps albums created within seven days and
@@ -211,6 +218,44 @@ struct M3SyncTests {
         #expect(form(requests[0])["size"] == "100")
         #expect(form(requests[0])["musicFolderId"] == "1")
         #expect(store.songs(in: .random)?.map(\.id) == ["tr_1", "tr_2"])
+    }
+
+    /// A rating and a library change made while the album list is on its way
+    /// survive the older answer, and the next answer applies again.
+    @MainActor
+    @Test func listAnswerKeepsChangeMadeMeanwhile() async throws {
+        let isChanging = Locked(false)
+        let harness = try ScreensHarness { request in
+            guard request.path == "/rest/getAlbumList2" else { return json("{}", status: 404) }
+            isChanging.set(true)
+            return restEnvelope("""
+                "albumList2":{"album":[
+                  {"id":"al_1","name":"Rated","userRating":0,"hearthsound":{"inLibrary":true}},
+                  {"id":"al_2","name":"Other","userRating":3,"hearthsound":{"inLibrary":true}}
+                ]}
+                """)
+        }
+        defer { harness.shutdown() }
+        let (sync, store) = makeSync(harness: harness, accountID: "acct-meanwhile")
+        defer { store.erase() }
+        await store.saveStatuses([
+            "al_1": EntityStatus(feedback: Feedback(rating: 4), inLibrary: true),
+            "al_saved": EntityStatus(inLibrary: true),
+        ])
+
+        // The change happens after the request left and before its answer is stored.
+        sync.unsettledIDs = { isChanging.get() ? ["al_1", "al_saved"] : [] }
+        #expect(await sync.refresh(.albums) == nil)
+        var statuses = await currentStatuses(store)
+        #expect(statuses["al_1"]?.feedback == Feedback(rating: 4))
+        #expect(statuses["al_saved"]?.inLibrary == true)
+        #expect(statuses["al_2"]?.feedback == Feedback(rating: 3))
+
+        sync.unsettledIDs = { [] }
+        #expect(await sync.refresh(.albums) == nil)
+        statuses = await currentStatuses(store)
+        #expect(statuses["al_1"]?.feedback == Feedback())
+        #expect(statuses["al_saved"]?.inLibrary == false)
     }
 
     /// Most Played and Highest Rated page by 500 to the end of the list.

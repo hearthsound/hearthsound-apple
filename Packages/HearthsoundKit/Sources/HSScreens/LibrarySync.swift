@@ -57,6 +57,9 @@ package final class LibrarySync {
     package var onUnauthorized: (() -> Void)?
     /// Called when the debounced library change refresh starts.
     package var onLibraryChanged: (() -> Void)?
+    /// The albums and artists the listener changed just now. An answer may be
+    /// older than such a change, so it does not overwrite their stored status.
+    package var unsettledIDs: () -> Set<String> = { [] }
 
     private var native: NativeAPI
     private var rest: RestClient
@@ -141,8 +144,8 @@ package final class LibrarySync {
         case .artists:
             do {
                 let list = try await rest.artists()
-                await store.saveStatuses(list.statuses)
-                await store.replaceArtists(list.artists)
+                await save(list.statuses)
+                await store.replaceArtists(list.artists, unsettled: unsettledIDs())
                 return nil
             } catch {
                 return report(error)
@@ -279,7 +282,7 @@ package final class LibrarySync {
     private func refreshAlbumList() async -> HSError? {
         do {
             let albums = try await fetchAllAlbums(order: .sorted(.name))
-            await store.replaceAlbums(albums)
+            await store.replaceAlbums(albums, unsettled: unsettledIDs())
             return nil
         } catch {
             return report(error)
@@ -319,7 +322,7 @@ package final class LibrarySync {
         }
         do {
             let list = try await rest.artists(sort: sort)
-            await store.saveStatuses(list.statuses)
+            await save(list.statuses)
             await store.replacePage(list.artists, key: .artists(sort))
             return nil
         } catch {
@@ -332,7 +335,7 @@ package final class LibrarySync {
         guard !isStopped else { return nil }
         do {
             let page = try await native.albumPage(id: id)
-            await store.saveStatuses([
+            await save([
                 id: EntityStatus(feedback: page.detail.feedback, inLibrary: page.detail.inLibrary),
             ])
             await store.replacePage(page.detail, key: .album(id))
@@ -350,7 +353,7 @@ package final class LibrarySync {
         guard !isStopped else { return nil }
         do {
             let page = try await native.artistPage(id: id)
-            await store.saveStatuses([
+            await save([
                 id: EntityStatus(feedback: page.detail.feedback, inLibrary: page.detail.inLibrary),
             ])
             await store.replacePage(page.detail, key: .artist(id))
@@ -394,9 +397,10 @@ package final class LibrarySync {
             }
         case .recommendedAlbums:
             do {
-                let albums = try await rest.recommendedAlbums(count: Self.homeShelfSize)
+                let result = try await rest.recommendedAlbums(count: Self.homeShelfSize)
+                await save(result.statuses)
                 await store.replacePage(
-                    HomeShelf(items: albums.prefix(Self.homeShelfSize).map { .album($0) }),
+                    HomeShelf(items: result.albums.prefix(Self.homeShelfSize).map { .album($0) }),
                     key: .home(section)
                 )
                 return nil
@@ -406,6 +410,7 @@ package final class LibrarySync {
         case .becauseYouListen:
             do {
                 let result = try await rest.similarArtistAlbums(count: Self.homeShelfSize)
+                await save(result.statuses)
                 await store.replacePage(
                     HomeShelf(
                         items: result.albums.prefix(Self.homeShelfSize).map { .album($0) },
@@ -465,9 +470,10 @@ package final class LibrarySync {
         switch section {
         case .recommendedAlbums:
             do {
-                let albums = try await rest.recommendedAlbums(count: Self.homeLongListSize)
+                let result = try await rest.recommendedAlbums(count: Self.homeLongListSize)
+                await save(result.statuses)
                 await store.replacePage(
-                    HomeShelf(items: albums.map { .album($0) }),
+                    HomeShelf(items: result.albums.map { .album($0) }),
                     key: .homeList(section)
                 )
                 return nil
@@ -477,6 +483,7 @@ package final class LibrarySync {
         case .becauseYouListen:
             do {
                 let result = try await rest.similarArtistAlbums(count: Self.homeLongListSize)
+                await save(result.statuses)
                 await store.replacePage(
                     HomeShelf(items: result.albums.map { .album($0) }, seedName: result.seedName),
                     key: .homeList(section)
@@ -596,9 +603,9 @@ package final class LibrarySync {
             guard let self else { return .failure(.cancelled) }
             do {
                 let lists = try await self.rest.starred()
-                await self.store.saveStatuses(lists.statuses)
+                await self.save(lists.statuses)
                 let liked = Set(lists.albums.map(\.id)).union(lists.artists.map(\.id))
-                await self.store.clearLikes(except: liked)
+                await self.store.clearLikes(except: liked.union(self.unsettledIDs()))
                 return .success((lists.albums, lists.artists))
             } catch {
                 return .failure(self.report(error))
@@ -628,8 +635,19 @@ package final class LibrarySync {
         count: Int
     ) async throws -> AlbumPage {
         let page = try await rest.albums(order, offset: offset, count: count)
-        await store.saveStatuses(page.statuses)
+        await save(page.statuses)
         return page
+    }
+
+    /// Stores the opinions and library memberships an answer carried, leaving
+    /// out what the listener changed just now.
+    ///
+    /// - Parameter statuses: The statuses by entity id.
+    private func save(_ statuses: [String: EntityStatus]) async {
+        let unsettled = unsettledIDs()
+        await store.saveStatuses(
+            unsettled.isEmpty ? statuses : statuses.filter { !unsettled.contains($0.key) }
+        )
     }
 
     /// Fetches all pages of one album order.

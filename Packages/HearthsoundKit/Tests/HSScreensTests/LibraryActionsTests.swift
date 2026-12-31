@@ -94,6 +94,25 @@ struct LibraryActionsTests {
         #expect(actions.failures.isEmpty)
     }
 
+    /// An entity counts as unsettled from the tap until five seconds after the
+    /// server confirmed it, so no list answer from that time overwrites it.
+    @MainActor
+    @Test func changedEntityStaysUnsettledForAWhile() async throws {
+        let harness = try ScreensHarness { _ in restEnvelope("") }
+        defer { harness.shutdown() }
+        let actions = makeActions(harness)
+        #expect(actions.unsettledIDs.isEmpty)
+
+        actions.rate(4, id: "al_1", feedback: Feedback())
+        #expect(actions.unsettledIDs == ["al_1"])
+        await poll { ratingValues(harness.server) == ["4"] }
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(actions.unsettledIDs == ["al_1"])
+
+        harness.clock.advance(by: .seconds(LibraryActions.settleWindow + 0.5))
+        #expect(actions.unsettledIDs.isEmpty)
+    }
+
     /// A second tap before the first write answers follows the first tap's
     /// optimistic value, and the requests run in order.
     @MainActor

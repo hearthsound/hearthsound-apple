@@ -143,6 +143,16 @@ package final class LibraryActions {
         return clock.currentSeconds - finished >= Self.settleWindow
     }
 
+    /// The entities a server list may not overwrite: a write is pending or one finished in the last five seconds.
+    package var unsettledIDs: Set<String> {
+        let now = clock.currentSeconds
+        var ids = Set(states.lazy.filter { $0.value.hasPending }.map(\.key))
+        for (id, time) in finishedAt where now - time < Self.settleWindow {
+            ids.insert(id)
+        }
+        return ids
+    }
+
     /// Records that a write for one entity finished now and prunes old entries.
     ///
     /// - Parameter id: The entity's client id.
