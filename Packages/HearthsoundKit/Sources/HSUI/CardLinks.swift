@@ -23,9 +23,20 @@ struct AlbumCardLink: View {
     /// The last Play Next or Play Last failure, cleared after five seconds.
     @State private var playError: HSError?
 
-    /// The card.
+    @Environment(Router.self) private var router
+
+    /// The card: a tap opens the album page and a long press opens the menu.
     var body: some View {
-        CardLink(to: Route.album(album.id)) {
+        Menu {
+            CardMenu(
+                session: session,
+                id: album.id,
+                fallbackInLibrary: album.inLibrary,
+                collection: .album(album.id)
+            ) { error in
+                playError = error
+            }
+        } label: {
             AlbumCard(
                 album: album,
                 title: title,
@@ -35,18 +46,11 @@ struct AlbumCardLink: View {
                 showsLibraryMark: showsLibraryMark,
                 failure: failureText
             )
+        } primaryAction: {
+            router.open(.album(album.id))
         }
-        .contentShape(.contextMenuPreview, .rect(cornerRadius: 10))
-        .contextMenu {
-            CardMenu(
-                session: session,
-                id: album.id,
-                fallbackInLibrary: album.inLibrary,
-                collection: .album(album.id)
-            ) { error in
-                playError = error
-            }
-        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
         .task(id: playError) {
             guard playError != nil else { return }
             try? await Task.sleep(for: .seconds(5))
@@ -77,20 +81,11 @@ struct ArtistCardLink: View {
     /// The last Play Next or Play Last failure, cleared after five seconds.
     @State private var playError: HSError?
 
-    /// The card.
+    @Environment(Router.self) private var router
+
+    /// The card: a tap opens the artist page and a long press opens the menu.
     var body: some View {
-        CardLink(to: Route.artist(artist.id)) {
-            ArtistCard(
-                artist: artist,
-                loader: session.artwork,
-                width: width,
-                showsLibraryMark: showsLibraryMark,
-                reservesSubtitle: reservesSubtitle,
-                failure: failureText
-            )
-        }
-        .contentShape(.contextMenuPreview, .rect(cornerRadius: 10))
-        .contextMenu {
+        Menu {
             CardMenu(
                 session: session,
                 id: artist.id,
@@ -99,7 +94,20 @@ struct ArtistCardLink: View {
             ) { error in
                 playError = error
             }
+        } label: {
+            ArtistCard(
+                artist: artist,
+                loader: session.artwork,
+                width: width,
+                showsLibraryMark: showsLibraryMark,
+                reservesSubtitle: reservesSubtitle,
+                failure: failureText
+            )
+        } primaryAction: {
+            router.open(.artist(artist.id))
         }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
         .task(id: playError) {
             guard playError != nil else { return }
             try? await Task.sleep(for: .seconds(5))
@@ -125,22 +133,27 @@ struct PlaylistCardLink: View {
     /// The last Play Next or Play Last failure, cleared after five seconds.
     @State private var playError: HSError?
 
-    /// The card.
+    @Environment(Router.self) private var router
+
+    /// The card: a tap opens the playlist page and a long press opens the menu.
     var body: some View {
-        CardLink(to: Route.playlist(playlist.id)) {
-            PlaylistCard(
-                playlist: playlist,
-                loader: session.artwork,
-                failure: failureText
-            )
-        }
-        .contextMenu {
+        Menu {
             QueueButtons { next in
                 Task {
                     playError = await session.enqueue(.playlist(playlist.id), next: next)
                 }
             }
+        } label: {
+            PlaylistCard(
+                playlist: playlist,
+                loader: session.artwork,
+                failure: failureText
+            )
+        } primaryAction: {
+            router.open(.playlist(playlist.id))
         }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
         .task(id: playError) {
             guard playError != nil else { return }
             try? await Task.sleep(for: .seconds(5))
