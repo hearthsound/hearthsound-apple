@@ -86,38 +86,33 @@ struct SearchScreen: View {
         let query = trimmedQuery
         let albums = Array(results.albums.prefix(12))
         let artists = Array(results.artists.prefix(12))
+        let songs = Array(results.songs.prefix(6))
         let labels = AlbumLabels(albums)
-        return List {
-            if let top = results.top {
-                Section {
+        return ScrollView {
+            LazyVStack(alignment: .leading, spacing: 12) {
+                if let top = results.top {
                     VStack(alignment: .leading, spacing: ShelfHeader.contentSpacing) {
                         ShelfHeader(title: String(localized: "Top Result", bundle: #bundle))
                         TopResultCard(session: session, top: top)
                             .padding(.horizontal)
                     }
-                    .listRowInsets(EdgeInsets())
-                    .listRowSeparator(.hidden)
                 }
-                .listSectionSeparator(.hidden)
-            }
-            if !results.songs.isEmpty {
-                Section {
-                    ShelfHeader(
-                        title: String(localized: "Songs", bundle: #bundle),
-                        route: .search(.tracks, query)
-                    )
-                    .listRowInsets(EdgeInsets())
-                    .listRowSeparator(.hidden)
-                    ForEach(Array(results.songs.prefix(6).enumerated()), id: \.element.id) { _, song in
-                        SongRow(song: song, session: session, showsLibraryMark: true) {
-                            session.search.play(song)
+                if !songs.isEmpty {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ShelfHeader(
+                            title: String(localized: "Songs", bundle: #bundle),
+                            route: .search(.tracks, query)
+                        )
+                        .frame(minHeight: PageRowLayout.minHeight)
+                        ForEach(Array(songs.enumerated()), id: \.element.id) { index, song in
+                            SongRow(song: song, session: session, showsLibraryMark: true, isPageRow: true) {
+                                session.search.play(song)
+                            }
+                            .pageRowSeparator(index < songs.count - 1, leading: SongRow.titleEdge)
                         }
                     }
                 }
-                .listSectionSeparator(.hidden)
-            }
-            if !albums.isEmpty {
-                Section {
+                if !albums.isEmpty {
                     Shelf(
                         title: String(localized: "Albums", bundle: #bundle),
                         route: .search(.albums, query)
@@ -132,13 +127,8 @@ struct SearchScreen: View {
                             )
                         }
                     }
-                    .listRowInsets(EdgeInsets())
-                    .listRowSeparator(.hidden)
                 }
-                .listSectionSeparator(.hidden)
-            }
-            if !artists.isEmpty {
-                Section {
+                if !artists.isEmpty {
                     Shelf(
                         title: String(localized: "Artists", bundle: #bundle),
                         route: .search(.artists, query)
@@ -151,13 +141,8 @@ struct SearchScreen: View {
                             )
                         }
                     }
-                    .listRowInsets(EdgeInsets())
-                    .listRowSeparator(.hidden)
                 }
-                .listSectionSeparator(.hidden)
-            }
-            if session.search.incomplete {
-                Section {
+                if session.search.incomplete {
                     HStack {
                         Text("Some music sources did not answer in time.", bundle: #bundle)
                         Spacer()
@@ -167,16 +152,14 @@ struct SearchScreen: View {
                             Text("Try Again", bundle: #bundle)
                         }
                     }
-                    .listRowSeparator(.hidden)
+                    .pageRow()
                 }
-                .listSectionSeparator(.hidden)
             }
         }
-        .listSectionSpacing(12)
-        .listStyle(.plain)
         .pageBottomSpace(
             endsWithListRow: session.search.incomplete || (albums.isEmpty && artists.isEmpty)
         )
+        .scrollDismissesKeyboard(.immediately)
     }
 
     /// Restarts the search with the current query.

@@ -79,6 +79,7 @@ struct SearchListScreen: View {
                     SongRow(song: song, session: session, showsLibraryMark: true) {
                         play(song)
                     }
+                    .listRowSeparator(index == model.songs.count - 1 ? .hidden : .automatic, edges: .bottom)
                     .task {
                         if index == model.songs.count - 1 {
                             await model.loadNextIfNeeded()

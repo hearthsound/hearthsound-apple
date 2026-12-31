@@ -93,8 +93,8 @@ private struct AlbumContent: View {
     /// The page content.
     var body: some View {
         let more = Array(detail.moreByArtist.prefix(12))
-        List {
-            Section {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 16) {
                 PageHeader(
                     title: detail.title,
                     artist: detail.artists.first,
@@ -112,46 +112,44 @@ private struct AlbumContent: View {
                         side: 240
                     )
                 }
-                .listRowSeparator(.hidden)
-            }
-            .listSectionSeparator(.hidden)
-            Section {
+                .pageRow()
                 if songs.isEmpty {
                     if detail.isComplete {
                         Text("This album has no songs.", bundle: #bundle)
                             .foregroundStyle(.secondary)
+                            .pageRow()
                     } else {
                         HStack {
                             Spacer()
                             ProgressView()
                             Spacer()
                         }
+                        .pageRow()
                     }
                 } else {
-                    ForEach(Array(songs.enumerated()), id: \.element.id) { index, song in
-                        SongRow(
-                            song: song,
-                            session: session,
-                            lead: .number(index + 1),
-                            showsLibraryMark: true
-                        ) {
-                            session.playback.play(
-                                songs,
-                                startingAt: index,
-                                shuffled: false,
-                                source: .album(detail.id)
-                            )
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(songs.enumerated()), id: \.element.id) { index, song in
+                            SongRow(
+                                song: song,
+                                session: session,
+                                lead: .number(index + 1),
+                                showsLibraryMark: true,
+                                isPageRow: true
+                            ) {
+                                session.playback.play(
+                                    songs,
+                                    startingAt: index,
+                                    shuffled: false,
+                                    source: .album(detail.id)
+                                )
+                            }
+                            .pageRowSeparator(index < songs.count - 1, leading: SongRow.titleEdge)
                         }
+                        Text(verbatim: footerText)
+                            .pageRow()
                     }
                 }
-            } footer: {
-                if !songs.isEmpty {
-                    Text(verbatim: footerText)
-                }
-            }
-            .listSectionSeparator(.hidden)
-            if !more.isEmpty {
-                Section {
+                if !more.isEmpty {
                     Shelf(title: moreTitle, route: artistRoute) {
                         ForEach(more) { album in
                             AlbumCardLink(
@@ -163,14 +161,9 @@ private struct AlbumContent: View {
                             )
                         }
                     }
-                    .listRowInsets(EdgeInsets())
-                    .listRowSeparator(.hidden)
                 }
-                .listSectionSeparator(.hidden)
             }
         }
-        .listSectionSpacing(16)
-        .listStyle(.plain)
         .pageBottomSpace(endsWithListRow: more.isEmpty)
         .task(id: detail.id) {
             for await list in session.library.songStream(in: .album(detail.id)) {

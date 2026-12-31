@@ -97,17 +97,11 @@ enum SongRowDetail: Equatable {
     case album
 }
 
-/// The latest feedback of one song row, read by its long-press menu at the
-/// moment of a tap, because an open long-press menu keeps the values it was
-/// built with.
-@MainActor
-private final class LiveFeedback {
-    /// The feedback the row's song has now.
-    var value = Feedback()
-}
-
 /// One song row: a button playing the song, with state marks and a menu.
 struct SongRow: View {
+    /// Where the line below a song row starts: after the side inset, the artwork and its gap.
+    static let titleEdge: CGFloat = 72
+
     /// The song shown.
     let song: Song
     /// The signed-in session.
@@ -118,10 +112,10 @@ struct SongRow: View {
     var detail: SongRowDetail = .artist
     /// Whether an in-library or liked song shows the library check mark.
     var showsLibraryMark = false
+    /// Whether the row brings a list row's insets and background itself, on pages that are not a list.
+    var isPageRow = false
     /// The action for tapping the row.
     let onPlay: () -> Void
-    /// The feedback the long-press menu reads when a tap arrives.
-    @State private var live = LiveFeedback()
 
     /// The row content.
     var body: some View {
@@ -172,20 +166,11 @@ struct SongRow: View {
             .accessibilityLabel(Text("More", bundle: #bundle))
             .accessibilityIdentifier("song.menu.\(song.id)")
         }
-        .onChange(of: song.feedback, initial: true) { _, value in
-            live.value = value
-        }
+        .padding(.horizontal, isPageRow ? PageRowLayout.horizontal : 0)
+        .padding(.vertical, isPageRow ? PageRowLayout.vertical : 0)
+        .background(isPageRow ? AnyShapeStyle(.background) : AnyShapeStyle(.clear))
         .contextMenu {
-            SongMenu(
-                session: session,
-                id: song.id,
-                feedback: song.feedback,
-                inLibrary: song.inLibrary,
-                albumID: song.albumID,
-                artistID: song.artists.first?.id,
-                song: song,
-                current: { live.value }
-            )
+            menu
         }
     }
 

@@ -104,8 +104,8 @@ private struct ArtistContent: View {
             && similar.isEmpty
             && biography.isEmpty
             && links.isEmpty
-        List {
-            Section {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 16) {
                 PageHeader(
                     title: detail.name,
                     message: message,
@@ -122,94 +122,89 @@ private struct ArtistContent: View {
                         isCircle: true
                     )
                 }
-                .listRowSeparator(.hidden)
-            }
-            .listSectionSeparator(.hidden)
-            if isEmpty {
-                Section {
+                .pageRow()
+                if isEmpty {
                     Text("Nothing by this artist yet.", bundle: #bundle)
                         .foregroundStyle(.secondary)
+                        .pageRow()
                 }
-                .listSectionSeparator(.hidden)
-            }
-            if !biography.isEmpty {
-                Section {
+                if !biography.isEmpty {
                     BiographyText(text: biography)
+                        .pageRow()
                 }
-                .listSectionSeparator(.hidden)
-            }
-            if !links.isEmpty {
-                Section {
-                    ForEach(links, id: \.url) { link in
-                        if let url = URL(string: link.url) {
-                            Link(destination: url) {
-                                HStack {
-                                    Text(verbatim: link.label)
-                                    Spacer()
-                                    Image(systemName: "arrow.up.right")
-                                        .foregroundStyle(.secondary)
+                if !links.isEmpty {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(links, id: \.url) { link in
+                            if let url = URL(string: link.url) {
+                                Link(destination: url) {
+                                    HStack {
+                                        Text(verbatim: link.label)
+                                        Spacer()
+                                        Image(systemName: "arrow.up.right")
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .pageRow()
+                                    .contentShape(Rectangle())
                                 }
+                                .pageRowSeparator(link.url != links.last?.url)
                             }
                         }
                     }
                 }
-                .listSectionSeparator(.hidden)
-            }
-            if !topSongs.isEmpty {
-                Section {
-                    Button {
-                        router.open(.topSongs(artistID: detail.id, name: detail.name))
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text("Top Songs", bundle: #bundle)
-                                .font(.title3)
-                                .fontWeight(.semibold)
-                                .foregroundStyle(.primary)
-                            Image(systemName: "chevron.right")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                            Spacer()
+                if !topSongs.isEmpty {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        Button {
+                            router.open(.topSongs(artistID: detail.id, name: detail.name))
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text("Top Songs", bundle: #bundle)
+                                    .font(.title3)
+                                    .fontWeight(.semibold)
+                                    .foregroundStyle(.primary)
+                                Image(systemName: "chevron.right")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                            }
+                            .pageRow()
+                            .contentShape(Rectangle())
                         }
-                        .contentShape(Rectangle())
+                        .buttonStyle(.plain)
+                        ForEach(Array(topSongs.enumerated()), id: \.element.id) { index, song in
+                            SongRow(
+                                song: song,
+                                session: session,
+                                detail: .album,
+                                showsLibraryMark: true,
+                                isPageRow: true
+                            ) {
+                                session.playback.play(
+                                    topSongs,
+                                    startingAt: index,
+                                    shuffled: nil,
+                                    source: .track(song.id)
+                                )
+                            }
+                            .pageRowSeparator(index < topSongs.count - 1, leading: SongRow.titleEdge)
+                        }
                     }
-                    .buttonStyle(.plain)
-                    .listRowSeparator(.hidden)
-                    ForEach(Array(topSongs.enumerated()), id: \.element.id) { index, song in
-                        SongRow(
-                            song: song,
+                }
+                if !albums.isEmpty {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        Text("Albums", bundle: #bundle)
+                            .font(.title3)
+                            .fontWeight(.semibold)
+                            .pageRow()
+                        AlbumGridCells(
                             session: session,
-                            detail: .album,
-                            showsLibraryMark: true
-                        ) {
-                            session.playback.play(
-                                topSongs,
-                                startingAt: index,
-                                shuffled: nil,
-                                source: .track(song.id)
-                            )
-                        }
+                            albums: albums,
+                            showsLibraryMark: true,
+                            subtitle: PageFormat.artistAlbumSubtitle
+                        )
+                        .pageRow()
                     }
                 }
-                .listSectionSeparator(.hidden)
-            }
-            if !albums.isEmpty {
-                Section {
-                    Text("Albums", bundle: #bundle)
-                        .font(.title3)
-                        .fontWeight(.semibold)
-                        .listRowSeparator(.hidden)
-                    AlbumGridCells(
-                        session: session,
-                        albums: albums,
-                        showsLibraryMark: true,
-                        subtitle: PageFormat.artistAlbumSubtitle
-                    )
-                    .listRowSeparator(.hidden)
-                }
-                .listSectionSeparator(.hidden)
-            }
-            if !similar.isEmpty {
-                Section {
+                if !similar.isEmpty {
                     Shelf(title: String(localized: "Similar Artists", bundle: #bundle)) {
                         ForEach(similar) { artist in
                             ArtistCardLink(
@@ -219,14 +214,9 @@ private struct ArtistContent: View {
                             )
                         }
                     }
-                    .listRowInsets(EdgeInsets())
-                    .listRowSeparator(.hidden)
                 }
-                .listSectionSeparator(.hidden)
             }
         }
-        .listSectionSpacing(16)
-        .listStyle(.plain)
         .pageBottomSpace(endsWithListRow: similar.isEmpty)
         .task(id: detail.id) {
             for await list in session.library.songStream(in: .artistPreview(detail.id)) {

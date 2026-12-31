@@ -75,8 +75,8 @@ private struct PlaylistContent: View {
     var body: some View {
         let playlist = page.playlist
         let songs = page.songs?.songs ?? []
-        List {
-            Section {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 16) {
                 PageHeader(
                     title: playlist.name,
                     subtitle: detailsText(playlist),
@@ -93,24 +93,25 @@ private struct PlaylistContent: View {
                         side: 240
                     )
                 }
-                .listRowSeparator(.hidden)
-            }
-            .listSectionSeparator(.hidden)
-            Section {
+                .pageRow()
                 if let list = page.songs {
                     let entries = list.sections.flatMap(\.entries)
                     if entries.isEmpty {
                         Text("No Songs Yet", bundle: #bundle)
                             .foregroundStyle(.secondary)
+                            .pageRow()
                     } else {
-                        ForEach(entries) { entry in
-                            SongRow(song: entry.song, session: session) {
-                                session.playback.play(
-                                    list.songs,
-                                    startingAt: entry.index,
-                                    shuffled: false,
-                                    source: .playlist(playlist.id)
-                                )
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+                                SongRow(song: entry.song, session: session, isPageRow: true) {
+                                    session.playback.play(
+                                        list.songs,
+                                        startingAt: entry.index,
+                                        shuffled: false,
+                                        source: .playlist(playlist.id)
+                                    )
+                                }
+                                .pageRowSeparator(index < entries.count - 1, leading: SongRow.titleEdge)
                             }
                         }
                     }
@@ -120,12 +121,10 @@ private struct PlaylistContent: View {
                         ProgressView()
                         Spacer()
                     }
+                    .pageRow()
                 }
             }
-            .listSectionSeparator(.hidden)
         }
-        .listSectionSpacing(16)
-        .listStyle(.plain)
         .pageBottomSpace(endsWithListRow: true)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {

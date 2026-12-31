@@ -91,9 +91,9 @@ struct LikedScreen: View {
     /// The liked shelves and the liked songs.
     private func content(_ page: LikedPage) -> some View {
         let labels = AlbumLabels(page.albums)
-        return List {
-            if !page.albums.isEmpty {
-                Section {
+        return ScrollView {
+            LazyVStack(alignment: .leading, spacing: 24) {
+                if !page.albums.isEmpty {
                     Shelf(
                         title: String(localized: "Liked Albums", bundle: #bundle),
                         route: .likedAlbums
@@ -107,13 +107,8 @@ struct LikedScreen: View {
                             )
                         }
                     }
-                    .listRowInsets(EdgeInsets())
-                    .listRowSeparator(.hidden)
                 }
-                .listSectionSeparator(.hidden)
-            }
-            if !page.artists.isEmpty {
-                Section {
+                if !page.artists.isEmpty {
                     Shelf(
                         title: String(localized: "Liked Artists", bundle: #bundle),
                         route: .likedArtists
@@ -122,29 +117,24 @@ struct LikedScreen: View {
                             ArtistCardLink(session: session, artist: artist)
                         }
                     }
-                    .listRowInsets(EdgeInsets())
-                    .listRowSeparator(.hidden)
                 }
-                .listSectionSeparator(.hidden)
-            }
-            if !page.songs.isEmpty {
-                Section {
-                    ForEach(Array(page.songs.enumerated()), id: \.element.id) { index, song in
-                        SongRow(song: song, session: session) {
-                            session.playback.play(
-                                page.songs,
-                                startingAt: index,
-                                shuffled: false,
-                                source: .track(song.id)
-                            )
+                if !page.songs.isEmpty {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(page.songs.enumerated()), id: \.element.id) { index, song in
+                            SongRow(song: song, session: session, isPageRow: true) {
+                                session.playback.play(
+                                    page.songs,
+                                    startingAt: index,
+                                    shuffled: false,
+                                    source: .track(song.id)
+                                )
+                            }
+                            .pageRowSeparator(index < page.songs.count - 1, leading: SongRow.titleEdge)
                         }
                     }
                 }
-                .listSectionSeparator(.hidden)
             }
         }
-        .listSectionSpacing(24)
-        .listStyle(.plain)
         .pageBottomSpace(endsWithListRow: !page.songs.isEmpty)
     }
 }
@@ -277,7 +267,7 @@ struct AlbumGrid: View {
 }
 
 /// The two-column grid of album cards without a scroll view, for grids that
-/// sit inside a list section.
+/// sit inside a page.
 struct AlbumGridCells: View {
     /// The signed-in session.
     let session: SessionModel
