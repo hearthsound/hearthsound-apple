@@ -135,9 +135,13 @@ struct ConnectView: View {
             && model.phase != .probing
     }
 
-    /// Starts a probe from the button or the Return key, unless the button is disabled.
+    /// Starts a probe from the button or the Return key. While the button is
+    /// disabled this only keeps the keyboard on an empty address.
     private func connect() {
-        guard canConnect else { return }
+        guard canConnect else {
+            isAddressFocused = model.phase != .probing
+            return
+        }
         isAddressFocused = false
         model.connect()
     }
