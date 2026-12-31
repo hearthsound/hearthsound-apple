@@ -892,8 +892,10 @@ struct SessionTests {
         session.playback.onSongRead?(stale)
         #expect(session.playback.queue.songs.first?.feedback.isLiked == true)
 
-        harness.clock.advance(by: .seconds(5.5))
-        await poll { session.actions.isSettled("tr_1") }
+        // The quiet time counts from the moment the write finished, so the clock may only move after that.
+        await poll { !session.actions.hasPendingWrite("tr_1") }
+        harness.clock.advance(by: .seconds(LibraryActions.settleWindow + 0.5))
+        #expect(session.actions.isSettled("tr_1"))
         session.playback.onSongRead?(stale)
         #expect(session.playback.queue.songs.first?.feedback.isLiked == false)
     }

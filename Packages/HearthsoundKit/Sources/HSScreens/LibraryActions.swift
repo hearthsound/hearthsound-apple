@@ -130,6 +130,14 @@ package final class LibraryActions {
         self.rest = rest
     }
 
+    /// Whether a write for an entity has not answered yet.
+    ///
+    /// - Parameter id: The entity's client id.
+    /// - Returns: True from the tap until the server confirmed or refused the newest change.
+    package func hasPendingWrite(_ id: String) -> Bool {
+        states[id]?.hasPending == true
+    }
+
     /// Whether an entity's writes are quiet: none is pending and none finished in the last five seconds.
     ///
     /// A lookup that started before a fresh like would otherwise undo it, so
@@ -138,7 +146,7 @@ package final class LibraryActions {
     /// - Parameter id: The entity's client id.
     /// - Returns: True when a server lookup may overwrite the shown state.
     package func isSettled(_ id: String) -> Bool {
-        if states[id]?.hasPending == true { return false }
+        if hasPendingWrite(id) { return false }
         guard let finished = finishedAt[id] else { return true }
         return clock.currentSeconds - finished >= Self.settleWindow
     }
