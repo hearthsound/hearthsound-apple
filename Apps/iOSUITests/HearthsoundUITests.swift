@@ -463,8 +463,14 @@ final class HearthsoundUITests: XCTestCase {
             app.buttons["Play Next"].waitForExistence(timeout: 5),
             "card menu did not open"
         )
-        let like = app.buttons["Like"]
-        let removeLike = app.buttons["Remove Like"]
+        // The artist page's own heart carries the same labels as the menu entry.
+        let menuEntry = { (label: String) in
+            self.app.buttons.matching(
+                NSPredicate(format: "label == %@ AND identifier != 'page.like'", label)
+            ).firstMatch
+        }
+        let like = menuEntry("Like")
+        let removeLike = menuEntry("Remove Like")
         if removeLike.exists && !like.exists {
             removeLike.tap()
             XCTAssertTrue(
