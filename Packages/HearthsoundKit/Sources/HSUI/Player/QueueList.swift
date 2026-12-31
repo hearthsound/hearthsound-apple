@@ -43,6 +43,7 @@ struct QueueList: View {
                     } header: {
                         Text("Played", bundle: #bundle)
                     }
+                    .listSectionSeparator(.hidden)
                 }
                 if let currentEntry {
                     Section {
@@ -52,6 +53,7 @@ struct QueueList: View {
                     } header: {
                         Text("Now Playing", bundle: #bundle)
                     }
+                    .listSectionSeparator(.hidden)
                 }
                 Section {
                     if upcoming.isEmpty {
@@ -78,6 +80,7 @@ struct QueueList: View {
                 } header: {
                     upcomingHeader(upcoming)
                 }
+                .listSectionSeparator(.hidden)
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)

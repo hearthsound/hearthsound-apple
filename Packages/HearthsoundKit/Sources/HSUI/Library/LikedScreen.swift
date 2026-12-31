@@ -110,6 +110,7 @@ struct LikedScreen: View {
                     .listRowInsets(EdgeInsets())
                     .listRowSeparator(.hidden)
                 }
+                .listSectionSeparator(.hidden)
             }
             if !page.artists.isEmpty {
                 Section {
@@ -124,6 +125,7 @@ struct LikedScreen: View {
                     .listRowInsets(EdgeInsets())
                     .listRowSeparator(.hidden)
                 }
+                .listSectionSeparator(.hidden)
             }
             if !page.songs.isEmpty {
                 Section {
@@ -138,6 +140,7 @@ struct LikedScreen: View {
                         }
                     }
                 }
+                .listSectionSeparator(.hidden)
             }
         }
         .listSectionSpacing(24)

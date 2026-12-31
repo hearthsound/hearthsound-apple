@@ -36,26 +36,29 @@ struct PlaylistsScreen: View {
                 }
             } else {
                 List {
-                    ForEach(playlists) { playlist in
-                        NavigationLink(value: Route.playlist(playlist.id)) {
-                            HStack(spacing: 12) {
-                                MosaicView(
-                                    covers: playlist.covers,
-                                    loader: session.artwork,
-                                    pixelSize: 300,
-                                    side: 56
-                                )
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(playlist.name)
-                                        .lineLimit(1)
-                                    Text(verbatim: songCountText(playlist.songCount))
-                                        .font(.subheadline)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
+                    Section {
+                        ForEach(playlists) { playlist in
+                            NavigationLink(value: Route.playlist(playlist.id)) {
+                                HStack(spacing: 12) {
+                                    MosaicView(
+                                        covers: playlist.covers,
+                                        loader: session.artwork,
+                                        pixelSize: 300,
+                                        side: 56
+                                    )
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(playlist.name)
+                                            .lineLimit(1)
+                                        Text(verbatim: songCountText(playlist.songCount))
+                                            .font(.subheadline)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
                                 }
                             }
                         }
                     }
+                    .listSectionSeparator(.hidden)
                 }
                 .listStyle(.plain)
             }

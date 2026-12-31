@@ -88,6 +88,7 @@ struct SearchListScreen: View {
             } footer: {
                 pagingFooter
             }
+            .listSectionSeparator(.hidden)
         }
         .listStyle(.plain)
     }

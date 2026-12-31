@@ -12,59 +12,62 @@ struct LibraryScreen: View {
     /// The library list.
     var body: some View {
         List {
-            NavigationLink(value: Route.playlists) {
-                Label {
-                    Text("Playlists", bundle: #bundle)
-                } icon: {
-                    Image(systemName: "music.note.list")
-                }
-            }
-            NavigationLink(value: Route.artists) {
-                Label {
-                    Text("Artists", bundle: #bundle)
-                } icon: {
-                    Image(systemName: "music.mic")
-                }
-            }
-            NavigationLink(value: Route.albums) {
-                Label {
-                    Text("Albums", bundle: #bundle)
-                } icon: {
-                    Image(systemName: "square.stack")
-                }
-            }
-            NavigationLink(value: Route.songs) {
-                Label {
-                    Text("Songs", bundle: #bundle)
-                } icon: {
-                    Image(systemName: "music.note")
-                }
-            }
-            NavigationLink(value: Route.liked) {
-                Label {
-                    Text("Liked", bundle: #bundle)
-                } icon: {
-                    Image(systemName: "heart")
-                }
-            }
-            if session.showsFetches {
-                NavigationLink(value: Route.fetches) {
-                    HStack(spacing: 8) {
-                        Label {
-                            Text("Fetches", bundle: #bundle)
-                        } icon: {
-                            Image(systemName: "arrow.down.circle")
-                        }
-                        Spacer(minLength: 4)
-                        if session.fetches.count > 0 {
-                            Text(verbatim: "\(session.fetches.count)")
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
-                        }
+            Section {
+                NavigationLink(value: Route.playlists) {
+                    Label {
+                        Text("Playlists", bundle: #bundle)
+                    } icon: {
+                        Image(systemName: "music.note.list")
                     }
                 }
-                .accessibilityIdentifier("library.fetches")
+                NavigationLink(value: Route.artists) {
+                    Label {
+                        Text("Artists", bundle: #bundle)
+                    } icon: {
+                        Image(systemName: "music.mic")
+                    }
+                }
+                NavigationLink(value: Route.albums) {
+                    Label {
+                        Text("Albums", bundle: #bundle)
+                    } icon: {
+                        Image(systemName: "square.stack")
+                    }
+                }
+                NavigationLink(value: Route.songs) {
+                    Label {
+                        Text("Songs", bundle: #bundle)
+                    } icon: {
+                        Image(systemName: "music.note")
+                    }
+                }
+                NavigationLink(value: Route.liked) {
+                    Label {
+                        Text("Liked", bundle: #bundle)
+                    } icon: {
+                        Image(systemName: "heart")
+                    }
+                }
+                if session.showsFetches {
+                    NavigationLink(value: Route.fetches) {
+                        HStack(spacing: 8) {
+                            Label {
+                                Text("Fetches", bundle: #bundle)
+                            } icon: {
+                                Image(systemName: "arrow.down.circle")
+                            }
+                            Spacer(minLength: 4)
+                            if session.fetches.count > 0 {
+                                Text(verbatim: "\(session.fetches.count)")
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("library.fetches")
+                }
             }
+            .listSectionSeparator(.hidden)
         }
         .listStyle(.plain)
         .tabRootTitle(Text("Library", bundle: #bundle), session: session)

@@ -115,6 +115,7 @@ private struct ArtistsOrderView: View {
                     Text(verbatim: group.title)
                 }
                 .sectionIndexLabel(group.title)
+                .listSectionSeparator(.hidden)
             }
         }
         .listStyle(.plain)
@@ -123,9 +124,12 @@ private struct ArtistsOrderView: View {
     /// The list of another order, without sections.
     private func plainList(_ artists: [Artist]) -> some View {
         List {
-            ForEach(artists) { artist in
-                row(artist)
+            Section {
+                ForEach(artists) { artist in
+                    row(artist)
+                }
             }
+            .listSectionSeparator(.hidden)
         }
     }
 

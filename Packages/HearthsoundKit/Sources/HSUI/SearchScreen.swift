@@ -98,6 +98,7 @@ struct SearchScreen: View {
                     .listRowInsets(EdgeInsets())
                     .listRowSeparator(.hidden)
                 }
+                .listSectionSeparator(.hidden)
             }
             if !results.songs.isEmpty {
                 Section {
@@ -113,6 +114,7 @@ struct SearchScreen: View {
                         }
                     }
                 }
+                .listSectionSeparator(.hidden)
             }
             if !albums.isEmpty {
                 Section {
@@ -133,6 +135,7 @@ struct SearchScreen: View {
                     .listRowInsets(EdgeInsets())
                     .listRowSeparator(.hidden)
                 }
+                .listSectionSeparator(.hidden)
             }
             if !artists.isEmpty {
                 Section {
@@ -151,6 +154,7 @@ struct SearchScreen: View {
                     .listRowInsets(EdgeInsets())
                     .listRowSeparator(.hidden)
                 }
+                .listSectionSeparator(.hidden)
             }
             if session.search.incomplete {
                 Section {
@@ -165,6 +169,7 @@ struct SearchScreen: View {
                     }
                     .listRowSeparator(.hidden)
                 }
+                .listSectionSeparator(.hidden)
             }
         }
         .listSectionSpacing(12)

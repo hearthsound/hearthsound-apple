@@ -114,6 +114,7 @@ private struct AlbumContent: View {
                 }
                 .listRowSeparator(.hidden)
             }
+            .listSectionSeparator(.hidden)
             Section {
                 if songs.isEmpty {
                     if detail.isComplete {
@@ -148,6 +149,7 @@ private struct AlbumContent: View {
                     Text(verbatim: footerText)
                 }
             }
+            .listSectionSeparator(.hidden)
             if !more.isEmpty {
                 Section {
                     Shelf(title: moreTitle, route: artistRoute) {
@@ -164,6 +166,7 @@ private struct AlbumContent: View {
                     .listRowInsets(EdgeInsets())
                     .listRowSeparator(.hidden)
                 }
+                .listSectionSeparator(.hidden)
             }
         }
         .listSectionSpacing(16)

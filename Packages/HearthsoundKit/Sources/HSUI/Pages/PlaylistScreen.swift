@@ -95,6 +95,7 @@ private struct PlaylistContent: View {
                 }
                 .listRowSeparator(.hidden)
             }
+            .listSectionSeparator(.hidden)
             Section {
                 if let list = page.songs {
                     let entries = list.sections.flatMap(\.entries)
@@ -121,6 +122,7 @@ private struct PlaylistContent: View {
                     }
                 }
             }
+            .listSectionSeparator(.hidden)
         }
         .listSectionSpacing(16)
         .listStyle(.plain)

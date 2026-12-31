@@ -43,28 +43,31 @@ struct FetchesScreen: View {
         let online = session.connectionStatus == .online
         let canCancel = online && fetches.error == nil && fetches.pageError == nil
         return List {
-            ForEach(fetches.rows) { row in
-                FetchRow(
-                    row: row,
-                    lookup: fetches.lookup(for: row.acquisition.targetID),
-                    loader: session.artwork,
-                    canCancel: canCancel,
-                    onCancel: {
-                        Task { await fetches.cancel(row.id) }
+            Section {
+                ForEach(fetches.rows) { row in
+                    FetchRow(
+                        row: row,
+                        lookup: fetches.lookup(for: row.acquisition.targetID),
+                        loader: session.artwork,
+                        canCancel: canCancel,
+                        onCancel: {
+                            Task { await fetches.cancel(row.id) }
+                        }
+                    )
+                    .onAppear {
+                        fetches.rowAppeared(row.id)
                     }
-                )
-                .onAppear {
-                    fetches.rowAppeared(row.id)
-                }
-                .onDisappear {
-                    fetches.rowDisappeared(row.id)
-                }
-                .task {
-                    if row.id == fetches.rows.last?.id {
-                        await fetches.loadNextPage()
+                    .onDisappear {
+                        fetches.rowDisappeared(row.id)
+                    }
+                    .task {
+                        if row.id == fetches.rows.last?.id {
+                            await fetches.loadNextPage()
+                        }
                     }
                 }
             }
+            .listSectionSeparator(.hidden)
             footer(fetches)
         }
         .listStyle(.plain)
@@ -108,8 +111,13 @@ struct FetchesScreen: View {
 
     /// Three placeholder rows while the first page loads.
     private var loadingView: some View {
-        List(0..<3, id: \.self) { _ in
-            FetchPlaceholderRow()
+        List {
+            Section {
+                ForEach(0..<3, id: \.self) { _ in
+                    FetchPlaceholderRow()
+                }
+            }
+            .listSectionSeparator(.hidden)
         }
         .listStyle(.plain)
         .allowsHitTesting(false)

@@ -125,11 +125,13 @@ private struct ArtistContent: View {
                 }
                 .listRowSeparator(.hidden)
             }
+            .listSectionSeparator(.hidden)
             if isEmpty {
                 Section {
                     Text("Nothing by this artist yet.", bundle: #bundle)
                         .foregroundStyle(.secondary)
                 }
+                .listSectionSeparator(.hidden)
             }
             if !biography.isEmpty {
                 Section {
@@ -147,6 +149,7 @@ private struct ArtistContent: View {
                         }
                     }
                 }
+                .listSectionSeparator(.hidden)
             }
             if !links.isEmpty {
                 Section {
@@ -163,6 +166,7 @@ private struct ArtistContent: View {
                         }
                     }
                 }
+                .listSectionSeparator(.hidden)
             }
             if !topSongs.isEmpty {
                 Section {
@@ -199,6 +203,7 @@ private struct ArtistContent: View {
                         }
                     }
                 }
+                .listSectionSeparator(.hidden)
             }
             if !albums.isEmpty {
                 Section {
@@ -214,6 +219,7 @@ private struct ArtistContent: View {
                     )
                     .listRowSeparator(.hidden)
                 }
+                .listSectionSeparator(.hidden)
             }
             if !similar.isEmpty {
                 Section {
@@ -229,6 +235,7 @@ private struct ArtistContent: View {
                     .listRowInsets(EdgeInsets())
                     .listRowSeparator(.hidden)
                 }
+                .listSectionSeparator(.hidden)
             }
         }
         .listSectionSpacing(16)

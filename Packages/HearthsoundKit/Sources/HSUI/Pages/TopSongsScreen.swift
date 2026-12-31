@@ -44,21 +44,24 @@ struct TopSongsScreen: View {
                 }
             } else {
                 List {
-                    ForEach(Array(songs.enumerated()), id: \.element.id) { index, song in
-                        SongRow(
-                            song: song,
-                            session: session,
-                            detail: .album,
-                            showsLibraryMark: true
-                        ) {
-                            session.playback.play(
-                                songs,
-                                startingAt: index,
-                                shuffled: nil,
-                                source: .track(song.id)
-                            )
+                    Section {
+                        ForEach(Array(songs.enumerated()), id: \.element.id) { index, song in
+                            SongRow(
+                                song: song,
+                                session: session,
+                                detail: .album,
+                                showsLibraryMark: true
+                            ) {
+                                session.playback.play(
+                                    songs,
+                                    startingAt: index,
+                                    shuffled: nil,
+                                    source: .track(song.id)
+                                )
+                            }
                         }
                     }
+                    .listSectionSeparator(.hidden)
                 }
                 .listStyle(.plain)
             }

@@ -119,21 +119,24 @@ private struct RecentList: View {
                 }
             } else {
                 List {
-                    ForEach(items) { item in
-                        NavigationLink(value: route(for: item)) {
-                            HStack(spacing: 12) {
-                                artwork(for: item)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(item.title)
-                                        .lineLimit(1)
-                                    Text(verbatim: subtitle(for: item))
-                                        .font(.subheadline)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
+                    Section {
+                        ForEach(items) { item in
+                            NavigationLink(value: route(for: item)) {
+                                HStack(spacing: 12) {
+                                    artwork(for: item)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(item.title)
+                                            .lineLimit(1)
+                                        Text(verbatim: subtitle(for: item))
+                                            .font(.subheadline)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
                                 }
                             }
                         }
                     }
+                    .listSectionSeparator(.hidden)
                 }
                 .listStyle(.plain)
             }
@@ -226,26 +229,29 @@ private struct GeneratedPlaylistsList: View {
                 }
             } else {
                 List {
-                    ForEach(playlists) { playlist in
-                        NavigationLink(value: Route.playlist(playlist.id)) {
-                            HStack(spacing: 12) {
-                                MosaicView(
-                                    covers: playlist.covers,
-                                    loader: session.artwork,
-                                    pixelSize: 300,
-                                    side: 56
-                                )
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(playlist.name)
-                                        .lineLimit(1)
-                                    Text(verbatim: countText(playlist.songCount))
-                                        .font(.subheadline)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
+                    Section {
+                        ForEach(playlists) { playlist in
+                            NavigationLink(value: Route.playlist(playlist.id)) {
+                                HStack(spacing: 12) {
+                                    MosaicView(
+                                        covers: playlist.covers,
+                                        loader: session.artwork,
+                                        pixelSize: 300,
+                                        side: 56
+                                    )
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(playlist.name)
+                                            .lineLimit(1)
+                                        Text(verbatim: countText(playlist.songCount))
+                                            .font(.subheadline)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
                                 }
                             }
                         }
                     }
+                    .listSectionSeparator(.hidden)
                 }
                 .listStyle(.plain)
             }
@@ -324,6 +330,7 @@ private struct HomeSongList: View {
                                 Text(verbatim: header)
                             }
                         }
+                        .listSectionSeparator(.hidden)
                     }
                 }
                 .listStyle(.plain)

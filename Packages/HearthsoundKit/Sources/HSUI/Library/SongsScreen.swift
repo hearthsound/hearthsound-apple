@@ -171,6 +171,7 @@ private struct SongsOrderView: View {
                 .disabled(!playable)
                 .listRowSeparator(.hidden)
             }
+            .listSectionSeparator(.hidden)
             ForEach(list.sections) { section in
                 Section {
                     ForEach(section.entries) { entry in
@@ -189,6 +190,7 @@ private struct SongsOrderView: View {
                     }
                 }
                 .sectionIndexLabel(section.indexTitle)
+                .listSectionSeparator(.hidden)
             }
         }
         .listSectionSpacing(0)
