@@ -14,6 +14,12 @@ package struct StoredQueue: Codable, Sendable, Equatable {
     package var unshuffled: [Int]?
     /// The index of the current song in `songs`.
     package var currentIndex: Int
+    /// The station the queue belonged to, when it was a station.
+    package var station: StationSession?
+    /// The indices of station entries in `songs`, relative to the kept list.
+    package var stationIndices: [Int]?
+    /// The indices of station entries that had begun playing, relative to the kept list.
+    package var revealedIndices: [Int]?
 
     /// Creates a stored queue.
     ///
@@ -21,10 +27,23 @@ package struct StoredQueue: Codable, Sendable, Equatable {
     ///   - songs: The songs in play order.
     ///   - unshuffled: The play-order positions in shuffle order, or nil.
     ///   - currentIndex: The index of the current song.
-    package init(songs: [Song], unshuffled: [Int]?, currentIndex: Int) {
+    ///   - station: The station the queue belonged to, when any.
+    ///   - stationIndices: The indices of station entries in the kept list.
+    ///   - revealedIndices: The indices of station entries that had begun playing.
+    package init(
+        songs: [Song],
+        unshuffled: [Int]?,
+        currentIndex: Int,
+        station: StationSession? = nil,
+        stationIndices: [Int]? = nil,
+        revealedIndices: [Int]? = nil
+    ) {
         self.songs = songs
         self.unshuffled = unshuffled
         self.currentIndex = currentIndex
+        self.station = station
+        self.stationIndices = stationIndices
+        self.revealedIndices = revealedIndices
     }
 }
 

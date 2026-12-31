@@ -3,6 +3,7 @@
 // recovery, seeking, session interruptions and output loss.
 import Foundation
 import HSEvents
+import HSNativeAPI
 import HSModel
 import HSPlayback
 import HSRestAPI
@@ -1393,6 +1394,7 @@ struct PlaybackControllerTests {
         defer { harness.shutdown() }
         let connection = ServerConnection(address: harness.server.baseURL, apiKey: "k", clientName: "c")
         let rest = RestClient(connection: connection, http: harness.client)
+        let native = NativeAPI(connection: connection, http: harness.client)
         let mediaDirectory = MediaDirectory(accountID: "second", cachesDirectory: harness.directory)
         try mediaDirectory.prepare()
         let media = FakeMediaPublisher()
@@ -1406,6 +1408,7 @@ struct PlaybackControllerTests {
             session: harness.session,
             media: media,
             rest: rest,
+            native: native,
             canAcquire: true,
             mediaDirectory: mediaDirectory,
             library: library,

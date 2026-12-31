@@ -2,6 +2,7 @@
 // QueueRestoreTests: restoring the queue from the phone and from the server, resuming, and saving it back.
 import Foundation
 import HSEvents
+import HSNativeAPI
 import HSModel
 import HSPlayback
 import HSRestAPI
@@ -35,6 +36,7 @@ private func restoredController(_ harness: PlaybackHarness) -> (PlaybackControll
         session: FakeSession(),
         media: FakeMediaPublisher(),
         rest: RestClient(connection: connection, http: harness.client),
+        native: NativeAPI(connection: connection, http: harness.client),
         canAcquire: true,
         mediaDirectory: MediaDirectory(accountID: "restored", cachesDirectory: harness.directory),
         library: harness.library,

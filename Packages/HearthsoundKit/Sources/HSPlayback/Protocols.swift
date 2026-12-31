@@ -228,6 +228,13 @@ public struct NowPlayingState: Sendable {
     public let isShuffled: Bool
     /// What plays at the end of a song.
     public let repeatMode: RepeatMode
+    /// Whether shuffle can be turned on now; false during a station.
+    public let allowsShuffle: Bool
+    /// Whether Repeat All can be turned on now; false during a station.
+    public let allowsRepeatAll: Bool
+    /// Raised when a remote command was refused, so the system rebuilds its
+    /// buttons with the current state.
+    public let commandRevision: Int
     /// Loads the artwork bytes, when artwork is available.
     public let artwork: (@Sendable () async -> Data?)?
 
@@ -241,6 +248,9 @@ public struct NowPlayingState: Sendable {
     ///   - date: The time the position was taken.
     ///   - isShuffled: Whether the queue plays shuffled.
     ///   - repeatMode: What plays at the end of a song.
+    ///   - allowsShuffle: Whether shuffle can be turned on now.
+    ///   - allowsRepeatAll: Whether Repeat All can be turned on now.
+    ///   - commandRevision: Counts refused remote commands.
     ///   - artwork: Loads the artwork bytes, when artwork is available.
     public init(
         song: Song,
@@ -250,6 +260,9 @@ public struct NowPlayingState: Sendable {
         date: Date,
         isShuffled: Bool = false,
         repeatMode: RepeatMode = .off,
+        allowsShuffle: Bool = true,
+        allowsRepeatAll: Bool = true,
+        commandRevision: Int = 0,
         artwork: (@Sendable () async -> Data?)? = nil
     ) {
         self.song = song
@@ -259,6 +272,9 @@ public struct NowPlayingState: Sendable {
         self.date = date
         self.isShuffled = isShuffled
         self.repeatMode = repeatMode
+        self.allowsShuffle = allowsShuffle
+        self.allowsRepeatAll = allowsRepeatAll
+        self.commandRevision = commandRevision
         self.artwork = artwork
     }
 }

@@ -2,6 +2,7 @@
 // PlaybackController: the playback state machine, queue, acquisition and system surfaces.
 import Foundation
 import HSEvents
+import HSNativeAPI
 import HSModel
 import HSRestAPI
 import HSStore
@@ -32,6 +33,8 @@ public final class PlaybackController: MediaCommandHandling {
         case paused
         /// Reloading after a stream failure.
         case recovering
+        /// Waiting for a station to serve the songs after the current one.
+        case findingSongs
         /// Failed for good.
         case failed(PlaybackFailure)
     }
@@ -42,6 +45,8 @@ public final class PlaybackController: MediaCommandHandling {
         case acquisition(reason: FailureReason?, detail: String?)
         /// Playing the song failed.
         case playback(HSError)
+        /// Finding more songs of a station failed.
+        case station(HSError)
     }
 
     /// One entry in the queue, with an id that is never reused so the same song can appear twice.
@@ -50,15 +55,29 @@ public final class PlaybackController: MediaCommandHandling {
         public let id: Int
         /// The song the entry plays.
         public var song: Song
+        /// Whether the entry is a song of the station the player follows.
+        public var isStation: Bool
+        /// Whether a station entry has begun playing; hidden station entries
+        /// wait at the end of the queue until they play.
+        public var isRevealed: Bool
+
+        /// Whether the entry is a station song that has not begun yet.
+        public var isHidden: Bool {
+            isStation && !isRevealed
+        }
 
         /// Creates a queue entry.
         ///
         /// - Parameters:
         ///   - id: The entry's id.
         ///   - song: The song the entry plays.
-        public init(id: Int, song: Song) {
+        ///   - isStation: Whether the entry is a station song.
+        ///   - isRevealed: Whether a station song has begun playing.
+        public init(id: Int, song: Song, isStation: Bool = false, isRevealed: Bool = false) {
             self.id = id
             self.song = song
+            self.isStation = isStation
+            self.isRevealed = isRevealed
         }
     }
 
@@ -98,6 +117,12 @@ public final class PlaybackController: MediaCommandHandling {
         /// Whether the queue holds no entries.
         public var isEmpty: Bool {
             entries.isEmpty
+        }
+
+        /// How many entries are shown: the length without the hidden station
+        /// entries at the end.
+        public var visibleCount: Int {
+            entries.lastIndex { !$0.isHidden }.map { $0 + 1 } ?? 0
         }
     }
 
@@ -140,10 +165,56 @@ public final class PlaybackController: MediaCommandHandling {
     public private(set) var isShuffled = false
     /// What plays at the end of a song.
     public private(set) var repeatMode: RepeatMode = .off
+    /// The station the player follows, when one is active.
+    public private(set) var station: StationSession?
+    /// Why the last station request failed.
+    public private(set) var stationProblem: HSError?
     /// The song picked while another plays, waiting to be fetched or failed.
     public private(set) var pendingPick: PendingPick?
     /// Whether the signed-in account may acquire remote songs.
     package var canAcquire: Bool
+
+    /// Whether a station exists and the current entry is one of its songs.
+    public var isStationPlaying: Bool {
+        station != nil && queue.currentEntry?.isStation == true
+    }
+
+    /// The note shown under Playing Next for the station state.
+    public enum StationNote: Sendable, Equatable {
+        /// Waiting for the station to serve more songs.
+        case finding
+        /// The last request for more songs failed.
+        case failed
+        /// The station has no more songs and none is waiting.
+        case exhausted
+        /// A station plays; its songs appear in the queue as they play.
+        case playing
+    }
+
+    /// The queue note to show under the upcoming rows, the first that applies.
+    public var stationNote: StationNote? {
+        if case .findingSongs = phase { return .finding }
+        if stationProblem != nil { return .failed }
+        if let station {
+            if station.isExhausted {
+                let current = queue.currentIndex ?? -1
+                let hidden = queue.entries.dropFirst(current + 1).contains(where: \.isHidden)
+                if !hidden { return .exhausted }
+            }
+            return .playing
+        }
+        return nil
+    }
+
+    /// Whether the player can still wait for station songs to arrive.
+    private var canFindSongs: Bool {
+        feeder.isRunning || (station.map { !$0.isExhausted } ?? false)
+    }
+
+    /// Whether a song can be played right now: stored, or acquirable with permission.
+    private func isPlayable(_ song: Song) -> Bool {
+        song.availability.isStored || (canAcquire && AcquisitionService.isAvailable)
+    }
 
     /// Called when the server's description of a song was read, for the current song or the prepared next song.
     package var onSongRead: ((Song) -> Void)?
@@ -222,6 +293,8 @@ public final class PlaybackController: MediaCommandHandling {
     private let session: any AudioSessionControlling
     private let media: any SystemMediaPublishing
     private var rest: RestClient
+    private var native: NativeAPI
+    private let feeder: StationFeeder
     private let mediaDirectory: MediaDirectory
     private let library: LibraryStore
     private let songCache: SongCache
@@ -246,6 +319,8 @@ public final class PlaybackController: MediaCommandHandling {
     private var nextEntryID = 0
     private var pendingPlan: PendingPlan?
     private var pickGeneration = 0
+    private var stationStartTask: Task<Result<StartedStation, HSError>, Never>?
+    private var commandRevision = 0
     private var startReadyMode: AcquisitionService.Mode?
 
     private var connectionRevision = 0
@@ -307,6 +382,7 @@ public final class PlaybackController: MediaCommandHandling {
     ///   - session: The audio session controller.
     ///   - media: The Now Playing publisher.
     ///   - rest: The REST client for song lookup and stream requests.
+    ///   - native: The native API client for radio requests.
     ///   - canAcquire: Whether the signed-in account may acquire remote songs.
     ///   - mediaDirectory: The cache directory for fetched audio files.
     ///   - library: The library store holding pending plays and player settings.
@@ -320,6 +396,7 @@ public final class PlaybackController: MediaCommandHandling {
         session: any AudioSessionControlling,
         media: any SystemMediaPublishing,
         rest: RestClient,
+        native: NativeAPI,
         canAcquire: Bool,
         mediaDirectory: MediaDirectory,
         library: LibraryStore,
@@ -333,6 +410,8 @@ public final class PlaybackController: MediaCommandHandling {
         self.session = session
         self.media = media
         self.rest = rest
+        self.native = native
+        self.feeder = StationFeeder(native: native)
         self.canAcquire = canAcquire
         self.mediaDirectory = mediaDirectory
         self.library = library
@@ -387,7 +466,7 @@ public final class PlaybackController: MediaCommandHandling {
         source: PlaySource? = nil
     ) {
         guard !songs.isEmpty else { return }
-        pickGeneration += 1
+        bumpPickGeneration()
         startQueue(songs, startingAt: startingAt, shuffled: shuffled, source: source, readyMode: nil)
         dropPendingPick()
     }
@@ -424,6 +503,7 @@ public final class PlaybackController: MediaCommandHandling {
         source: PlaySource?,
         readyMode: AcquisitionService.Mode?
     ) {
+        endStation()
         if let shuffled, shuffled != isShuffled {
             isShuffled = shuffled
             savePlayerSettings()
@@ -457,6 +537,10 @@ public final class PlaybackController: MediaCommandHandling {
     ///
     /// - Parameter isShuffled: Whether the queue plays shuffled.
     public func setShuffle(_ isShuffled: Bool) {
+        if isShuffled, isStationPlaying {
+            refuseCommand()
+            return
+        }
         guard isShuffled != self.isShuffled else { return }
         self.isShuffled = isShuffled
         reshuffleQueue()
@@ -465,15 +549,52 @@ public final class PlaybackController: MediaCommandHandling {
         queueChanged()
     }
 
+    /// Whether shuffle can be turned on now: refused during a station.
+    public var allowsShuffle: Bool {
+        !isStationPlaying
+    }
+
+    /// Whether Repeat All can be turned on now: refused during a listener's
+    /// station or while a station entry plays.
+    public var allowsRepeatAll: Bool {
+        if isStationPlaying { return false }
+        return station?.seed == nil
+    }
+
     /// Changes what plays at the end of a song.
     ///
     /// - Parameter repeatMode: The new repeat mode.
     public func setRepeatMode(_ repeatMode: RepeatMode) {
+        if repeatMode == .all, !allowsRepeatAll {
+            refuseCommand()
+            return
+        }
         guard repeatMode != self.repeatMode else { return }
         self.repeatMode = repeatMode
         savePlayerSettings()
         publishNowPlaying()
         upcomingChanged()
+        maintainStation()
+    }
+
+    /// Steps to the next repeat mode, skipping Repeat All when it is not allowed.
+    ///
+    /// The cycle is off, all, one with Repeat All, and off, one without it.
+    public func cycleRepeatMode() {
+        let next: RepeatMode
+        switch repeatMode {
+        case .off: next = allowsRepeatAll ? .all : .one
+        case .all: next = .one
+        case .one: next = .off
+        }
+        setRepeatMode(next)
+    }
+
+    /// Publishes the Now Playing state with a raised command revision so the
+    /// system's buttons go back after a refused command.
+    private func refuseCommand() {
+        commandRevision += 1
+        publishNowPlaying()
     }
 
     /// Picks a new queue while keeping whatever plays.
@@ -504,7 +625,7 @@ public final class PlaybackController: MediaCommandHandling {
             return .fetching
         }
         let retry = pendingPick?.songID == target.id && (pendingPick?.isFailed ?? false)
-        pickGeneration += 1
+        bumpPickGeneration()
         let generation = pickGeneration
         if !isBusy {
             startQueue(songs, startingAt: index, shuffled: shuffled, source: source, readyMode: nil)
@@ -555,7 +676,7 @@ public final class PlaybackController: MediaCommandHandling {
             return .fetching
         }
         let retry = pendingPick?.songID == target.id && (pendingPick?.isFailed ?? false)
-        pickGeneration += 1
+        bumpPickGeneration()
         let generation = pickGeneration
         if !isBusy {
             jumpToQueueIndex(queueIndex, readyMode: nil)
@@ -641,7 +762,7 @@ public final class PlaybackController: MediaCommandHandling {
     /// Whether a song is being prepared or plays right now.
     private var isBusy: Bool {
         switch phase {
-        case .idle, .failed, .paused:
+        case .idle, .failed, .paused, .findingSongs:
             return false
         case .resolving, .waiting, .buffering, .playing, .recovering:
             return true
@@ -719,10 +840,11 @@ public final class PlaybackController: MediaCommandHandling {
         if isShuffled {
             let current = queue.currentEntry
             unshuffled = queue.entries
-            let rest = queue.entries.filter { $0.id != current?.id }
+            let rest = queue.entries.filter { $0.id != current?.id && !$0.isStation }
+            let stations = queue.entries.filter { $0.isStation && $0.id != current?.id }
             let shuffledRest = shuffleOrder(Array(rest.indices)).map { rest[$0] }
             queue = Queue(
-                entries: (current.map { [$0] } ?? []) + shuffledRest,
+                entries: (current.map { [$0] } ?? []) + shuffledRest + stations,
                 currentIndex: current == nil ? nil : 0
             )
         } else {
@@ -778,9 +900,13 @@ public final class PlaybackController: MediaCommandHandling {
             return
         }
         let added = makeEntries(songs)
-        queue.entries.append(contentsOf: added)
+        let at = queue.entries.firstIndex { $0.isHidden } ?? queue.entries.count
+        queue.entries.insert(contentsOf: added, at: at)
         if let order = unshuffled {
-            unshuffled = order + added
+            let orderAt = order.firstIndex { $0.isHidden } ?? order.count
+            var updated = order
+            updated.insert(contentsOf: added, at: orderAt)
+            unshuffled = updated
         }
         queueChanged()
     }
@@ -816,15 +942,18 @@ public final class PlaybackController: MediaCommandHandling {
         guard let current = queue.currentIndex, queue.entries.indices.contains(current) else { return }
         let movingIDs = Set(ids)
         let upcoming = Array(queue.entries[(current + 1)...])
-        let moving = upcoming.filter { movingIDs.contains($0.id) }
+        let visible = upcoming.filter { !$0.isHidden }
+        let hidden = upcoming.filter(\.isHidden)
+        let moving = visible.filter { movingIDs.contains($0.id) }
         guard !moving.isEmpty else { return }
         if let before {
-            guard !movingIDs.contains(before), upcoming.contains(where: { $0.id == before }) else { return }
+            guard !movingIDs.contains(before), visible.contains(where: { $0.id == before }) else { return }
         }
-        let remaining = upcoming.filter { !movingIDs.contains($0.id) }
+        let remaining = visible.filter { !movingIDs.contains($0.id) }
         let insertAt = before.flatMap { target in remaining.firstIndex { $0.id == target } } ?? remaining.count
-        var reordered = remaining
-        reordered.insert(contentsOf: moving, at: insertAt)
+        var reorderedVisible = remaining
+        reorderedVisible.insert(contentsOf: moving, at: insertAt)
+        let reordered = reorderedVisible + hidden
         guard reordered != upcoming else { return }
         queue.entries = Array(queue.entries[...current]) + reordered
         if let order = unshuffled {
@@ -848,8 +977,11 @@ public final class PlaybackController: MediaCommandHandling {
         guard let current = queue.currentIndex, queue.entries.indices.contains(current),
               current + 1 < queue.entries.count
         else { return }
-        let removed = Set(queue.entries[(current + 1)...].map(\.id))
-        queue.entries = Array(queue.entries[...current])
+        let after = Array(queue.entries[(current + 1)...])
+        let visible = after.filter { !$0.isHidden }
+        guard !visible.isEmpty else { return }
+        let removed = Set(visible.map(\.id))
+        queue.entries = Array(queue.entries[...current]) + after.filter(\.isHidden)
         if let order = unshuffled {
             unshuffled = order.filter { !removed.contains($0.id) }
         }
@@ -861,7 +993,7 @@ public final class PlaybackController: MediaCommandHandling {
     /// - Parameter id: The entry's id.
     public func jump(to id: Int) {
         guard let index = index(ofEntry: id) else { return }
-        pickGeneration += 1
+        bumpPickGeneration()
         jumpToQueueIndex(index, readyMode: nil)
         dropPendingPick()
     }
@@ -884,9 +1016,16 @@ public final class PlaybackController: MediaCommandHandling {
         if let refused = refusedEntryID, refused != upcomingID {
             refusedEntryID = nil
         }
+        if case .findingSongs = phase, let index = queue.currentIndex, index + 1 < queue.entries.count {
+            queue.currentIndex = index + 1
+            origin = .advanced
+            startCurrentSong(acquisitionRetry: false)
+            return
+        }
         prepareNextIfNeeded()
         reportQueue()
         notifyQueueMoved()
+        maintainStation()
     }
 
     /// Saves the shuffle and repeat choices to the library store.
@@ -918,7 +1057,7 @@ public final class PlaybackController: MediaCommandHandling {
             skippedCount = 0
             isPlayRequested = true
             startCurrentSong(acquisitionRetry: false)
-        case .resolving, .waiting, .buffering, .recovering:
+        case .resolving, .waiting, .buffering, .recovering, .findingSongs:
             isPlayRequested = true
         case .playing:
             isPlayRequested = true
@@ -928,6 +1067,7 @@ public final class PlaybackController: MediaCommandHandling {
     /// Pauses playback.
     public func pause() {
         guard phase != .idle else { return }
+        cancelStationStart()
         isPlayRequested = false
         switch phase {
         case .playing, .buffering:
@@ -940,7 +1080,7 @@ public final class PlaybackController: MediaCommandHandling {
             scheduleDeactivation()
         case .paused:
             scheduleDeactivation()
-        case .idle, .resolving, .waiting, .recovering, .failed:
+        case .idle, .resolving, .waiting, .recovering, .findingSongs, .failed:
             break
         }
     }
@@ -957,15 +1097,20 @@ public final class PlaybackController: MediaCommandHandling {
     /// Moves to the next song, or pauses at the end of the queue.
     public func next() {
         guard !queue.entries.isEmpty else { return }
-        origin = .advanced
         let current = queue.currentIndex ?? -1
         let nextIndex = current + 1
+        if case .findingSongs = phase, nextIndex >= queue.entries.count {
+            return
+        }
+        origin = .advanced
         if nextIndex < queue.entries.count {
             queue.currentIndex = nextIndex
             isPlayRequested = true
             startCurrentSong(acquisitionRetry: false)
         } else if repeatMode == .all {
             wrapToStart()
+        } else if canFindSongs {
+            findSongs()
         } else if !startWaitingPick() {
             switch phase {
             case .playing, .buffering, .paused:
@@ -1040,6 +1185,19 @@ public final class PlaybackController: MediaCommandHandling {
         guard queue.currentEntry != nil else {
             return
         }
+        if case .failed(.station) = phase {
+            if let index = queue.currentIndex, index + 1 < queue.entries.count {
+                origin = .advanced
+                queue.currentIndex = index + 1
+                isPlayRequested = true
+                startCurrentSong(acquisitionRetry: false)
+            } else if canFindSongs {
+                findSongs()
+            } else {
+                endPlayback()
+            }
+            return
+        }
         origin = .picked
         skippedCount = 0
         isPlayRequested = true
@@ -1049,7 +1207,7 @@ public final class PlaybackController: MediaCommandHandling {
     /// Stops playback and clears the Now Playing surfaces.
     public func stop() {
         dropPendingPick()
-        pickGeneration += 1
+        bumpPickGeneration()
         guard phase != .idle || currentSong != nil else { return }
         endPlayback()
     }
@@ -1060,12 +1218,17 @@ public final class PlaybackController: MediaCommandHandling {
     package func updateConnection(_ connection: ServerConnection) {
         let updated = RestClient(connection: connection, http: http)
         rest = updated
+        let updatedNative = NativeAPI(connection: connection, http: http)
+        native = updatedNative
+        feeder.update(native: updatedNative)
         connectionRevision += 1
         acquisition.updateRest(updated)
         pendingAcquisition.updateRest(updated)
         reporter.updateRest(updated)
         queueKeeper.updateRest(updated)
         withdrawPrepared()
+        feeder.cancel()
+        maintainStation()
     }
 
     /// Sends counted plays that wait for the network, oldest first.
@@ -1078,7 +1241,8 @@ public final class PlaybackController: MediaCommandHandling {
         queueKeeper.stop()
         stop()
         dropPendingPick()
-        pickGeneration += 1
+        bumpPickGeneration()
+        endStation()
         queue = Queue()
         unshuffled = nil
         notifyQueueMoved()
@@ -1101,7 +1265,15 @@ public final class PlaybackController: MediaCommandHandling {
             Self.isPermutation(positions, count: stored.songs.count) ? positions : nil
         }
         isShuffled = positions != nil
-        installRestored(songs: stored.songs, currentIndex: stored.currentIndex, unshuffledPositions: positions, position: position)
+        installRestored(
+            songs: stored.songs,
+            currentIndex: stored.currentIndex,
+            unshuffledPositions: positions,
+            position: position,
+            station: stored.station,
+            stationIndices: stored.stationIndices,
+            revealedIndices: stored.revealedIndices
+        )
     }
 
     /// Restores the queue another device last saved on the server, when this phone has none, paused at the same position.
@@ -1146,14 +1318,32 @@ public final class PlaybackController: MediaCommandHandling {
     ///   - currentIndex: The index of the song playback stopped at.
     ///   - unshuffledPositions: The play-order positions in the order shuffle replaced, when shuffle is on.
     ///   - position: The position within that song, in seconds.
+    ///   - station: The station the queue belonged to, when it was a station.
+    ///   - stationIndices: The indices of station entries in the restored songs.
+    ///   - revealedIndices: The indices of station entries that had begun playing.
     private func installRestored(
         songs: [Song],
         currentIndex: Int,
         unshuffledPositions: [Int]?,
-        position seconds: TimeInterval
+        position seconds: TimeInterval,
+        station: StationSession? = nil,
+        stationIndices: [Int]? = nil,
+        revealedIndices: [Int]? = nil
     ) {
         guard songs.indices.contains(currentIndex) else { return }
-        let entries = makeEntries(songs)
+        let stationSet = Set(stationIndices ?? [])
+        let revealedSet = Set(revealedIndices ?? [])
+        let entries = songs.enumerated().map { offset, song -> QueueEntry in
+            nextEntryID += 1
+            return QueueEntry(
+                id: nextEntryID,
+                song: song,
+                isStation: stationSet.contains(offset),
+                isRevealed: station != nil && revealedSet.contains(offset)
+            )
+        }
+        self.station = station
+        stationProblem = nil
         queue = Queue(entries: entries, currentIndex: currentIndex)
         unshuffled = unshuffledPositions.map { positions in positions.map { entries[$0] } }
         let entry = entries[currentIndex]
@@ -1210,7 +1400,20 @@ public final class PlaybackController: MediaCommandHandling {
                 positions = nil
             }
         }
-        return StoredQueue(songs: songs, unshuffled: positions, currentIndex: current - start)
+        var stationIndices: [Int]?
+        var revealedIndices: [Int]?
+        if station != nil {
+            stationIndices = range.filter { entries[$0].isStation }.map { $0 - start }
+            revealedIndices = range.filter { entries[$0].isStation && entries[$0].isRevealed }.map { $0 - start }
+        }
+        return StoredQueue(
+            songs: songs,
+            unshuffled: positions,
+            currentIndex: current - start,
+            station: station,
+            stationIndices: stationIndices,
+            revealedIndices: revealedIndices
+        )
     }
 
     /// How many songs a stored queue keeps at most.
@@ -1294,7 +1497,7 @@ public final class PlaybackController: MediaCommandHandling {
         switch phase {
         case .playing, .buffering, .paused:
             break
-        case .idle, .resolving, .waiting, .recovering, .failed:
+        case .idle, .resolving, .waiting, .recovering, .findingSongs, .failed:
             return
         }
         let expected = token
@@ -1461,6 +1664,198 @@ public final class PlaybackController: MediaCommandHandling {
         pendingAcquisition.resync()
     }
 
+    // MARK: - Stations
+
+    /// Starts a station from a seed and returns once it plays, or the error that stopped it.
+    ///
+    /// What plays goes on while the server builds the station. Another play,
+    /// pick, jump, stop or station start, or a pause while waiting, ends the
+    /// start at once: the method returns nil and nothing changes.
+    ///
+    /// - Parameter seed: The seed the station is built from.
+    /// - Returns: Nil when the station started or the start was superseded, or the error.
+    package func startStation(_ seed: StationSeed) async -> HSError? {
+        bumpPickGeneration()
+        stationProblem = nil
+        feeder.cancel()
+        let expected = pickGeneration
+        let request = Task { [weak self] () -> Result<StartedStation, HSError> in
+            guard let self else { return .failure(.cancelled) }
+            do {
+                let started = try await self.feeder.station(for: .station(seed), excluding: []) { song in
+                    self.isPlayable(song)
+                }
+                return .success(started)
+            } catch let error as HSError {
+                return .failure(error)
+            } catch {
+                return .failure(.unreachable)
+            }
+        }
+        stationStartTask = request
+        let result = await request.value
+        let isCurrentStart = !request.isCancelled && pickGeneration == expected
+        if pickGeneration == expected {
+            stationStartTask = nil
+        }
+        guard isCurrentStart else { return nil }
+        switch result {
+        case .failure(let error):
+            if error == .cancelled { return nil }
+            if error == .unauthorized { onUnauthorized?() }
+            return error
+        case .success(let started):
+            endStation()
+            if isShuffled {
+                isShuffled = false
+                unshuffled = nil
+            }
+            repeatMode = .off
+            savePlayerSettings()
+            queue = Queue(entries: makeEntries(started.songs, isStation: true), currentIndex: 0)
+            station = started.session
+            let isTrack: Bool
+            if case .track(_) = seed { isTrack = true } else { isTrack = false }
+            origin = isTrack ? .picked : .advanced
+            skippedCount = 0
+            isPlayRequested = true
+            resumePosition = nil
+            resumeEntryID = nil
+            onPicked?(.station(seed))
+            startCurrentSong(acquisitionRetry: false)
+            dropPendingPick()
+            return nil
+        }
+    }
+
+    /// Clears a station problem and asks for more songs, for Try Again after a
+    /// connection returned.
+    package func resumeStation() {
+        stationProblem = nil
+        maintainStation()
+    }
+
+    /// Asks for more station songs when fewer than five station entries follow
+    /// the current one; the one place that asks.
+    ///
+    /// Returns while nothing plays, so a restored queue makes no request before
+    /// the listener presses play.
+    private func maintainStation() {
+        guard phase != .idle else { return }
+        guard let station, !station.isExhausted else { return }
+        guard !feeder.isRunning else { return }
+        let current = queue.currentIndex ?? -1
+        let ahead = queue.entries.dropFirst(current + 1).filter(\.isStation).count
+        guard ahead < StationFeeder.lookahead else { return }
+        let excluding = queue.entries.suffix(StationFeeder.exclusionLimit).map(\.song.id)
+        let sessionID = station.id
+        feeder.refill(
+            session: sessionID,
+            excluding: Array(excluding),
+            isPlayable: { [weak self] song in self?.isPlayable(song) ?? false }
+        ) { [weak self] result in
+            self?.stationRefilled(result, sessionID: sessionID)
+        }
+    }
+
+    /// Applies one station refill answer.
+    ///
+    /// - Parameters:
+    ///   - result: The playable songs, or the request's error; an empty list means the station ran out.
+    ///   - sessionID: The station session that asked.
+    private func stationRefilled(_ result: Result<[Song], HSError>, sessionID: String) {
+        guard let station, station.id == sessionID else { return }
+        switch result {
+        case .success(let songs):
+            if songs.isEmpty {
+                markStationExhausted()
+                return
+            }
+            let added = makeEntries(songs, isStation: true)
+            queue.entries.append(contentsOf: added)
+            if let order = unshuffled {
+                unshuffled = order + added
+            }
+            stationProblem = nil
+            queueChanged()
+        case .failure(let error):
+            if error == .notFound {
+                markStationExhausted()
+                return
+            }
+            if error == .unauthorized {
+                onUnauthorized?()
+            }
+            stationProblem = error
+            if case .findingSongs = phase {
+                isPlayRequested = false
+                setPhase(.failed(.station(error)))
+                scheduleDeactivation()
+            }
+        }
+    }
+
+    /// Marks the station as having no more songs, and ends what waited for them.
+    private func markStationExhausted() {
+        station?.isExhausted = true
+        if case .findingSongs = phase {
+            if !startWaitingPick() {
+                endPlayback()
+            }
+        }
+    }
+
+    /// Drops the station the player was following, without changing the queue.
+    private func endStation() {
+        station = nil
+        stationProblem = nil
+        feeder.cancel()
+    }
+
+    /// Raises the pick generation and ends any station start in flight.
+    private func bumpPickGeneration() {
+        self.pickGeneration += 1
+        stationStartTask?.cancel()
+        stationStartTask = nil
+    }
+
+    /// Ends a station start in flight, leaving the pick generation as it is.
+    private func cancelStationStart() {
+        guard stationStartTask != nil else { return }
+        stationStartTask?.cancel()
+        stationStartTask = nil
+    }
+
+    /// Waits for station songs to continue after the loaded songs end.
+    ///
+    /// Finishes the report, stops the engine and leaves the finding phase;
+    /// the last song stays as the current song so Now Playing stays.
+    private func findSongs() {
+        reporter.finished(position: position)
+        token = nextToken()
+        cancelTasks()
+        forgetPrepared()
+        acquisition.clear()
+        enqueueEngine { [engine = self.engine] in
+            await engine.stop()
+        }
+        if currentSong == nil {
+            currentSong = queue.current
+        }
+        currentDelivery = nil
+        currentContentType = nil
+        loadedFile = nil
+        currentKept = nil
+        received = nil
+        position = 0
+        positionDate = Date()
+        duration = currentSong?.duration
+        awaitsPositionPublish = false
+        isPlayRequested = true
+        setPhase(.findingSongs)
+        maintainStation()
+    }
+
     // MARK: - Song start and resolution
 
     /// Starts the current song with a fresh token.
@@ -1470,6 +1865,7 @@ public final class PlaybackController: MediaCommandHandling {
             return
         }
         let song = entry.song
+        revealStationEntry(entry.id)
         if entry.id != resumeEntryID {
             resumePosition = nil
             resumeEntryID = nil
@@ -1504,9 +1900,23 @@ public final class PlaybackController: MediaCommandHandling {
         publishNowPlaying()
         reportQueue()
         notifyQueueMoved()
+        maintainStation()
         let expected = token
         resolveTask = Task { [weak self] in
             await self?.resolve(song: song, token: expected)
+        }
+    }
+
+    /// Marks a station entry as begun; shuffle turns off keeping the present order.
+    ///
+    /// - Parameter id: The queue entry's id.
+    private func revealStationEntry(_ id: Int) {
+        guard let index = index(ofEntry: id), queue.entries[index].isStation else { return }
+        queue.entries[index].isRevealed = true
+        if isShuffled {
+            isShuffled = false
+            unshuffled = nil
+            savePlayerSettings()
         }
     }
 
@@ -2266,6 +2676,7 @@ public final class PlaybackController: MediaCommandHandling {
         skippedCount = 0
         queue.currentIndex = index
         let adopted = queue.entries[index].song
+        revealStationEntry(song.entryID)
         token = song.token
         currentSong = adopted
         currentDelivery = song.delivery
@@ -2291,6 +2702,7 @@ public final class PlaybackController: MediaCommandHandling {
         reportQueue()
         notifyQueueMoved()
         prepareNextIfNeeded()
+        maintainStation()
     }
 
     /// Forgets the prepared next song and a better file, because loading or stopping clears the engine.
@@ -2346,6 +2758,8 @@ public final class PlaybackController: MediaCommandHandling {
             startCurrentSong(acquisitionRetry: false)
         } else if repeatMode == .all {
             wrapToStart()
+        } else if canFindSongs {
+            findSongs()
         } else if !startWaitingPick() {
             endPlayback()
         }
@@ -2659,6 +3073,7 @@ public final class PlaybackController: MediaCommandHandling {
         switch event {
         case .interrupted:
             sessionActive = false
+            cancelStationStart()
             wasPlayingBeforeInterruption = isPlayRequested
             isPlayRequested = false
             if phase == .playing || phase == .buffering {
@@ -2677,6 +3092,7 @@ public final class PlaybackController: MediaCommandHandling {
                 wasPlayingBeforeInterruption = false
             }
         case .outputLost:
+            cancelStationStart()
             wasPlayingBeforeInterruption = false
             isPlayRequested = false
             if phase == .playing || phase == .buffering {
@@ -2811,7 +3227,8 @@ public final class PlaybackController: MediaCommandHandling {
     private var hasNext: Bool {
         guard let index = queue.currentIndex else { return false }
         if index + 1 < queue.entries.count { return true }
-        return repeatMode == .all && queue.entries.count > 1
+        if repeatMode == .all, queue.entries.count > 1 { return true }
+        return canFindSongs
     }
 
     /// Resumes a paused engine.
@@ -2861,10 +3278,10 @@ public final class PlaybackController: MediaCommandHandling {
     ///
     /// - Parameter songs: The songs in order.
     /// - Returns: One entry per song, each with an id never used before.
-    private func makeEntries(_ songs: [Song]) -> [QueueEntry] {
+    private func makeEntries(_ songs: [Song], isStation: Bool = false) -> [QueueEntry] {
         songs.map { song in
             nextEntryID += 1
-            return QueueEntry(id: nextEntryID, song: song)
+            return QueueEntry(id: nextEntryID, song: song, isStation: isStation)
         }
     }
 
@@ -2960,6 +3377,9 @@ public final class PlaybackController: MediaCommandHandling {
             date: Date(),
             isShuffled: isShuffled,
             repeatMode: repeatMode,
+            allowsShuffle: allowsShuffle,
+            allowsRepeatAll: allowsRepeatAll,
+            commandRevision: commandRevision,
             artwork: artworkClosure
         ))
     }

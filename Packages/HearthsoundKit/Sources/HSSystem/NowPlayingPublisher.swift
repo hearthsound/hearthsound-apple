@@ -32,13 +32,21 @@ public final class NowPlayingPublisher: SystemMediaPublishing {
     private var requestedPrimary = false
     private var publishedShuffle = false
     private var publishedRepeat: RepeatMode = .off
+    private var publishedAllowsShuffle = true
+    private var publishedAllowsRepeatAll = true
+    private var publishedCommandRevision = 0
 
     /// Creates a publisher with nothing published yet.
     public init() {
         let representable = NowPlayingRepresentable()
         self.representable = representable
         self.session = MediaSession(representable)
-        representable.commands = makeCommands(shuffle: false, repeatMode: .off)
+        representable.commands = makeCommands(
+            shuffle: false,
+            repeatMode: .off,
+            allowsShuffle: true,
+            allowsRepeatAll: true
+        )
     }
 
     /// Publishes a state, or clears the Now Playing surfaces when nil.
@@ -79,10 +87,22 @@ public final class NowPlayingPublisher: SystemMediaPublishing {
             elapsedTime: state.position,
             timestamp: state.date
         )
-        if state.isShuffled != publishedShuffle || state.repeatMode != publishedRepeat {
+        if state.isShuffled != publishedShuffle
+            || state.repeatMode != publishedRepeat
+            || state.allowsShuffle != publishedAllowsShuffle
+            || state.allowsRepeatAll != publishedAllowsRepeatAll
+            || state.commandRevision != publishedCommandRevision {
             publishedShuffle = state.isShuffled
             publishedRepeat = state.repeatMode
-            representable.commands = makeCommands(shuffle: publishedShuffle, repeatMode: publishedRepeat)
+            publishedAllowsShuffle = state.allowsShuffle
+            publishedAllowsRepeatAll = state.allowsRepeatAll
+            publishedCommandRevision = state.commandRevision
+            representable.commands = makeCommands(
+                shuffle: publishedShuffle,
+                repeatMode: publishedRepeat,
+                allowsShuffle: publishedAllowsShuffle,
+                allowsRepeatAll: publishedAllowsRepeatAll
+            )
         }
         if !requestedPrimary && state.phase == .playing {
             requestedPrimary = true
@@ -93,7 +113,12 @@ public final class NowPlayingPublisher: SystemMediaPublishing {
     }
 
     /// Builds the remote commands for the given shuffle and repeat state.
-    private func makeCommands(shuffle: Bool, repeatMode: RepeatMode) -> [MediaCommand] {
+    private func makeCommands(
+        shuffle: Bool,
+        repeatMode: RepeatMode,
+        allowsShuffle: Bool,
+        allowsRepeatAll: Bool
+    ) -> [MediaCommand] {
         [
             .play { [weak self] in
                 await self?.perform { $0.play() }
@@ -115,13 +140,13 @@ public final class NowPlayingPublisher: SystemMediaPublishing {
             },
             .changeShuffleMode(
                 current: shuffle ? .items : .off,
-                supported: [.off, .items]
+                supported: allowsShuffle ? [.off, .items] : [.off]
             ) { [weak self] mode in
                 await self?.perform { $0.setShuffle(mode == .items) }
             },
             .changeRepeatMode(
                 current: Self.nowPlayingRepeat(repeatMode),
-                supported: [.off, .one, .all]
+                supported: allowsRepeatAll ? [.off, .one, .all] : [.off, .one]
             ) { [weak self] mode in
                 await self?.perform { $0.setRepeatMode(Self.repeatMode(from: mode)) }
             },

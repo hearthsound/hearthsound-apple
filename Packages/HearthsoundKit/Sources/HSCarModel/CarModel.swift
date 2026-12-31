@@ -313,7 +313,7 @@ package struct CarPlaybackState: Equatable, Sendable {
     /// - Parameter playback: The playback controller.
     @MainActor
     package init(playback: PlaybackController) {
-        let items = playback.queue.songs
+        let items = Array(playback.queue.entries.prefix(playback.queue.visibleCount)).map(\.song)
         let index = playback.queue.currentIndex
         let valid = index.flatMap { items.indices.contains($0) ? $0 : nil }
         self.queue = items

@@ -101,7 +101,8 @@ let package = Package(
         .testTarget(
             name: "HSPlaybackTests",
             dependencies: [
-                "HSPlayback", "HSModel", "HSRestAPI", "HSEvents", "HSTransport", "HSStore", "HSTestSupport",
+                "HSPlayback", "HSNativeAPI", "HSModel", "HSRestAPI", "HSEvents", "HSTransport", "HSStore",
+                "HSTestSupport",
             ]
         ),
         .testTarget(

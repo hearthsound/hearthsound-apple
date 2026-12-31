@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // TestSupport: polling, locked state, JSON fixtures and the playback harness.
 import Foundation
+import HSNativeAPI
 import HSModel
 import HSPlayback
 import HSRestAPI
@@ -171,6 +172,7 @@ final class PlaybackHarness {
         )
         let connection = ServerConnection(address: address, apiKey: "k", clientName: "c")
         let rest = RestClient(connection: connection, http: client)
+        let native = NativeAPI(connection: connection, http: client)
         let mediaDirectory = MediaDirectory(accountID: resolvedAccount.id, cachesDirectory: directory)
         try mediaDirectory.prepare()
         let library = LibraryStore(
@@ -186,6 +188,7 @@ final class PlaybackHarness {
             session: session,
             media: media,
             rest: rest,
+            native: native,
             canAcquire: resolvedAccount.canAcquire,
             mediaDirectory: mediaDirectory,
             library: library,

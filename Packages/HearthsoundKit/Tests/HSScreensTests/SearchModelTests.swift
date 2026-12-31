@@ -45,6 +45,7 @@ private func makeSearch(_ harness: ScreensHarness) -> SearchModel {
         session: harness.session,
         media: harness.media,
         rest: rest,
+        native: native,
         canAcquire: account.canAcquire,
         mediaDirectory: MediaDirectory(accountID: "search", cachesDirectory: harness.cachesDirectory),
         library: library,

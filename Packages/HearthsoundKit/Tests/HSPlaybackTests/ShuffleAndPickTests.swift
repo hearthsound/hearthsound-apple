@@ -2,6 +2,7 @@
 // ShuffleAndPickTests: shuffle and repeat behavior, saved settings, commands and pending picks.
 import Foundation
 import HSEvents
+import HSNativeAPI
 import HSModel
 import HSPlayback
 import HSRestAPI
@@ -178,6 +179,7 @@ struct ShuffleAndPickTests {
             session: harness.session,
             media: FakeMediaPublisher(),
             rest: RestClient(connection: connection, http: harness.client),
+            native: NativeAPI(connection: connection, http: harness.client),
             canAcquire: true,
             mediaDirectory: MediaDirectory(accountID: "second", cachesDirectory: harness.directory),
             library: library,
