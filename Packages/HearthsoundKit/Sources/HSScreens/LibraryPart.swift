@@ -49,6 +49,7 @@ package final class LibraryPart<Value: Sendable> {
     private let updates: @MainActor () -> AsyncStream<Value?>
     private let performRefresh: @MainActor () async -> HSError?
     private var latest: Value?
+    private var hasStoredValue = false
     private var error: HSError?
     private var hasRefreshed = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
@@ -154,7 +155,20 @@ package final class LibraryPart<Value: Sendable> {
     }
 
     /// Records one stored value; nil means nothing is stored.
+    ///
+    /// A value that vanishes after one was stored refreshes the part, so a page
+    /// removed elsewhere ends in not found instead of waiting forever.
     private func receive(_ value: Value?) {
+        if value == nil {
+            if hasStoredValue {
+                hasStoredValue = false
+                Task { [weak self] in
+                    await self?.refresh()
+                }
+            }
+        } else {
+            hasStoredValue = true
+        }
         latest = value
         wakeWaiters()
     }

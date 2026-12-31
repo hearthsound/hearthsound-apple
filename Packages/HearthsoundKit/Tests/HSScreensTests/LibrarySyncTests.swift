@@ -240,6 +240,7 @@ struct LibrarySyncTests {
         await poll { store.songs(in: .playlist("pl_1"))?.first?.id == "tr_playlist:pl_1" }
         #expect(queueCount(harness.server, source: "playlist:pl_1") == 1)
         #expect(store.revision(of: .playlist("pl_1")) == "c2")
+        #expect(harness.server.requests.filter { $0.path == "/rest/getPlaylists" }.count == 1)
     }
 
     /// Checks library change events are coalesced into one refresh two seconds

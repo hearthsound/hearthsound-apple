@@ -59,6 +59,10 @@ final class Router {
     var showsPlayer = false
     /// The pushed routes of each tab.
     var paths: [AppTab: [Route]] = [:]
+    /// What the Add to Playlist sheet adds, when it is shown.
+    var addition: PlaylistAddition?
+    /// How many sheets are open that must close before Sign In can show.
+    var openSheets = 0
 
     /// The navigation path of one tab.
     ///
@@ -81,6 +85,15 @@ final class Router {
         showsPlayer = false
         if paths[tab]?.last == route { return }
         paths[tab, default: []].append(route)
+    }
+
+    /// Removes a route from every tab's stack, as after deleting the item.
+    ///
+    /// - Parameter route: The route to remove.
+    func remove(_ route: Route) {
+        for tab in paths.keys {
+            paths[tab]?.removeAll { $0 == route }
+        }
     }
 }
 
@@ -123,9 +136,26 @@ struct SignedInView: View {
                 }
             }
         }
+        .sheet(isPresented: additionPresented) {
+            if let addition = router.addition {
+                AddToPlaylistSheet(session: session, addition: addition)
+            }
+        }
     }
 
-    /// The three tabs, each with its own navigation stack.
+    /// The Add to Playlist sheet while the player is not covering the tabs.
+    private var additionPresented: Binding<Bool> {
+        Binding(
+            get: { router.addition != nil && !playerCovering },
+            set: { presented in
+                if !presented {
+                    router.addition = nil
+                }
+            }
+        )
+    }
+
+    /// The four tabs, each with its own navigation stack.
     private var tabs: some View {
         TabView(selection: $router.tab) {
             Tab(value: AppTab.home) {
@@ -260,7 +290,7 @@ struct SignedInView: View {
     /// Dismissing the sheet by hand cancels re-authentication.
     private var signInPresented: Binding<Bool> {
         Binding(
-            get: { session.reauthentication != nil && !playerCovering },
+            get: { session.reauthentication != nil && !playerCovering && router.openSheets == 0 },
             set: { presented in
                 if !presented, session.reauthentication != nil {
                     session.cancelReauthentication()
@@ -291,6 +321,7 @@ private struct SessionChrome: ViewModifier {
             }
             .sheet(isPresented: $showAccount) {
                 AccountView(session: session)
+                    .yieldsToSignIn(session)
             }
     }
 }

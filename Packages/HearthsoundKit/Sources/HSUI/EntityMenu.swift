@@ -62,6 +62,7 @@ struct StartRadioButton: View {
 struct EntityMenu: View {
     /// The signed-in session.
     let session: SessionModel
+    @Environment(Router.self) private var router
     /// The entity's client id.
     let id: String
     /// The opinion shown before the tap.
@@ -86,6 +87,15 @@ struct EntityMenu: View {
             }
             if let seed = collection.stationSeed {
                 StartRadioButton(session: session, seed: seed)
+                Button {
+                    presentAddition(.collection(collection), router: router)
+                } label: {
+                    Label {
+                        Text("Add to Playlist", bundle: #bundle)
+                    } icon: {
+                        Image(systemName: "text.badge.plus")
+                    }
+                }
             }
             Divider()
         }

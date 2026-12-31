@@ -72,6 +72,8 @@ package final class SessionModel {
     package let stations: StationsModel
     /// The Autoplay and artist-spacing settings.
     package let radioPreferences: RadioPreferencesModel
+    /// The playlist writes: creating, filling and deleting playlists.
+    package let playlists: PlaylistActions
     /// The lyrics of the current song.
     package let lyrics: LyricsModel
     /// The songs and albums the server is fetching.
@@ -215,6 +217,7 @@ package final class SessionModel {
         self.actions = actions
         let sync = LibrarySync(native: native, rest: rest, store: library, clock: clock)
         self.sync = sync
+        self.playlists = PlaylistActions(native: native, rest: rest, sync: sync)
         self.events = EventStream(connection: connection, http: http, clock: clock, log: log)
         let home = HomeModel(store: library, sync: sync, clock: clock)
         self.home = home
@@ -271,6 +274,9 @@ package final class SessionModel {
         radioPreferences.onUnauthorized = { [weak self] in
             self?.openReauthentication()
         }
+        playlists.onUnauthorized = { [weak self] in
+            self?.openReauthentication()
+        }
         playback.onPicked = { [weak self] source in
             self?.recordPicked(source)
         }
@@ -312,6 +318,18 @@ package final class SessionModel {
     /// everyone's fetches.
     package var showsFetches: Bool {
         AcquisitionService.isAvailable && (account.canAcquire || account.isAdmin)
+    }
+
+    /// Whether the signed-in account owns a playlist and may change it.
+    ///
+    /// An unknown owner (empty, as before the first refresh after an update)
+    /// owns nothing.
+    ///
+    /// - Parameter playlist: The playlist.
+    /// - Returns: True when the playlist is the account's own.
+    package func owns(_ playlist: Playlist) -> Bool {
+        guard !playlist.owner.isEmpty else { return false }
+        return playlist.owner.caseInsensitiveCompare(account.username) == .orderedSame
     }
 
     /// Whether a song may start playback.
@@ -859,6 +877,7 @@ package final class SessionModel {
         lyrics.updateRest(newRest)
         fetches.update(native: newNative, rest: newRest)
         radioPreferences.update(native: newNative)
+        playlists.update(native: newNative, rest: newRest)
         playback.updateConnection(newConnection)
         search.update(native: newNative, canAcquire: user.canAcquire)
         artwork = ArtworkLoader(

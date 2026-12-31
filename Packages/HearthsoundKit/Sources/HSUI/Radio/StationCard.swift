@@ -86,7 +86,6 @@ struct StationRow: View {
         } label: {
             HStack(spacing: 12) {
                 MosaicView(covers: station.covers, loader: session.artwork, pixelSize: 300, side: 44)
-                    .overlay { StationStateOverlay(state: state) }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(station.title)
                         .lineLimit(1)
@@ -168,24 +167,9 @@ struct GenreStationRow: View {
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: accessibilityText))
+        .accessibilityLabel(Text(verbatim: state.accessibilityText))
         .accessibilityAddTraits(.isButton)
         .accessibilityIdentifier("genre.\(seed.key)")
-    }
-
-    /// The text VoiceOver reads.
-    private var accessibilityText: String {
-        let verb: String
-        if state.isStarting {
-            verb = String(localized: "Starting", bundle: #bundle)
-        } else if state.isActive {
-            verb = state.isPlaying
-                ? String(localized: "Pause", bundle: #bundle)
-                : String(localized: "Play", bundle: #bundle)
-        } else {
-            verb = String(localized: "Start", bundle: #bundle)
-        }
-        return "\(verb), \(genre.name.localizedCapitalized)"
     }
 
     /// The state the row shows.

@@ -178,6 +178,7 @@ struct PlaylistCardLink: View {
 
     /// The last Play Next or Play Last failure, cleared after five seconds.
     @State private var playError: HSError?
+    @Environment(Router.self) private var router
 
     /// The card: a tap opens the playlist page and a long press opens the menu.
     var body: some View {
@@ -194,6 +195,15 @@ struct PlaylistCardLink: View {
                 }
             }
             StartRadioButton(session: session, seed: .playlist(playlist.id))
+            Button {
+                presentAddition(.collection(.playlist(playlist.id)), router: router)
+            } label: {
+                Label {
+                    Text("Add to Playlist", bundle: #bundle)
+                } icon: {
+                    Image(systemName: "text.badge.plus")
+                }
+            }
         }
     }
 

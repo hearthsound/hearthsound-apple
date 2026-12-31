@@ -75,6 +75,7 @@ package final class StationsModel {
     ///
     /// - Parameter station: The station card.
     package func toggle(_ station: Station) async {
+        guard !isStarting(station.seed) else { return }
         if isActive(station.seed) {
             if playback.isPlayRequested {
                 playback.pause()

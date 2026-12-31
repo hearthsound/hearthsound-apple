@@ -174,9 +174,11 @@ package final class LibraryStore: Sendable {
                 let encoder = JSONEncoder()
                 let insert = try db.cachedStatement(sql: """
                     INSERT INTO playlist
-                        (id, position, name, songCount, duration, changed, covers, generatedBy, expiresAt)
+                        (id, position, name, songCount, duration, changed, covers, generatedBy, expiresAt,
+                         owner, isPublic, isTemporary)
                     VALUES
-                        (:id, :position, :name, :songCount, :duration, :changed, :covers, :generatedBy, :expiresAt)
+                        (:id, :position, :name, :songCount, :duration, :changed, :covers, :generatedBy, :expiresAt,
+                         :owner, :isPublic, :isTemporary)
                     """)
                 try db.execute(sql: "DELETE FROM playlist")
                 for (position, playlist) in playlists.enumerated() {
@@ -191,6 +193,9 @@ package final class LibraryStore: Sendable {
                         "covers": String(decoding: coversData, as: UTF8.self),
                         "generatedBy": playlist.generatedBy,
                         "expiresAt": playlist.expiresAt.map(Self.milliseconds),
+                        "owner": playlist.owner,
+                        "isPublic": playlist.isPublic,
+                        "isTemporary": playlist.isTemporary,
                     ])
                 }
                 let live = Set(playlists.map { ListKey.playlistPrefix + $0.id })
@@ -361,9 +366,9 @@ package final class LibraryStore: Sendable {
     ///   - songs: The songs, in list order.
     ///   - collection: The list the songs belong to.
     ///   - revision: The list's change marker, when it has one.
-    ///   - keepsDetails: Whether to keep the stored explicit and library flags
-    ///     of songs already present. The queue endpoint carries neither, so
-    ///     its songs keep what another endpoint stored.
+    ///   - keepsDetails: Whether to keep the stored explicit flag of songs
+    ///     already present. The queue endpoint carries no explicit flag, and its
+    ///     songs' library membership is read from the availability endpoint.
     package func replaceSongs(
         _ songs: [Song],
         in collection: SongCollection,
@@ -1238,6 +1243,11 @@ package final class LibraryStore: Sendable {
                 """)
             try Self.fillEntityStatuses(db)
         }
+        migrator.registerMigration("v5") { db in
+            try db.execute(sql: "ALTER TABLE playlist ADD COLUMN owner TEXT NOT NULL DEFAULT ''")
+            try db.execute(sql: "ALTER TABLE playlist ADD COLUMN isPublic INTEGER NOT NULL DEFAULT 0")
+            try db.execute(sql: "ALTER TABLE playlist ADD COLUMN isTemporary INTEGER NOT NULL DEFAULT 0")
+        }
         try migrator.migrate(writer)
     }
 
@@ -1387,12 +1397,10 @@ package final class LibraryStore: Sendable {
     /// - Parameters:
     ///   - db: The database running the write.
     ///   - keepsDetails: Whether the conflict update leaves the stored explicit
-    ///     and library flags alone.
+    ///     flag alone; library membership is always written.
     /// - Returns: The statement ready for binding.
     private static func upsertStatement(_ db: Database, keepsDetails: Bool) throws -> Statement {
-        let details = keepsDetails
-            ? ""
-            : ",\n                inLibrary = excluded.inLibrary,\n                isExplicit = excluded.isExplicit"
+        let details = keepsDetails ? "" : ",\n                isExplicit = excluded.isExplicit"
         return try db.cachedStatement(sql: """
             INSERT INTO song
                 (id, title, artists, albumID, albumTitle, duration, availability, inLibrary,
@@ -1410,7 +1418,8 @@ package final class LibraryStore: Sendable {
                 hasImage = excluded.hasImage,
                 liked = excluded.liked,
                 disliked = excluded.disliked,
-                rating = excluded.rating\(details)
+                rating = excluded.rating,
+                inLibrary = excluded.inLibrary\(details)
             """)
     }
 
@@ -1495,7 +1504,8 @@ package final class LibraryStore: Sendable {
         try Row.fetchAll(
             db,
             sql: """
-                SELECT id, name, songCount, duration, changed, covers, generatedBy, expiresAt
+                SELECT id, name, songCount, duration, changed, covers, generatedBy, expiresAt,
+                       owner, isPublic, isTemporary
                 FROM playlist ORDER BY position
                 """
         ).map { row in
@@ -1511,7 +1521,10 @@ package final class LibraryStore: Sendable {
                 changed: row["changed"],
                 covers: covers,
                 generatedBy: generatedBy,
-                expiresAt: expiresMS.map { Date(timeIntervalSince1970: Double($0) / 1000) }
+                expiresAt: expiresMS.map { Date(timeIntervalSince1970: Double($0) / 1000) },
+                owner: row["owner"],
+                isPublic: row["isPublic"],
+                isTemporary: row["isTemporary"]
             )
         }
     }

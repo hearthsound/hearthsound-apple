@@ -45,6 +45,23 @@ struct PlayerView: View {
                 plainBackground
             }
         }
+        .sheet(isPresented: additionPresented) {
+            if let addition = router.addition {
+                AddToPlaylistSheet(session: session, addition: addition)
+            }
+        }
+    }
+
+    /// The Add to Playlist sheet while the player is open.
+    private var additionPresented: Binding<Bool> {
+        Binding(
+            get: { router.addition != nil },
+            set: { presented in
+                if !presented {
+                    router.addition = nil
+                }
+            }
+        )
     }
 
     /// The plain system background shown when the queue is empty.

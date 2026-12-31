@@ -309,6 +309,34 @@ struct ContractTests {
             #expect(error == .notFound)
         }
 
+        // A station recorded in Recently Played comes back with its card.
+        try await native.recordRecent(.station(.track(flacSong.id)))
+        let recentWithStation = try await native.recentItems()
+        #expect(recentWithStation.contains { item in
+            item.kind == .station && item.itemID == flacSong.id && item.station != nil
+        })
+
+        // A playlist is created, filled, reordered, shared and deleted.
+        let created = try await rest.createPlaylist(name: "Contract Mix", songIDs: [flacSong.id])
+        #expect(created.name == "Contract Mix")
+        try await native.addToPlaylist(id: created.id, collection: .album(formats.id))
+        let songsBefore = try await native.songs(in: .playlist(created.id))
+        #expect(songsBefore.map(\.id) == [flacSong.id] + formatSongs.map(\.id))
+        let reordered = [songsBefore.count - 1] + Array(0..<(songsBefore.count - 1))
+        try await native.reorderPlaylist(id: created.id, order: reordered)
+        let songsAfter = try await native.songs(in: .playlist(created.id))
+        #expect(songsAfter.map(\.id) == reordered.map { songsBefore[$0].id })
+        try await rest.updatePlaylist(id: created.id, name: "Contract Mix Two", isPublic: true, removing: [0])
+        let shared = try #require(try await rest.playlists().first { $0.id == created.id })
+        #expect(shared.name == "Contract Mix Two")
+        #expect(shared.isPublic)
+        #expect(shared.songCount == songsBefore.count - 1)
+        try await rest.updatePlaylist(id: created.id, isPublic: false)
+        let unshared = try #require(try await rest.playlists().first { $0.id == created.id })
+        #expect(unshared.isPublic == false)
+        try await rest.deletePlaylist(id: created.id)
+        #expect(try await rest.playlists().contains { $0.id == created.id } == false)
+
         // Revoking the key invalidates it.
         try await native.revokeKey(id: keyID)
         do {

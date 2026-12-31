@@ -542,6 +542,106 @@ final class HearthsoundUITests: XCTestCase {
 
     /// Runs connect, certificate trust when shown, sign-in and a tone playback
     /// against one proxy URL, then signs out.
+    /// Starts a station from a song, opens the Radio tab, creates a playlist
+    /// with a song in it, renames it in the edit sheet and deletes it.
+    func testRadioAndPlaylists() throws {
+        continueAfterFailure = false
+        guard let serverURL = environment("HS_URL"), !serverURL.isEmpty else {
+            XCTFail("HS_URL is not set")
+            return
+        }
+        let user = environment("HS_USER") ?? "admin"
+        let password = environment("HS_PASSWORD") ?? ""
+        try launchSignedIn(serverURL: serverURL, user: user, password: password)
+
+        // A station started from a song shows its line in the player.
+        search("Amber 0001")
+        let row = songRow(titled: "Amber 0001")
+        XCTAssertTrue(row.waitForExistence(timeout: 15), "Amber 0001 row did not appear")
+        let songID = row.identifier.replacingOccurrences(of: "song.row.", with: "")
+        let menu = app.buttons["song.menu.\(songID)"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 5), "song menu missing")
+        menu.tap()
+        let startRadio = app.buttons["Start Radio"]
+        XCTAssertTrue(startRadio.waitForExistence(timeout: 5), "Start Radio missing")
+        startRadio.tap()
+        openNowPlaying()
+        let station = app.staticTexts["player.station"]
+        XCTAssertTrue(station.waitForExistence(timeout: 20), "station line did not appear")
+        XCTAssertEqual(station.label, "Amber 0001 Radio")
+        dismissPlayer()
+
+        // The Radio tab shows Recommended Stations and Genres.
+        tabButton("Radio").tap()
+        XCTAssertTrue(
+            app.buttons["Recommended Stations"].waitForExistence(timeout: 20),
+            "Radio tab did not load"
+        )
+
+        // Add a song to a new playlist from the song menu.
+        search("Tone flac")
+        let tone = songRow(titled: "Tone flac")
+        XCTAssertTrue(tone.waitForExistence(timeout: 15), "Tone flac row did not appear")
+        let toneID = tone.identifier.replacingOccurrences(of: "song.row.", with: "")
+        let toneMenu = app.buttons["song.menu.\(toneID)"]
+        XCTAssertTrue(toneMenu.waitForExistence(timeout: 5))
+        toneMenu.tap()
+        let add = app.buttons["Add to Playlist"]
+        XCTAssertTrue(add.waitForExistence(timeout: 5), "Add to Playlist missing")
+        add.tap()
+        let newButton = app.buttons["addToPlaylist.new"]
+        XCTAssertTrue(newButton.waitForExistence(timeout: 10), "Add to Playlist sheet did not open")
+        newButton.tap()
+        let nameField = app.textFields["newPlaylist.name"]
+        XCTAssertTrue(nameField.waitForExistence(timeout: 10), "New Playlist form did not open")
+        nameField.tap()
+        nameField.typeText("Road Mix")
+        let create = app.buttons["newPlaylist.create"]
+        XCTAssertTrue(create.waitForExistence(timeout: 5), "Create missing")
+        create.tap()
+        XCTAssertTrue(waitUntil(timeout: 15) { !nameField.exists }, "the New Playlist form stayed open")
+
+        // Open the playlist from the Library tab.
+        tabButton("Library").tap()
+        let playlists = app.buttons["Playlists"]
+        XCTAssertTrue(playlists.waitForExistence(timeout: 15), "Playlists row missing")
+        playlists.tap()
+        let playlistRow = app.buttons.matching(
+            NSPredicate(format: "label CONTAINS 'Road Mix'")
+        ).firstMatch
+        XCTAssertTrue(playlistRow.waitForExistence(timeout: 20), "Road Mix did not appear")
+        playlistRow.tap()
+        XCTAssertTrue(app.buttons["page.more"].waitForExistence(timeout: 10), "playlist page did not open")
+
+        // Rename in the edit sheet.
+        app.buttons["page.more"].tap()
+        let edit = app.buttons["playlist.edit"]
+        XCTAssertTrue(edit.waitForExistence(timeout: 5), "Edit missing from the playlist menu")
+        edit.tap()
+        let editName = app.textFields["playlistEdit.name"]
+        XCTAssertTrue(editName.waitForExistence(timeout: 10), "edit sheet did not open")
+        replaceText(in: editName, with: "Road Mix Two", placeholder: "Name")
+        let done = app.buttons["playlistEdit.done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 5), "Done missing")
+        done.tap()
+        XCTAssertTrue(waitUntil(timeout: 15) { !editName.exists }, "the edit sheet stayed open")
+
+        // Delete it from the page menu.
+        app.buttons["page.more"].tap()
+        let delete = app.buttons["Delete Playlist"]
+        XCTAssertTrue(delete.waitForExistence(timeout: 5), "Delete Playlist missing")
+        delete.tap()
+        let confirm = app.buttons["playlist.confirmDelete"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5), "delete question missing")
+        confirm.tap()
+        XCTAssertTrue(
+            waitUntil(timeout: 20) {
+                !self.app.buttons.matching(NSPredicate(format: "label CONTAINS 'Road Mix'")).firstMatch.exists
+            },
+            "Road Mix was still listed after deleting it"
+        )
+    }
+
     private func runProxyFlow(address: String, name: String, user: String, password: String) {
         connect(to: address)
         let outcome = waitForSignInOrCertificate(timeout: 30)

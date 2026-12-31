@@ -10,7 +10,9 @@ struct PlaylistsScreen: View {
     /// The signed-in session.
     let session: SessionModel
 
+    @Environment(Router.self) private var router
     @State private var part: LibraryPart<[Playlist]>
+    @State private var showNewForm = false
 
     /// Creates the screen and its part.
     init(session: SessionModel) {
@@ -33,6 +35,15 @@ struct PlaylistsScreen: View {
                     } icon: {
                         Image(systemName: "music.note.list")
                     }
+                } description: {
+                    Text("Playlists you create show up here.", bundle: #bundle)
+                } actions: {
+                    Button {
+                        showNewForm = true
+                    } label: {
+                        Text("New Playlist", bundle: #bundle)
+                    }
+                    .accessibilityIdentifier("playlists.newEmpty")
                 }
             } else {
                 List {
@@ -49,7 +60,7 @@ struct PlaylistsScreen: View {
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(playlist.name)
                                             .lineLimit(1)
-                                        Text(verbatim: songCountText(playlist.songCount))
+                                        Text(verbatim: subtitleText(playlist))
                                             .font(.subheadline)
                                             .foregroundStyle(.secondary)
                                             .lineLimit(1)
@@ -66,7 +77,40 @@ struct PlaylistsScreen: View {
         }
         .navigationTitle(Text("Playlists", bundle: #bundle))
         .navigationBarTitleDisplayMode(.large)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    showNewForm = true
+                } label: {
+                    Image(systemName: "plus")
+                }
+                .accessibilityLabel(Text("New Playlist", bundle: #bundle))
+                .accessibilityIdentifier("playlists.new")
+            }
+        }
+        .sheet(isPresented: $showNewForm) {
+            NewPlaylistForm(session: session) { playlist in
+                router.open(.playlist(playlist.id))
+            }
+        }
         .connectionStatus(session)
+    }
+
+    /// The second line of one playlist row: the song count, or who owns a
+    /// shared playlist of someone else.
+    ///
+    /// - Parameter playlist: The playlist.
+    /// - Returns: The subtitle text.
+    private func subtitleText(_ playlist: Playlist) -> String {
+        if !playlist.owner.isEmpty, !session.owns(playlist) {
+            let count = songCountText(playlist.songCount)
+            return String(
+                format: String(localized: "By %@ - %@", bundle: #bundle),
+                playlist.owner,
+                count
+            )
+        }
+        return songCountText(playlist.songCount)
     }
 
     /// The song count text.

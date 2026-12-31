@@ -21,6 +21,26 @@ public struct Playlist: Codable, Hashable, Sendable, Identifiable {
     public let generatedBy: String?
     /// When a generated playlist is refreshed, when the server states one.
     public let expiresAt: Date?
+    /// The owner's username; empty when unknown.
+    public let owner: String
+    /// Whether the playlist is shared with everyone on the server.
+    public let isPublic: Bool
+    /// Whether a generated playlist expires at its next refresh.
+    public let isTemporary: Bool
+
+    /// The longest playlist name the server accepts, in UTF-8 bytes.
+    public static let maximumNameBytes = 255
+
+    /// Whether a playlist name can be saved: not empty after trimming, and at
+    /// most `maximumNameBytes` UTF-8 bytes.
+    ///
+    /// - Parameter name: The typed name.
+    /// - Returns: True when the server accepts the name.
+    public static func isValidName(_ name: String) -> Bool {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        return trimmed.utf8.count <= maximumNameBytes
+    }
 
     /// Creates a playlist.
     ///
@@ -33,6 +53,9 @@ public struct Playlist: Codable, Hashable, Sendable, Identifiable {
     ///   - covers: Up to eight cover client ids.
     ///   - generatedBy: The service that generated the playlist, when any.
     ///   - expiresAt: When the generated playlist is refreshed, when known.
+    ///   - owner: The owner's username; empty when unknown.
+    ///   - isPublic: Whether the playlist is shared on the server.
+    ///   - isTemporary: Whether a generated playlist expires.
     public init(
         id: String,
         name: String,
@@ -41,7 +64,10 @@ public struct Playlist: Codable, Hashable, Sendable, Identifiable {
         changed: String = "",
         covers: [String] = [],
         generatedBy: String? = nil,
-        expiresAt: Date? = nil
+        expiresAt: Date? = nil,
+        owner: String = "",
+        isPublic: Bool = false,
+        isTemporary: Bool = false
     ) {
         self.id = id
         self.name = name
@@ -51,6 +77,9 @@ public struct Playlist: Codable, Hashable, Sendable, Identifiable {
         self.covers = covers
         self.generatedBy = generatedBy
         self.expiresAt = expiresAt
+        self.owner = owner
+        self.isPublic = isPublic
+        self.isTemporary = isTemporary
     }
 }
 

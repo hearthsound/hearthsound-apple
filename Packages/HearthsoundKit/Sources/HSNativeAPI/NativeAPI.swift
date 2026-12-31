@@ -991,6 +991,100 @@ package struct NativeAPI: Sendable {
         return Station(seed: seed, title: view.title, subtitle: view.subtitle, covers: view.covers)
     }
 
+    /// Adds every song of a collection to a playlist.
+    ///
+    /// - Parameters:
+    ///   - id: The playlist's client id.
+    ///   - collection: The collection to append: an album, an artist or a playlist.
+    /// - Throws: `HSError` when the request fails; `.notFound` for an artist not in the caller's library.
+    package func addToPlaylist(id: String, collection: SongCollection) async throws {
+        let context = NativeCallContext()
+        do {
+            let output = try await NativeCallContextKey.$current.withValue(context) {
+                try await client.addPlaylistTracks(
+                    path: .init(id: id),
+                    body: .json(.init(source: collection.key))
+                )
+            }
+            switch output {
+            case .ok:
+                return
+            case .badRequest(let response):
+                let problem = try? response.body.applicationProblemJson
+                throw NativeProblemMapping.error(
+                    status: 400, code: problem?.code, detail: problem?.detail, retryAfter: context.retryAfter
+                )
+            case .unauthorized(let response):
+                let problem = try? response.body.applicationProblemJson
+                throw NativeProblemMapping.error(
+                    status: 401, code: problem?.code, detail: problem?.detail, retryAfter: context.retryAfter
+                )
+            case .notFound(let response):
+                let problem = try? response.body.applicationProblemJson
+                throw NativeProblemMapping.error(
+                    status: 404, code: problem?.code, detail: problem?.detail, retryAfter: context.retryAfter
+                )
+            case .undocumented(let statusCode, let payload):
+                let error = await NativeProblemMapping.error(
+                    status: statusCode, payload: payload, retryAfter: context.retryAfter
+                )
+                throw error
+            }
+        } catch let error as HSError {
+            throw error
+        } catch {
+            if let error = NativeErrorUnwrap.hsError(from: error) { throw error }
+            throw HSError.decoding
+        }
+    }
+
+    /// Stores a playlist's new order in one request.
+    ///
+    /// - Parameters:
+    ///   - id: The playlist's client id.
+    ///   - order: The playlist's current zero-based positions, in their new order.
+    /// - Throws: `HSError` when the request fails; `.invalid` when the order is not a permutation.
+    package func reorderPlaylist(id: String, order: [Int]) async throws {
+        let context = NativeCallContext()
+        do {
+            let output = try await NativeCallContextKey.$current.withValue(context) {
+                try await client.reorderPlaylist(
+                    path: .init(id: id),
+                    body: .json(.init(order: order.map { Int32($0) }))
+                )
+            }
+            switch output {
+            case .noContent:
+                return
+            case .badRequest(let response):
+                let problem = try? response.body.applicationProblemJson
+                throw NativeProblemMapping.error(
+                    status: 400, code: problem?.code, detail: problem?.detail, retryAfter: context.retryAfter
+                )
+            case .unauthorized(let response):
+                let problem = try? response.body.applicationProblemJson
+                throw NativeProblemMapping.error(
+                    status: 401, code: problem?.code, detail: problem?.detail, retryAfter: context.retryAfter
+                )
+            case .notFound(let response):
+                let problem = try? response.body.applicationProblemJson
+                throw NativeProblemMapping.error(
+                    status: 404, code: problem?.code, detail: problem?.detail, retryAfter: context.retryAfter
+                )
+            case .undocumented(let statusCode, let payload):
+                let error = await NativeProblemMapping.error(
+                    status: statusCode, payload: payload, retryAfter: context.retryAfter
+                )
+                throw error
+            }
+        } catch let error as HSError {
+            throw error
+        } catch {
+            if let error = NativeErrorUnwrap.hsError(from: error) { throw error }
+            throw HSError.decoding
+        }
+    }
+
     /// Fetches the image of an entity at a requested size.
     ///
     /// The generated image operation returns no body, so this goes through

@@ -114,6 +114,8 @@ struct SongRow: View {
     var showsLibraryMark = false
     /// Whether the row brings a list row's insets and background itself, on pages that are not a list.
     var isPageRow = false
+    /// Removes the song from the playlist whose page this is, when any.
+    var onRemove: (() -> Void)?
     /// The action for tapping the row.
     let onPlay: () -> Void
 
@@ -183,7 +185,8 @@ struct SongRow: View {
             inLibrary: song.inLibrary,
             albumID: song.albumID,
             artistID: song.artists.first?.id,
-            song: song
+            song: song,
+            onRemove: onRemove
         )
     }
 

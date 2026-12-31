@@ -1099,6 +1099,7 @@ public final class PlaybackController: MediaCommandHandling {
         guard queue.currentIndex != nil, !queue.isEmpty else {
             return
         }
+        cancelStationStart()
         switch phase {
         case .paused:
             resume()

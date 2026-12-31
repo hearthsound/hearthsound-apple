@@ -65,6 +65,40 @@ struct LibraryPartTests {
         continuation.finish()
     }
 
+    /// A stored value that vanishes refreshes the part, so a page removed
+    /// elsewhere ends in not found instead of waiting forever.
+    @MainActor
+    @Test func vanishedValueRefreshesToNotFound() async throws {
+        let (stream, continuation) = AsyncStream<String?>.makeStream()
+        let clock = ManualClock()
+        let result = Locked<HSError?>(nil)
+        let refreshes = Locked(0)
+        let part = LibraryPart<String>(
+            clock: clock,
+            stream: { stream },
+            refresh: {
+                refreshes.update { $0 += 1 }
+                return result.get()
+            }
+        )
+        let task = Task { await part.follow() }
+        continuation.yield("A")
+        await poll {
+            if case .content("A") = part.phase { return true }
+            return false
+        }
+        await poll { refreshes.get() >= 1 }
+        result.set(.notFound)
+        continuation.yield(nil)
+        await poll {
+            if case .notFound = part.phase { return true }
+            return false
+        }
+        #expect(refreshes.get() >= 2)
+        task.cancel()
+        continuation.finish()
+    }
+
     /// Without a stored value, an ordinary error leaves the failed phase and
     /// a successful refresh leaves loading.
     @MainActor

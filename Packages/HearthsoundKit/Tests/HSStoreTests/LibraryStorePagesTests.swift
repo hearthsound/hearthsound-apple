@@ -251,6 +251,43 @@ struct LibraryStorePagesTests {
         )
     }
 
+    /// Checks that the v5 migration adds playlist ownership with safe defaults,
+    /// and that the columns round-trip afterwards.
+    @Test func migrationToV5AddsPlaylistColumns() async throws {
+        let directory = try makeSupportDirectory()
+        do {
+            let old = LibraryStore(accountID: "acct-1", supportDirectory: directory, log: quietLog())
+            await old.replacePlaylists([
+                Playlist(id: "pl_1", name: "Mix", owner: "admin", isPublic: true, isTemporary: true),
+            ])
+        }
+        let file = directory
+            .appendingPathComponent("accounts", isDirectory: true)
+            .appendingPathComponent("acct-1", isDirectory: true)
+            .appendingPathComponent("library.sqlite")
+        try sql(
+            "ALTER TABLE playlist DROP COLUMN owner; ALTER TABLE playlist DROP COLUMN isPublic; ALTER TABLE playlist DROP COLUMN isTemporary; DELETE FROM grdb_migrations WHERE identifier = 'v5';",
+            at: file.path
+        )
+
+        let store = LibraryStore(accountID: "acct-1", supportDirectory: directory, log: quietLog())
+        defer { store.erase() }
+        let migrated = try #require(store.storedPlaylists()?.first)
+        #expect(migrated.owner == "")
+        #expect(migrated.isPublic == false)
+        #expect(migrated.isTemporary == false)
+
+        let updated = Playlist(
+            id: "pl_1",
+            name: "Mix",
+            owner: "sam",
+            isPublic: true,
+            isTemporary: true
+        )
+        await store.replacePlaylists([updated])
+        #expect(store.storedPlaylists()?.first == updated)
+    }
+
     /// Checks a page round trip, and that JSON that no longer decodes reads as
     /// nothing stored.
     @Test func pageRoundTripAndUndecodableJSON() async throws {
@@ -457,7 +494,7 @@ struct LibraryStorePagesTests {
         await store.replaceSongs([queueSong], in: .liked, revision: nil, keepsDetails: true)
         let kept = try #require(store.songs(in: .liked)?.first)
         #expect(kept.isExplicit == true)
-        #expect(kept.inLibrary == false)
+        #expect(kept.inLibrary == true)
         #expect(kept.feedback == Feedback(isLiked: true, isDisliked: false, rating: 3))
 
         await store.replaceSongs([queueSong], in: .liked, revision: nil, keepsDetails: false)

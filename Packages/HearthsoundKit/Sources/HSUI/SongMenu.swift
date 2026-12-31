@@ -22,6 +22,8 @@ struct SongMenu: View {
     var artistID: String?
     /// The song the menu belongs to, when it is one song; adds Play Next and Play Last.
     var song: Song?
+    /// Removes the song from the playlist whose menu this is, when any.
+    var onRemove: (() -> Void)?
 
     @Environment(Router.self) private var router
 
@@ -33,6 +35,26 @@ struct SongMenu: View {
             }
             .disabled(!session.isPlayable(song))
             StartRadioButton(session: session, seed: .track(song.id))
+            Button {
+                presentAddition(.song(song), router: router)
+            } label: {
+                Label {
+                    Text("Add to Playlist", bundle: #bundle)
+                } icon: {
+                    Image(systemName: "text.badge.plus")
+                }
+            }
+            if let onRemove {
+                Button(role: .destructive) {
+                    onRemove()
+                } label: {
+                    Label {
+                        Text("Remove from Playlist", bundle: #bundle)
+                    } icon: {
+                        Image(systemName: "minus.circle")
+                    }
+                }
+            }
             Divider()
         }
         Button {

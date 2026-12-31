@@ -461,21 +461,98 @@ package struct RestClient: Sendable {
     package func playlists() async throws -> [Playlist] {
         let body = try await send(connection.rest("getPlaylists", []))
         let rows = body.playlists?.playlist ?? []
-        return rows.compactMap { row in
-            guard let id = row.id else { return nil }
-            return Playlist(
-                id: id,
-                name: row.name ?? "",
-                songCount: row.songCount ?? 0,
-                duration: row.duration ?? 0,
-                changed: row.changed ?? "",
-                covers: row.hearthsound?.covers ?? [],
-                generatedBy: row.hearthsound?.generatedBy,
-                expiresAt: row.hearthsound?.expiresAt.map {
-                    Date(timeIntervalSince1970: Double($0) / 1000)
-                }
-            )
+        return rows.compactMap(Self.playlist(from:))
+    }
+
+    /// Maps a playlist row to the playlist model.
+    ///
+    /// - Parameter row: The REST row.
+    /// - Returns: The playlist, or nil without an id.
+    private static func playlist(from row: PlaylistRow) -> Playlist? {
+        guard let id = row.id else { return nil }
+        return Playlist(
+            id: id,
+            name: row.name ?? "",
+            songCount: row.songCount ?? 0,
+            duration: row.duration ?? 0,
+            changed: row.changed ?? "",
+            covers: row.hearthsound?.covers ?? [],
+            generatedBy: row.hearthsound?.generatedBy,
+            expiresAt: row.hearthsound?.expiresAt.map {
+                Date(timeIntervalSince1970: Double($0) / 1000)
+            },
+            owner: row.owner ?? "",
+            isPublic: row.public ?? false,
+            isTemporary: row.hearthsound?.temporary ?? false
+        )
+    }
+
+    /// Creates a playlist, optionally holding the given songs.
+    ///
+    /// - Parameters:
+    ///   - name: The playlist name, as typed.
+    ///   - songIDs: The songs the new playlist starts with.
+    /// - Returns: The created playlist.
+    /// - Throws: `HSError` when the request fails.
+    package func createPlaylist(name: String, songIDs: [String] = []) async throws -> Playlist {
+        var params: [(String, String)] = [("name", name)]
+        for songID in songIDs {
+            params.append(("songId", songID))
         }
+        let body = try await send(connection.rest("createPlaylist", params))
+        guard let row = body.playlist, let playlist = Self.playlist(from: row) else {
+            throw HSError.decoding
+        }
+        return playlist
+    }
+
+    /// Changes a playlist in one request: its name, its sharing, songs added
+    /// and songs removed.
+    ///
+    /// - Parameters:
+    ///   - id: The playlist's client id.
+    ///   - name: The new name, when it changes.
+    ///   - isPublic: The new sharing state, when it changes.
+    ///   - adding: Song ids to append, in order.
+    ///   - removing: Zero-based positions in the current playlist to remove.
+    /// - Throws: `HSError` when the request fails.
+    package func updatePlaylist(
+        id: String,
+        name: String? = nil,
+        isPublic: Bool? = nil,
+        adding: [String] = [],
+        removing: [Int] = []
+    ) async throws {
+        var params: [(String, String)] = [("playlistId", id)]
+        if let name {
+            params.append(("name", name))
+        }
+        if let isPublic {
+            params.append(("public", isPublic ? "true" : "false"))
+        }
+        for songID in adding {
+            params.append(("songIdToAdd", songID))
+        }
+        for index in removing {
+            params.append(("songIndexToRemove", String(index)))
+        }
+        _ = try await send(connection.rest("updatePlaylist", params))
+    }
+
+    /// Deletes a playlist.
+    ///
+    /// - Parameter id: The playlist's client id.
+    /// - Throws: `HSError` when the request fails.
+    package func deletePlaylist(id: String) async throws {
+        _ = try await send(connection.rest("deletePlaylist", [("id", id)]))
+    }
+
+    /// Keeps the playlist alive: a generated playlist still refreshes, but no longer expires.
+    ///
+    /// - Parameter id: The playlist's client id.
+    /// - Throws: `HSError` when the request fails.
+    package func keepPlaylist(id: String) async throws {
+        _ = try await send(connection.rest("hsSetPlaylistLifetime", [("playlistId", id), ("temporary", "false")]))
     }
 
     /// Reads one page of albums in a chosen order.
@@ -1070,6 +1147,7 @@ private struct SubsonicBody: Decodable {
     let acquisitions: AcquisitionContainer?
     let serverInfo: ServerInfoPayload?
     let playlists: PlaylistsContainer?
+    let playlist: PlaylistRow?
     let albumList2: AlbumListContainer?
     let artists: ArtistsContainer?
     let genres: GenresContainer?
@@ -1195,6 +1273,8 @@ private struct PlaylistRow: Decodable {
     let songCount: Int?
     let duration: Double?
     let changed: String?
+    let owner: String?
+    let `public`: Bool?
     let hearthsound: PlaylistVendorRow?
 }
 
@@ -1203,6 +1283,7 @@ private struct PlaylistVendorRow: Decodable {
     let covers: [String]?
     let generatedBy: String?
     let expiresAt: Int64?
+    let temporary: Bool?
 }
 
 /// The `albumList2` member of `getAlbumList2`.

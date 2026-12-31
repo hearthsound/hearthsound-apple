@@ -70,6 +70,7 @@ package final class LibrarySync {
     private let now: @Sendable () -> Date
     private var refreshTask: Task<Void, Never>?
     private var refreshPending = false
+    private var runningParts: [Part: Task<HSError?, Never>] = [:]
     private var libraryChangedTask: Task<Void, Never>?
     private var isStopped = false
     private var starredTask: Task<Result<(albums: [Album], artists: [Artist]), HSError>, Never>?
@@ -122,6 +123,7 @@ package final class LibrarySync {
         starredTask?.cancel()
         starredTask = nil
         starredToken = nil
+        runningParts = [:]
     }
 
     /// Fetches and stores one part of the library.
@@ -132,6 +134,25 @@ package final class LibrarySync {
     /// - Parameter part: The part to refresh.
     /// - Returns: The error that stopped the refresh, or nil on success.
     package func refresh(_ part: Part) async -> HSError? {
+        guard !isStopped else { return nil }
+        if let running = runningParts[part] {
+            return await running.value
+        }
+        let task = Task { @MainActor [weak self] () -> HSError? in
+            guard let self else { return nil }
+            let result = await self.performRefresh(part)
+            self.runningParts[part] = nil
+            return result
+        }
+        runningParts[part] = task
+        return await task.value
+    }
+
+    /// Fetches and stores one part without coalescing callers.
+    ///
+    /// - Parameter part: The part to refresh.
+    /// - Returns: The error that stopped the refresh, or nil on success.
+    private func performRefresh(_ part: Part) async -> HSError? {
         guard !isStopped else { return nil }
         switch part {
         case .playlists:
@@ -217,10 +238,7 @@ package final class LibrarySync {
         switch event {
         case .playlistChanged(let id):
             Task { [weak self] in
-                guard let self else { return }
-                let error = await self.refresh(.playlists)
-                guard !self.stops(error) else { return }
-                _ = await self.refresh(.songs(.playlist(id)))
+                _ = await self?.refreshPlaylist(id)
             }
         case .libraryChanged:
             scheduleLibraryChangedRefresh()
@@ -688,6 +706,24 @@ package final class LibrarySync {
     /// A stopped sync returns an empty list without a request.
     ///
     /// - Returns: The fetched playlists, or the mapped error.
+    /// Refreshes one playlist: one `getPlaylists` read, then its songs with
+    /// its change marker, or `.notFound` when the list no longer holds it.
+    ///
+    /// - Parameter id: The playlist's client id.
+    /// - Returns: The error, or nil on success.
+    package func refreshPlaylist(_ id: String) async -> HSError? {
+        guard !isStopped else { return nil }
+        switch await refreshPlaylists() {
+        case .failure(let error):
+            return error
+        case .success(let playlists):
+            guard let playlist = playlists.first(where: { $0.id == id }) else {
+                return .notFound
+            }
+            return await refreshSongs(.playlist(id), revision: playlist.changed)
+        }
+    }
+
     private func refreshPlaylists() async -> Result<[Playlist], HSError> {
         guard !isStopped else { return .success([]) }
         do {

@@ -70,6 +70,8 @@ package enum LibraryStreams {
 private final class Merger<A: Sendable, B: Sendable, C: Sendable> {
     private var first: A?
     private var second: B?
+    private var hasFirst = false
+    private var hasSecond = false
     private var firstEnded = false
     private var secondEnded = false
     private var finished = false
@@ -88,12 +90,20 @@ private final class Merger<A: Sendable, B: Sendable, C: Sendable> {
     /// Records a value from the first stream and yields the combined value.
     func setFirst(_ value: A?) {
         first = value
-        continuation.yield(transform(first, second))
+        hasFirst = true
+        yieldIfReady()
     }
 
     /// Records a value from the second stream and yields the combined value.
     func setSecond(_ value: B?) {
         second = value
+        hasSecond = true
+        yieldIfReady()
+    }
+
+    /// Yields the combined value once both streams delivered at least once.
+    private func yieldIfReady() {
+        guard hasFirst, hasSecond else { return }
         continuation.yield(transform(first, second))
     }
 

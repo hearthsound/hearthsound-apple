@@ -63,7 +63,7 @@ struct RadioScreen: View {
                     Task { await part.refresh() }
                 }
             case .content(let page):
-                if part.refreshError != nil, !hasAnything(page) {
+                if showsFailure(page) {
                     PartFailureView {
                         Task { await part.refresh() }
                     }
@@ -86,6 +86,19 @@ struct RadioScreen: View {
                 Task { await part.refresh() }
             }
         }
+    }
+
+    /// Whether the failure view takes the place of the content: a refresh
+    /// failed, nothing stored is shown, and a part has not been delivered yet.
+    ///
+    /// An empty tab that was stored stays empty when a refresh fails.
+    ///
+    /// - Parameter page: The parts delivered so far.
+    /// - Returns: True when the failure view is shown.
+    private func showsFailure(_ page: RadioPage) -> Bool {
+        guard part.refreshError != nil else { return false }
+        let missing = page.stations == nil || page.recent == nil || page.genres == nil
+        return missing && !hasAnything(page)
     }
 
     /// Whether any stored part has cards to show.
@@ -184,18 +197,10 @@ struct RadioScreen: View {
     ///   - stations: The station cards.
     /// - Returns: The shelf.
     private func stationShelf(title: String, route: Route, stations: [Station]) -> some View {
-        VStack(alignment: .leading, spacing: ShelfHeader.contentSpacing) {
-            ShelfHeader(title: title, route: route)
-            ScrollView(.horizontal) {
-                HStack(alignment: .top, spacing: 12) {
-                    ForEach(stations) { station in
-                        StationCard(session: session, station: station)
-                    }
-                }
-                .padding(.horizontal)
+        Shelf(title: title, route: route) {
+            ForEach(stations) { station in
+                StationCard(session: session, station: station)
             }
-            .contentMargins(.vertical, 0, for: .scrollContent)
-            .scrollIndicators(.hidden)
         }
     }
 
@@ -206,7 +211,7 @@ struct RadioScreen: View {
     private func genresSection(_ genres: [Genre]) -> some View {
         VStack(alignment: .leading, spacing: ShelfHeader.contentSpacing) {
             ShelfHeader(title: String(localized: "Genres", bundle: #bundle))
-            VStack(spacing: 0) {
+            LazyVStack(spacing: 0) {
                 ForEach(genres, id: \.name) { genre in
                     GenreStationRow(session: session, genre: genre)
                 }
