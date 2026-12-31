@@ -102,16 +102,14 @@ struct SearchListScreen: View {
         return ScrollView {
             LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
                 ForEach(Array(model.albums.enumerated()), id: \.element.id) { index, album in
-                    CardLink(to: Route.album(album.id)) {
-                        AlbumCard(
-                            album: album,
-                            title: labels.titles[album.id] ?? album.title,
-                            subtitle: labels.subtitles[album.id] ?? album.artistLine,
-                            loader: session.artwork,
-                            width: nil,
-                            showsLibraryMark: true
-                        )
-                    }
+                    AlbumCardLink(
+                        session: session,
+                        album: album,
+                        title: labels.titles[album.id] ?? album.title,
+                        subtitle: labels.subtitles[album.id] ?? album.artistLine,
+                        width: nil,
+                        showsLibraryMark: true
+                    )
                     .task {
                         if index == model.albums.count - 1 {
                             await model.loadNextIfNeeded()
@@ -137,14 +135,12 @@ struct SearchListScreen: View {
         return ScrollView {
             LazyVGrid(columns: columns, alignment: .center, spacing: 16) {
                 ForEach(Array(model.artists.enumerated()), id: \.element.id) { index, artist in
-                    CardLink(to: Route.artist(artist.id)) {
-                        ArtistCard(
-                            artist: artist,
-                            loader: session.artwork,
-                            width: nil,
-                            showsLibraryMark: true
-                        )
-                    }
+                    ArtistCardLink(
+                        session: session,
+                        artist: artist,
+                        width: nil,
+                        showsLibraryMark: true
+                    )
                     .task {
                         if index == model.artists.count - 1 {
                             await model.loadNextIfNeeded()

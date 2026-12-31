@@ -152,15 +152,13 @@ private struct AlbumContent: View {
                 Section {
                     Shelf(title: moreTitle, route: artistRoute) {
                         ForEach(more) { album in
-                            CardLink(to: Route.album(album.id)) {
-                                AlbumCard(
-                                    album: album,
-                                    title: album.title,
-                                    subtitle: album.artistLine,
-                                    loader: session.artwork,
-                                    showsLibraryMark: true
-                                )
-                            }
+                            AlbumCardLink(
+                                session: session,
+                                album: album,
+                                title: album.title,
+                                subtitle: album.artistLine,
+                                showsLibraryMark: true
+                            )
                         }
                     }
                     .listRowInsets(EdgeInsets())

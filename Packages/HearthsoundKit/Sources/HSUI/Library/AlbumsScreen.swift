@@ -171,16 +171,13 @@ private struct AlbumsOrderView: View {
         return ScrollView {
             LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
                 ForEach(albums) { album in
-                    CardLink(to: Route.album(album.id)) {
-                        AlbumCard(
-                            album: album,
-                            title: labels.titles[album.id] ?? album.title,
-                            subtitle: labels.subtitles[album.id] ?? album.artistLine,
-                            loader: session.artwork,
-                            width: nil,
-                            showsLibraryMark: false
-                        )
-                    }
+                    AlbumCardLink(
+                        session: session,
+                        album: album,
+                        title: labels.titles[album.id] ?? album.title,
+                        subtitle: labels.subtitles[album.id] ?? album.artistLine,
+                        width: nil
+                    )
                 }
             }
             .padding(.horizontal)

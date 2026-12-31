@@ -121,15 +121,13 @@ struct SearchScreen: View {
                         route: .search(.albums, query)
                     ) {
                         ForEach(albums) { album in
-                            CardLink(to: Route.album(album.id)) {
-                                AlbumCard(
-                                    album: album,
-                                    title: labels.titles[album.id] ?? album.title,
-                                    subtitle: labels.subtitles[album.id] ?? album.artistLine,
-                                    loader: session.artwork,
-                                    showsLibraryMark: true
-                                )
-                            }
+                            AlbumCardLink(
+                                session: session,
+                                album: album,
+                                title: labels.titles[album.id] ?? album.title,
+                                subtitle: labels.subtitles[album.id] ?? album.artistLine,
+                                showsLibraryMark: true
+                            )
                         }
                     }
                     .listRowInsets(EdgeInsets())
@@ -143,13 +141,11 @@ struct SearchScreen: View {
                         route: .search(.artists, query)
                     ) {
                         ForEach(artists) { artist in
-                            CardLink(to: Route.artist(artist.id)) {
-                                ArtistCard(
-                                    artist: artist,
-                                    loader: session.artwork,
-                                    showsLibraryMark: true
-                                )
-                            }
+                            ArtistCardLink(
+                                session: session,
+                                artist: artist,
+                                showsLibraryMark: true
+                            )
                         }
                     }
                     .listRowInsets(EdgeInsets())

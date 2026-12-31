@@ -165,26 +165,20 @@ private struct ShelfCards: View {
         ForEach(items) { item in
             switch item {
             case .album(let album):
-                CardLink(to: Route.album(album.id)) {
-                    AlbumCard(
-                        album: album,
-                        title: labels.titles[album.id] ?? album.title,
-                        subtitle: labels.subtitles[album.id] ?? album.artistLine,
-                        loader: session.artwork
-                    )
-                }
+                AlbumCardLink(
+                    session: session,
+                    album: album,
+                    title: labels.titles[album.id] ?? album.title,
+                    subtitle: labels.subtitles[album.id] ?? album.artistLine
+                )
             case .artist(let artist):
-                CardLink(to: Route.artist(artist.id)) {
-                    ArtistCard(
-                        artist: artist,
-                        loader: session.artwork,
-                        reservesSubtitle: mixesKinds
-                    )
-                }
+                ArtistCardLink(
+                    session: session,
+                    artist: artist,
+                    reservesSubtitle: mixesKinds
+                )
             case .playlist(let playlist):
-                CardLink(to: Route.playlist(playlist.id)) {
-                    PlaylistCard(playlist: playlist, loader: session.artwork)
-                }
+                PlaylistCardLink(session: session, playlist: playlist)
             }
         }
     }

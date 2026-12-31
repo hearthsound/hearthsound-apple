@@ -99,14 +99,12 @@ struct LikedScreen: View {
                         route: .likedAlbums
                     ) {
                         ForEach(page.albums) { album in
-                            CardLink(to: Route.album(album.id)) {
-                                AlbumCard(
-                                    album: album,
-                                    title: labels.titles[album.id] ?? album.title,
-                                    subtitle: labels.subtitles[album.id] ?? album.artistLine,
-                                    loader: session.artwork
-                                )
-                            }
+                            AlbumCardLink(
+                                session: session,
+                                album: album,
+                                title: labels.titles[album.id] ?? album.title,
+                                subtitle: labels.subtitles[album.id] ?? album.artistLine
+                            )
                         }
                     }
                     .listRowInsets(EdgeInsets())
@@ -120,9 +118,7 @@ struct LikedScreen: View {
                         route: .likedArtists
                     ) {
                         ForEach(page.artists) { artist in
-                            CardLink(to: Route.artist(artist.id)) {
-                                ArtistCard(artist: artist, loader: session.artwork)
-                            }
+                            ArtistCardLink(session: session, artist: artist)
                         }
                     }
                     .listRowInsets(EdgeInsets())
@@ -297,16 +293,14 @@ struct AlbumGridCells: View {
         ]
         LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
             ForEach(albums) { album in
-                CardLink(to: Route.album(album.id)) {
-                    AlbumCard(
-                        album: album,
-                        title: labels.titles[album.id] ?? album.title,
-                        subtitle: labels.subtitles[album.id] ?? subtitle(album),
-                        loader: session.artwork,
-                        width: nil,
-                        showsLibraryMark: showsLibraryMark
-                    )
-                }
+                AlbumCardLink(
+                    session: session,
+                    album: album,
+                    title: labels.titles[album.id] ?? album.title,
+                    subtitle: labels.subtitles[album.id] ?? subtitle(album),
+                    width: nil,
+                    showsLibraryMark: showsLibraryMark
+                )
             }
         }
     }
@@ -331,14 +325,12 @@ struct ArtistGrid: View {
         ScrollView {
             LazyVGrid(columns: columns, alignment: .center, spacing: 16) {
                 ForEach(artists) { artist in
-                    CardLink(to: Route.artist(artist.id)) {
-                        ArtistCard(
-                            artist: artist,
-                            loader: session.artwork,
-                            width: nil,
-                            showsLibraryMark: showsLibraryMark
-                        )
-                    }
+                    ArtistCardLink(
+                        session: session,
+                        artist: artist,
+                        width: nil,
+                        showsLibraryMark: showsLibraryMark
+                    )
                 }
             }
             .padding(.horizontal)
