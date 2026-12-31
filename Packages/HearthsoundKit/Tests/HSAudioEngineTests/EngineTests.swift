@@ -209,15 +209,16 @@ final class EngineTests: XCTestCase {
         let flushes = await output.flushCount
         XCTAssertEqual(flushes, 2)
 
+        await waitUntil { clock.pendingSleepers > 0 }
         clock.advance(by: .seconds(0.25))
         let position = await log.waitForPosition(atLeast: 1.6)
         XCTAssertNotNil(position)
         let latest = await log.latestPosition()?.value ?? -1
         XCTAssertEqual(latest, 1.75, accuracy: 0.1)
 
-        clock.advance(by: .seconds(1.3))
-        let ended = await log.waitForKind(.ended)
-        XCTAssertNotNil(ended, "engine never ended after linear seek")
+        // Decoding from the start up to the target can still be running: the engine then buffers and goes on, so time has to keep moving.
+        let ended = await advanceClock(clock, until: { await log.count(where: { $0.kind == .ended }) >= 1 })
+        XCTAssertTrue(ended, "engine never ended after linear seek")
         await engine.stop()
     }
 
