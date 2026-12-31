@@ -16,6 +16,7 @@ struct ConnectView: View {
     let model: ConnectModel
 
     @Environment(\.openURL) private var openURL
+    @FocusState private var isAddressFocused: Bool
 
     /// The screen switches to Sign In once the server is accepted.
     var body: some View {
@@ -52,46 +53,49 @@ struct ConnectView: View {
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .keyboardType(.URL)
+                .focused($isAddressFocused)
+                .submitLabel(.go)
+                .onSubmit { connect() }
                 .accessibilityIdentifier("connect.address")
-                AccentButton(Text("Connect", bundle: #bundle)) {
-                    model.connect()
-                }
-                .accessibilityIdentifier("connect.button")
-                .disabled(
-                    model.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        || model.phase == .probing
-                )
             } footer: {
                 Text("Enter your server's address on your local network.", bundle: #bundle)
-            }
-            if model.phase == .probing {
-                Section {
-                    HStack(spacing: 8) {
-                        ProgressView()
-                        Text("Connecting...", bundle: #bundle)
-                            .foregroundStyle(.secondary)
-                    }
-                }
             }
             if case .failed(let message) = model.phase {
                 Section {
                     Text(message.text)
                         .foregroundStyle(.red)
-                    if message == .localNetworkDenied {
-                        Button {
-                            openSettings()
-                        } label: {
-                            Text("Open Settings", bundle: #bundle)
-                        }
-                    }
                 }
             }
-            if model.phase == .needsSetup, let address = model.needsSetupAddress {
+            if model.phase == .needsSetup {
                 Section {
                     Text("This server is not set up yet", bundle: #bundle)
+                }
+            }
+        }
+        .formActions {
+            AccentButton(
+                Text(model.phase == .probing ? "Connecting..." : "Connect", bundle: #bundle),
+                isBusy: model.phase == .probing
+            ) {
+                connect()
+            }
+            .primaryPill()
+            .accessibilityIdentifier("connect.button")
+            .disabled(!canConnect)
+            if !isAddressFocused {
+                if case .failed(let message) = model.phase, message == .localNetworkDenied {
+                    Button {
+                        openSettings()
+                    } label: {
+                        Text("Open Settings", bundle: #bundle)
+                    }
+                    .secondaryPill()
+                }
+                if model.phase == .needsSetup, let address = model.needsSetupAddress {
                     Link(destination: address) {
                         Text("Open Server Setup", bundle: #bundle)
                     }
+                    .secondaryPill()
                 }
             }
         }
@@ -123,6 +127,19 @@ struct ConnectView: View {
                 bundle: #bundle
             )
         }
+    }
+
+    /// Whether Connect may start a probe.
+    private var canConnect: Bool {
+        !model.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && model.phase != .probing
+    }
+
+    /// Starts a probe from the button or the Return key, unless the button is disabled.
+    private func connect() {
+        guard canConnect else { return }
+        isAddressFocused = false
+        model.connect()
     }
 
     /// Whether the certificate sheet is shown.
@@ -206,17 +223,19 @@ struct CertificateSheet: View {
                 } footer: {
                     Text("Compare this fingerprint with the one shown by your server before trusting it.", bundle: #bundle)
                 }
-                Section {
-                    AccentButton(Text("Trust", bundle: #bundle)) {
-                        onTrust()
-                    }
-                    .accessibilityIdentifier("certificate.trust")
-                    Button(role: .cancel) {
-                        onCancel()
-                    } label: {
-                        Text("Cancel", bundle: #bundle)
-                    }
+            }
+            .formActions {
+                AccentButton(Text("Trust", bundle: #bundle)) {
+                    onTrust()
                 }
+                .primaryPill()
+                .accessibilityIdentifier("certificate.trust")
+                Button(role: .cancel) {
+                    onCancel()
+                } label: {
+                    Text("Cancel", bundle: #bundle)
+                }
+                .secondaryPill()
             }
             .navigationTitle(Text("Certificate", bundle: #bundle))
             .navigationBarTitleDisplayMode(.inline)

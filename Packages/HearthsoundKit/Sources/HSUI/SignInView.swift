@@ -13,6 +13,15 @@ struct SignInView: View {
     /// The optional cancel action for the re-authentication sheet.
     let onCancel: (() -> Void)?
 
+    /// The field with the keyboard focus.
+    private enum Field: Hashable {
+        case username
+        case password
+        case apiKey
+    }
+
+    @FocusState private var focus: Field?
+
     /// The sign-in form.
     var body: some View {
         Form {
@@ -38,22 +47,10 @@ struct SignInView: View {
                     }
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
+                    .focused($focus, equals: .apiKey)
+                    .submitLabel(.go)
+                    .onSubmit { submit() }
                     .accessibilityIdentifier("signin.apiKey")
-                    AccentButton(Text("Sign In", bundle: #bundle)) {
-                        model.signInWithAPIKey()
-                    }
-                    .disabled(!model.canSubmit)
-                    .accessibilityIdentifier("signin.button")
-                    if model.isSubmitting {
-                        ProgressView()
-                    }
-                }
-                Section {
-                    Button {
-                        model.useAPIKey(false)
-                    } label: {
-                        Text("Use Username and Password", bundle: #bundle)
-                    }
                 }
             } else {
                 Section {
@@ -66,6 +63,9 @@ struct SignInView: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .textContentType(.username)
+                    .focused($focus, equals: .username)
+                    .submitLabel(model.password.isEmpty ? .next : .go)
+                    .onSubmit { submit() }
                     .accessibilityIdentifier("signin.username")
                     SecureField(
                         text: $model.password,
@@ -74,28 +74,48 @@ struct SignInView: View {
                         Text("Password", bundle: #bundle)
                     }
                     .textContentType(.password)
+                    .focused($focus, equals: .password)
+                    .submitLabel(
+                        model.username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            ? .next
+                            : .go
+                    )
+                    .onSubmit { submit() }
                     .accessibilityIdentifier("signin.password")
-                    AccentButton(Text("Sign In", bundle: #bundle)) {
-                        model.signIn()
-                    }
-                    .disabled(!model.canSubmit)
-                    .accessibilityIdentifier("signin.button")
-                    if model.isSubmitting {
-                        ProgressView()
-                    }
-                }
-                Section {
-                    Button {
-                        model.useAPIKey(true)
-                    } label: {
-                        Text("Use an API Key Instead", bundle: #bundle)
-                    }
                 }
             }
             if let error = model.error {
                 Section {
                     Text(error.text)
                         .foregroundStyle(.red)
+                }
+            }
+        }
+        .formActions {
+            AccentButton(
+                Text("Sign In", bundle: #bundle),
+                isBusy: model.isSubmitting
+            ) {
+                submit()
+            }
+            .primaryPill()
+            .disabled(!model.canSubmit)
+            .accessibilityIdentifier("signin.button")
+            if focus == nil {
+                if model.isUsingAPIKey {
+                    Button {
+                        model.useAPIKey(false)
+                    } label: {
+                        Text("Use Username and Password", bundle: #bundle)
+                    }
+                    .secondaryPill()
+                } else {
+                    Button {
+                        model.useAPIKey(true)
+                    } label: {
+                        Text("Use an API Key Instead", bundle: #bundle)
+                    }
+                    .secondaryPill()
                 }
             }
         }
@@ -111,5 +131,30 @@ struct SignInView: View {
                 }
             }
         }
+    }
+
+    /// Handles the Return key and the Sign In button: moves the focus to the
+    /// first empty field of the current form, or submits when every field is filled.
+    private func submit() {
+        guard !model.isSubmitting else { return }
+        if model.isUsingAPIKey {
+            if model.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                focus = .apiKey
+                return
+            }
+            focus = nil
+            model.signInWithAPIKey()
+            return
+        }
+        if model.username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            focus = .username
+            return
+        }
+        if model.password.isEmpty {
+            focus = .password
+            return
+        }
+        focus = nil
+        model.signIn()
     }
 }

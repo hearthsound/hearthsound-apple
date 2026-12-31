@@ -76,20 +76,22 @@ struct AccountView: View {
                 } header: {
                     Text("Storage", bundle: #bundle)
                 }
-                Section {
-                    Button(role: .destructive) {
-                        confirmingSignOut = true
-                    } label: {
-                        HStack(spacing: 8) {
-                            Text("Sign Out", bundle: #bundle)
-                            if session.isSigningOut {
-                                ProgressView()
-                            }
+            }
+            .formActions {
+                Button(role: .destructive) {
+                    confirmingSignOut = true
+                } label: {
+                    HStack(spacing: 8) {
+                        Text("Sign Out", bundle: #bundle)
+                        if session.isSigningOut {
+                            ProgressView()
                         }
                     }
-                    .disabled(session.isSigningOut)
-                    .accessibilityIdentifier("account.signOut")
                 }
+                .secondaryPill()
+                .tint(.red)
+                .disabled(session.isSigningOut)
+                .accessibilityIdentifier("account.signOut")
             }
             .navigationTitle(Text("Settings", bundle: #bundle))
             .task {
