@@ -568,7 +568,8 @@ struct StationTests {
 
         _ = await harness.controller.startStation(.track("tr_1"))
         await poll { harness.controller.queue.entries.count == 10 }
-        await poll { harness.library.setting(StoredQueue.self, key: QueueKeeper.queueKey)?.station != nil }
+        // The queue is stored once with the first five songs and again with the refill; the second one counts.
+        await poll { harness.library.setting(StoredQueue.self, key: QueueKeeper.queueKey)?.songs.count == 10 }
         let requestsBefore = stub.startBodies.get().count + stub.trackBodies.get().count
 
         let (second, engine) = restoredController(harness)
