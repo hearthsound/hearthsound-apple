@@ -89,7 +89,6 @@ private struct ArtistContent: View {
     @Binding var playError: HSError?
 
     @State private var topSongs: [Song] = []
-    @State private var biographyExpanded = false
 
     @Environment(Router.self) private var router
 
@@ -135,19 +134,7 @@ private struct ArtistContent: View {
             }
             if !biography.isEmpty {
                 Section {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(verbatim: biography)
-                            .font(.subheadline)
-                            .lineLimit(biographyExpanded ? nil : 4)
-                        if !biographyExpanded {
-                            Button {
-                                biographyExpanded = true
-                            } label: {
-                                Text("More", bundle: #bundle)
-                                    .font(.subheadline)
-                            }
-                        }
-                    }
+                    BiographyText(text: biography)
                 }
                 .listSectionSeparator(.hidden)
             }
@@ -264,4 +251,51 @@ private struct ArtistContent: View {
             playError = await session.play(.artist(detail.id), shuffled: shuffled)
         }
     }
+
+
+/// The artist biography, cut at four lines with a More button only when text
+/// is left over.
+private struct BiographyText: View {
+    /// The biography text.
+    let text: String
+
+    @State private var isExpanded = false
+    @State private var shownHeight: CGFloat = 0
+    @State private var fullHeight: CGFloat = 0
+
+    /// The shown text and, when it is cut off, the More button.
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(verbatim: text)
+                .font(.subheadline)
+                .lineLimit(isExpanded ? nil : 4)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .onGeometryChange(for: CGFloat.self) { geometry in
+                    geometry.size.height
+                } action: { height in
+                    shownHeight = height
+                }
+                .background(alignment: .top) {
+                    Text(verbatim: text)
+                        .font(.subheadline)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .hidden()
+                        .accessibilityHidden(true)
+                        .onGeometryChange(for: CGFloat.self) { geometry in
+                            geometry.size.height
+                        } action: { height in
+                            fullHeight = height
+                        }
+                }
+            if !isExpanded, fullHeight > shownHeight + 1 {
+                Button {
+                    isExpanded = true
+                } label: {
+                    Text("More", bundle: #bundle)
+                        .font(.subheadline)
+                }
+            }
+        }
+    }
+}
 }
