@@ -105,6 +105,7 @@ struct AutoplayTests {
         #expect(plan.get().startBodies.isEmpty)
 
         harness.controller.next()
+        await poll { harness.engine.loadRecords.count == 2 }
         await poll { plan.get().startBodies.count == 1 }
         await poll { harness.controller.station != nil }
         let body = try #require(plan.get().startBodies.first)
