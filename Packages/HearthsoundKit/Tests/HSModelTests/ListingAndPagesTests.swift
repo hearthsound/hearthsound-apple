@@ -207,6 +207,19 @@ struct HomeLayoutTests {
         #expect(layout.hidden == ["most-played"])
     }
 
+    /// A stored layout from before stations gains Recommended Stations, third
+    /// in the default order.
+    @Test func storedLayoutGainsRecommendedStations() throws {
+        let raw = #"{"v":1,"order":["recently-played","recommended-albums","recently-added"],"hidden":[]}"#
+        let layout = try JSONDecoder().decode(HomeLayout.self, from: Data(raw.utf8))
+        #expect(layout.order.contains(HomeSection.recommendedStations.rawValue))
+        #expect(layout.shownSections.contains(.recommendedStations))
+        let defaults = HomeSection.allCases.map(\.rawValue)
+        #expect(defaults[2] == HomeSection.recommendedStations.rawValue)
+        #expect(HomeSection.recommendedStations.kind == .station)
+        #expect(HomeSection.recommendedStations.isDiscovery)
+    }
+
     /// An empty hidden list is kept: turning every default off holds.
     @Test func emptyHiddenIsKept() throws {
         let raw = #"{"v":1,"order":[],"hidden":[]}"#

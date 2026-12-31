@@ -376,6 +376,46 @@ struct CarContentBuilderTests {
         #expect(editableBlock == [true])
     }
 
+    /// Stations never appear on the car's Home, and a history of stations alone
+    /// says nothing was played.
+    @Test func stationsAreNotOnHome() {
+        let station = RecentItem(
+            kind: .station,
+            itemID: "genre:rock",
+            title: "Rock Radio",
+            subtitle: "More",
+            playedAt: Date(timeIntervalSince1970: 400)
+        )
+        let album = RecentItem(
+            kind: .album,
+            itemID: "al_1",
+            title: "Album",
+            subtitle: "Band",
+            playedAt: Date(timeIntervalSince1970: 100)
+        )
+        let mixed = rows(CarContentBuilder.home([station, album], limits: limits))
+        #expect(mixed.map(\.id) == ["recent:album:al_1"])
+        #expect(CarContentBuilder.home([station], limits: limits).state == .empty(.nothingPlayedYet))
+    }
+
+    /// Hidden station entries waiting at the end of the queue are not in Up Next.
+    @Test func hiddenStationSongsAreNotInUpNext() {
+        let playing = song("tr_1")
+        let hidden = song("tr_a1")
+        let queue = PlaybackController.Queue(
+            entries: [
+                PlaybackController.QueueEntry(id: 1, song: playing, isStation: true, isRevealed: true),
+                PlaybackController.QueueEntry(id: 2, song: hidden, isStation: true, isRevealed: false),
+            ],
+            currentIndex: 0
+        )
+        let visible = CarPlaybackState.visibleSongs(in: queue)
+        #expect(visible.map(\.id) == ["tr_1"])
+        let state = CarPlaybackState(queue: visible, currentIndex: 0, currentSongID: "tr_1", canAcquire: true)
+        let content = CarContentBuilder.queue(playback: state, limits: limits)
+        #expect(content.state == .empty(.noSongs))
+    }
+
     /// Checks library rows, letter sections and the connection header.
     @Test func librarySectionsAndHeader() {
         let libraryRows = rows(CarContentBuilder.library(limits: limits))
