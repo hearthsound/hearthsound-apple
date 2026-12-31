@@ -21,6 +21,8 @@ struct HomeListScreen: View {
         case .recommendedAlbums, .recentlyAdded, .becauseYouListen, .mostPlayed,
              .highestRated, .randomAlbums:
             HomeAlbumList(session: session, section: section)
+        case .recommendedStations:
+            HomeStationList(session: session)
         case .generatedPlaylists:
             GeneratedPlaylistsList(session: session)
         case .likedSongs:
@@ -121,16 +123,20 @@ private struct RecentList: View {
                 List {
                     Section {
                         ForEach(items) { item in
-                            NavigationLink(value: route(for: item)) {
-                                HStack(spacing: 12) {
-                                    artwork(for: item)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(item.title)
-                                            .lineLimit(1)
-                                        Text(verbatim: subtitle(for: item))
-                                            .font(.subheadline)
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(1)
+                            if item.kind == .station, let station = item.station {
+                                StationRow(session: session, station: station)
+                            } else {
+                                NavigationLink(value: route(for: item)) {
+                                    HStack(spacing: 12) {
+                                        artwork(for: item)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(item.title)
+                                                .lineLimit(1)
+                                            Text(verbatim: subtitle(for: item))
+                                                .font(.subheadline)
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                        }
                                     }
                                 }
                             }
@@ -168,7 +174,7 @@ private struct RecentList: View {
                 side: 44,
                 isCircle: true
             )
-        case .playlist:
+        case .playlist, .station:
             MosaicView(
                 covers: item.covers,
                 loader: session.artwork,
@@ -195,7 +201,75 @@ private struct RecentList: View {
             return .artist(item.itemID)
         case .playlist:
             return .playlist(item.itemID)
+        case .station:
+            return .homeList(.recentlyPlayed)
         }
+    }
+}
+
+/// The full grid of Recommended Stations, the same shelf Home shows.
+private struct HomeStationList: View {
+    let session: SessionModel
+    @State private var part: LibraryPart<HomeShelf>
+
+    /// Creates the list and its part, reading the shelf Home shows.
+    init(session: SessionModel) {
+        self.session = session
+        _part = State(initialValue: LibraryPart<HomeShelf>(
+            stream: { [library = session.library] in
+                library.page(HomeShelf.self, key: .home(.recommendedStations))
+            },
+            refresh: { [sync = session.sync] in
+                await sync.refresh(.home(.recommendedStations))
+            }
+        ))
+    }
+
+    /// The grid, or the empty state.
+    var body: some View {
+        PartView(session: session, part: part) { shelf in
+            let stations = shelf.items.compactMap { item -> Station? in
+                if case .station(let station) = item { return station }
+                return nil
+            }
+            if stations.isEmpty {
+                ContentUnavailableView {
+                    Label {
+                        Text("No Stations Yet", bundle: #bundle)
+                    } icon: {
+                        Image(systemName: "dot.radiowaves.left.and.right")
+                    }
+                } description: {
+                    Text("Stations built from what you listen to show up here.", bundle: #bundle)
+                }
+            } else {
+                stationGrid(stations)
+            }
+        }
+        .navigationTitle(Text(verbatim: HomeText.title(.recommendedStations)))
+        .navigationBarTitleDisplayMode(.inline)
+        .connectionStatus(session)
+    }
+
+    /// The two-column grid of station cards.
+    ///
+    /// - Parameter stations: The stations.
+    /// - Returns: The grid.
+    private func stationGrid(_ stations: [Station]) -> some View {
+        let columns = [
+            GridItem(.flexible(), spacing: 16, alignment: .top),
+            GridItem(.flexible(), spacing: 16, alignment: .top),
+        ]
+        return ScrollView {
+            LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
+                ForEach(stations) { station in
+                    StationCard(session: session, station: station, width: nil)
+                }
+            }
+            .padding(.horizontal)
+            .padding(.top, 8)
+        }
+        .pageBottomSpace()
     }
 }
 

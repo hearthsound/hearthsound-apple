@@ -172,6 +172,8 @@ public struct RecentItem: Codable, Hashable, Sendable, Identifiable {
         case artist
         /// A playlist.
         case playlist
+        /// A radio station.
+        case station
     }
 
     /// What kind of item this is.
@@ -195,6 +197,12 @@ public struct RecentItem: Codable, Hashable, Sendable, Identifiable {
 
     /// A stable id across kinds.
     public var id: String { "\(kind.rawValue):\(itemID)" }
+
+    /// The station card of a station item, rebuilt from the stored fields.
+    public var station: Station? {
+        guard kind == .station, let seed = StationSeed(key: itemID) else { return nil }
+        return Station(seed: seed, title: title, subtitle: subtitle, covers: covers)
+    }
 
     /// Creates a recent item.
     ///

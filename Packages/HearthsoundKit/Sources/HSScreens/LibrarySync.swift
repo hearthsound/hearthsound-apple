@@ -46,6 +46,8 @@ package final class LibrarySync {
     package static let homeShelfSize = 20
     /// The number of albums a Home long list or random draw asks for.
     package static let homeLongListSize = 100
+    /// How many recommended stations the shelf asks for: the server's most.
+    package static let recommendedStationsLimit = 24
     /// How far back the Recently Added window reaches.
     package static let recentlyAddedWindow: TimeInterval = 7 * 24 * 60 * 60
     /// The page size of a paged album list.
@@ -407,6 +409,17 @@ package final class LibrarySync {
             } catch {
                 return report(error)
             }
+        case .recommendedStations:
+            do {
+                let stations = try await native.stations(limit: Self.recommendedStationsLimit)
+                await store.replacePage(
+                    HomeShelf(items: stations.prefix(Self.recommendedStationsLimit).map { .station($0) }),
+                    key: .home(section)
+                )
+                return nil
+            } catch {
+                return report(error)
+            }
         case .becauseYouListen:
             do {
                 let result = try await rest.similarArtistAlbums(count: Self.homeShelfSize)
@@ -565,7 +578,7 @@ package final class LibrarySync {
                 return report(error)
             }
         case .recentlyPlayed, .generatedPlaylists, .likedAlbums, .likedArtists, .likedSongs,
-             .randomSongs:
+             .randomSongs, .recommendedStations:
             return nil
         }
     }

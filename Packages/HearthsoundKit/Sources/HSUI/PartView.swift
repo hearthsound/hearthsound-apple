@@ -97,6 +97,19 @@ struct PartView<Value: Sendable, Content: View>: View {
 
     /// The failure view with Try Again.
     private var failureView: some View {
+        PartFailureView {
+            Task { await part.refresh() }
+        }
+    }
+}
+
+/// The failure view of a page whose load failed, with Try Again.
+struct PartFailureView: View {
+    /// What Try Again does.
+    let retry: () -> Void
+
+    /// The failure view.
+    var body: some View {
         ContentUnavailableView {
             Label {
                 Text("Could Not Load This Page", bundle: #bundle)
@@ -106,9 +119,7 @@ struct PartView<Value: Sendable, Content: View>: View {
         } description: {
             Text("The server did not answer. Try again in a moment.", bundle: #bundle)
         } actions: {
-            Button {
-                Task { await part.refresh() }
-            } label: {
+            Button(action: retry) {
                 Text("Try Again", bundle: #bundle)
             }
         }

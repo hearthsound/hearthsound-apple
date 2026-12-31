@@ -9,6 +9,8 @@ import SwiftUI
 enum AppTab: Hashable {
     /// Home shelves.
     case home
+    /// Radio stations and genres.
+    case radio
     /// The library lists.
     case library
     /// Search.
@@ -135,6 +137,17 @@ struct SignedInView: View {
                     Text("Home", bundle: #bundle)
                 } icon: {
                     Image(systemName: "house")
+                }
+            }
+            Tab(value: AppTab.radio) {
+                stack(.radio) {
+                    RadioScreen(session: session)
+                }
+            } label: {
+                Label {
+                    Text("Radio", bundle: #bundle)
+                } icon: {
+                    Image(systemName: "dot.radiowaves.left.and.right")
                 }
             }
             Tab(value: AppTab.library) {

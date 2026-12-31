@@ -944,6 +944,53 @@ package struct NativeAPI: Sendable {
         }
     }
 
+    /// Reads the recommended stations the server builds from what the caller listens to.
+    ///
+    /// Cards of an unknown kind are skipped.
+    ///
+    /// - Parameter limit: How many stations to ask for, 1 to 24.
+    /// - Returns: The station cards, in server order.
+    /// - Throws: `HSError` when the request fails.
+    package func stations(limit: Int) async throws -> [Station] {
+        let context = NativeCallContext()
+        do {
+            let output = try await NativeCallContextKey.$current.withValue(context) {
+                try await client.listRadioStations(query: .init(limit: Int32(limit)))
+            }
+            switch output {
+            case .ok(let response):
+                let list = try response.body.json
+                return list.stations.compactMap(Self.station(from:))
+            case .unauthorized(let response):
+                let problem = try? response.body.applicationProblemJson
+                throw NativeProblemMapping.error(
+                    status: 401, code: problem?.code, detail: problem?.detail, retryAfter: context.retryAfter
+                )
+            case .undocumented(let statusCode, let payload):
+                let error = await NativeProblemMapping.error(
+                    status: statusCode, payload: payload, retryAfter: context.retryAfter
+                )
+                throw error
+            }
+        } catch let error as HSError {
+            throw error
+        } catch {
+            if let error = NativeErrorUnwrap.hsError(from: error) { throw error }
+            throw HSError.decoding
+        }
+    }
+
+    /// Maps a generated station card to the station model, skipping unknown kinds.
+    ///
+    /// - Parameter view: The generated station card.
+    /// - Returns: The mapped station, or nil for an unknown kind or a missing value.
+    static func station(from view: Components.Schemas.RadioStationView) -> Station? {
+        guard let seed = StationSeed(kind: view.kind, id: view.id, genre: view.genre) else {
+            return nil
+        }
+        return Station(seed: seed, title: view.title, subtitle: view.subtitle, covers: view.covers)
+    }
+
     /// Fetches the image of an entity at a requested size.
     ///
     /// The generated image operation returns no body, so this goes through
@@ -1061,8 +1108,17 @@ package struct NativeAPI: Sendable {
                 covers: playlist.covers,
                 songCount: Int(playlist.songCount)
             )
+        case "station":
+            guard let view = item.station, let station = Self.station(from: view) else { return nil }
+            return RecentItem(
+                kind: .station,
+                itemID: station.seed.key,
+                title: station.title,
+                subtitle: station.subtitle,
+                playedAt: playedAt,
+                covers: station.covers
+            )
         default:
-            // Stations arrive with radio (M5); skip their cards for now.
             return nil
         }
     }

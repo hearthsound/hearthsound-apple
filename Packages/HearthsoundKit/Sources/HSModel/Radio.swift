@@ -103,6 +103,14 @@ public enum StationSeed: Codable, Hashable, Sendable {
         if case .genre(let name) = self { return name }
         return nil
     }
+
+    /// A genre seed with the name as the server folds genres: trimmed and lowercased.
+    ///
+    /// - Parameter name: The genre name as shown or stored.
+    /// - Returns: The genre seed the server matches.
+    package static func foldedGenre(_ name: String) -> StationSeed {
+        .genre(name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+    }
 }
 
 /// One station card: a Recommended Station or a station built from a seed.

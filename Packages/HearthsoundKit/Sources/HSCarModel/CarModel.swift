@@ -313,7 +313,7 @@ package struct CarPlaybackState: Equatable, Sendable {
     /// - Parameter playback: The playback controller.
     @MainActor
     package init(playback: PlaybackController) {
-        let items = Array(playback.queue.entries.prefix(playback.queue.visibleCount)).map(\.song)
+        let items = Self.visibleSongs(in: playback.queue)
         let index = playback.queue.currentIndex
         let valid = index.flatMap { items.indices.contains($0) ? $0 : nil }
         self.queue = items
@@ -321,5 +321,14 @@ package struct CarPlaybackState: Equatable, Sendable {
         self.currentSongID = valid.map { items[$0].id }
         self.canAcquire = playback.canAcquire && AcquisitionService.isAvailable
         self.pendingPick = playback.pendingPick
+    }
+
+    /// The songs the car may show: the visible prefix, without hidden station
+    /// entries waiting at the end of the queue.
+    ///
+    /// - Parameter queue: The player's queue.
+    /// - Returns: The visible songs in play order.
+    package static func visibleSongs(in queue: PlaybackController.Queue) -> [Song] {
+        Array(queue.entries.prefix(queue.visibleCount)).map(\.song)
     }
 }

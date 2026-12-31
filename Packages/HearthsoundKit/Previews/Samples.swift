@@ -152,8 +152,53 @@ enum Samples {
     /// Three sample playlists: one with four covers, one with one cover and one generated.
     static let playlists: [Playlist] = [playlist, smallPlaylist, generatedPlaylist]
 
-    /// Recently played items: albums, an artist and playlists.
+    /// Sample genres with song counts.
+    static let genres: [Genre] = [
+        Genre(name: "rock", songCount: 600, albumCount: 120),
+        Genre(name: "pop", songCount: 450, albumCount: 90),
+        Genre(name: "jazz", songCount: 320, albumCount: 64),
+        Genre(name: "electronic", songCount: 280, albumCount: 56),
+        Genre(name: "classical", songCount: 210, albumCount: 42),
+    ]
+
+    /// Four sample stations: from a song, an artist, a genre and a playlist.
+    static let stations: [Station] = [
+        Station(
+            seed: .track("tr_1"),
+            title: "Sample Song 1 Radio",
+            subtitle: "Because you listened to Sample Artist",
+            covers: ["al_1", "al_2", "al_3", "al_4"]
+        ),
+        Station(
+            seed: .artist("ar_1"),
+            title: "Sample Artist Radio",
+            subtitle: "Based on your listening",
+            covers: ["al_1", "al_2"]
+        ),
+        Station(
+            seed: .genre("rock"),
+            title: "Rock Radio",
+            subtitle: "Sample Artist, Alba and more",
+            covers: ["al_3", "al_5", "al_6", "al_7"]
+        ),
+        Station(
+            seed: .playlist("pl_1"),
+            title: "Sample Playlist Radio",
+            subtitle: "",
+            covers: ["al_8", "al_9"]
+        ),
+    ]
+
+    /// Recently played items: a station, albums, an artist and playlists.
     static let recentItems: [RecentItem] = [
+        RecentItem(
+            kind: .station,
+            itemID: "genre:rock",
+            title: "Rock Radio",
+            subtitle: "Sample Artist, Alba and more",
+            playedAt: .now.addingTimeInterval(60),
+            covers: ["al_3", "al_5", "al_6", "al_7"]
+        ),
         RecentItem(
             kind: .album,
             itemID: "al_1",
@@ -321,6 +366,11 @@ enum Samples {
                 await library.replacePage(likedAlbumShelf, key: .home(section))
             case .likedArtists:
                 await library.replacePage(likedArtistShelf, key: .home(section))
+            case .recommendedStations:
+                await library.replacePage(
+                    HomeShelf(items: stations.map { .station($0) }),
+                    key: .home(section)
+                )
             case .becauseYouListen:
                 await library.replacePage(
                     HomeShelf(items: albums.dropFirst().prefix(8).map { .album($0) }, seedName: "Sample Artist"),

@@ -17,6 +17,8 @@ enum HomeText {
             return String(localized: "Recently Played", bundle: #bundle)
         case .recommendedAlbums:
             return String(localized: "Recommended Albums", bundle: #bundle)
+        case .recommendedStations:
+            return String(localized: "Recommended Stations", bundle: #bundle)
         case .recentlyAdded:
             return String(localized: "Recently Added", bundle: #bundle)
         case .becauseYouListen:
@@ -58,6 +60,8 @@ enum HomeText {
             return "music.mic"
         case .playlist:
             return "music.note.list"
+        case .station:
+            return "dot.radiowaves.left.and.right"
         case .song:
             return "music.note"
         }

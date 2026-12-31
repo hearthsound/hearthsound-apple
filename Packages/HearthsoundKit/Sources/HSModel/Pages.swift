@@ -225,6 +225,8 @@ public enum ShelfItem: Codable, Hashable, Sendable, Identifiable {
     case artist(Artist)
     /// A playlist card.
     case playlist(Playlist)
+    /// A station card.
+    case station(Station)
 
     /// A stable id across kinds.
     public var id: String {
@@ -232,6 +234,7 @@ public enum ShelfItem: Codable, Hashable, Sendable, Identifiable {
         case .album(let album): return "album:\(album.id)"
         case .artist(let artist): return "artist:\(artist.id)"
         case .playlist(let playlist): return "playlist:\(playlist.id)"
+        case .station(let station): return "station:\(station.seed.key)"
         }
     }
 
@@ -241,6 +244,7 @@ public enum ShelfItem: Codable, Hashable, Sendable, Identifiable {
         case .album(let album): return album.id
         case .artist(let artist): return artist.id
         case .playlist(let playlist): return playlist.id
+        case .station(let station): return station.seed.key
         }
     }
 }
@@ -265,13 +269,14 @@ public struct HomeShelf: Codable, Hashable, Sendable {
 
 /// The sections Home can show, in the web client's default order.
 ///
-/// Recommended Stations and Mood Playlists are left out: stations arrive with
-/// radio, and the server has no data source for mood playlists.
+/// Mood Playlists are left out: the server has no data source for them.
 public enum HomeSection: String, Codable, Hashable, Sendable, CaseIterable {
     /// Recently played albums, artists and playlists.
     case recentlyPlayed = "recently-played"
     /// Albums recommended by a listening service.
     case recommendedAlbums = "recommended-albums"
+    /// Stations recommended by the server.
+    case recommendedStations = "recommended-stations"
     /// Albums added to the library in the last week.
     case recentlyAdded = "recently-added"
     /// Albums similar to an artist the caller listens to.
@@ -305,6 +310,8 @@ public enum HomeSection: String, Codable, Hashable, Sendable, CaseIterable {
         case song
         /// Recently played cards.
         case recent
+        /// Station cards.
+        case station
     }
 
     /// Whether the section is shown when nothing was stored.
@@ -312,15 +319,16 @@ public enum HomeSection: String, Codable, Hashable, Sendable, CaseIterable {
         switch self {
         case .mostPlayed, .highestRated, .randomAlbums, .likedSongs, .randomSongs:
             return false
-        case .recentlyPlayed, .recommendedAlbums, .recentlyAdded, .becauseYouListen,
-             .likedAlbums, .generatedPlaylists, .likedArtists:
+        case .recentlyPlayed, .recommendedAlbums, .recommendedStations, .recentlyAdded,
+             .becauseYouListen, .likedAlbums, .generatedPlaylists, .likedArtists:
             return true
         }
     }
 
     /// Whether the section draws what listening services answer.
     public var isDiscovery: Bool {
-        self == .recommendedAlbums || self == .becauseYouListen || self == .generatedPlaylists
+        self == .recommendedAlbums || self == .recommendedStations
+            || self == .becauseYouListen || self == .generatedPlaylists
     }
 
     /// The shape of the cards the section shows.
@@ -333,6 +341,8 @@ public enum HomeSection: String, Codable, Hashable, Sendable, CaseIterable {
             return .album
         case .generatedPlaylists:
             return .playlist
+        case .recommendedStations:
+            return .station
         case .likedArtists:
             return .artist
         case .likedSongs, .randomSongs:

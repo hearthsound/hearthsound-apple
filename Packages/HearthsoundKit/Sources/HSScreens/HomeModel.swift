@@ -278,7 +278,7 @@ package final class HomeModel {
         case .recentlyPlayed:
             return LibraryStreams.map(store.recentItems()) { recent in
                 recent.map { items in
-                    .items(items.map(Self.shelfItem(for:)), seedName: nil)
+                    .items(items.compactMap(Self.shelfItem(for:)), seedName: nil)
                 }
             }
         case .generatedPlaylists:
@@ -306,7 +306,7 @@ package final class HomeModel {
     }
 
     /// Maps one recently played item to the card it shows on Home.
-    private static func shelfItem(for item: RecentItem) -> ShelfItem {
+    private static func shelfItem(for item: RecentItem) -> ShelfItem? {
         switch item.kind {
         case .album:
             return .album(Album(
@@ -326,6 +326,8 @@ package final class HomeModel {
                 songCount: item.songCount ?? 0,
                 covers: item.covers
             ))
+        case .station:
+            return item.station.map { .station($0) }
         }
     }
 }

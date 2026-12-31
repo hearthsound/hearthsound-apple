@@ -183,6 +183,8 @@ private struct ShelfCards: View {
                 )
             case .playlist(let playlist):
                 PlaylistCardLink(session: session, playlist: playlist)
+            case .station(let station):
+                StationCard(session: session, station: station)
             }
         }
     }
@@ -190,7 +192,7 @@ private struct ShelfCards: View {
 
 /// A shelf drawn while a section's first refresh runs: the shelf title, which
 /// is known, above placeholder cards.
-private struct HomeShelfPlaceholder: View {
+struct HomeShelfPlaceholder: View {
     let section: HomeSection
 
     /// The placeholder shelf.

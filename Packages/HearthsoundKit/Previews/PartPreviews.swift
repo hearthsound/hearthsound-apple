@@ -265,3 +265,16 @@ private let rowsServer = PreviewServer.answering { request in
         .padding()
     }
 }
+
+#Preview("Station Cards") {
+    PreviewSession(server: .silent) { session in
+        ScrollView(.horizontal) {
+            HStack(alignment: .top, spacing: 12) {
+                ForEach(Samples.stations) { station in
+                    StationCard(session: session, station: station)
+                }
+            }
+            .padding(.horizontal)
+        }
+    }
+}

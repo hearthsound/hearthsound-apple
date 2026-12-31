@@ -56,11 +56,13 @@ package enum CarContentBuilder {
     /// - Returns: The home content.
     package static func home(_ items: [RecentItem]?, limits: CarLimits) -> CarContent {
         guard let items else { return .loading }
-        if items.isEmpty { return .empty(.nothingPlayedYet) }
-        let sorted = items.sorted { $0.playedAt > $1.playedAt }
+        let sorted = items.filter { $0.kind != .station }.sorted { $0.playedAt > $1.playedAt }
+        if sorted.isEmpty { return .empty(.nothingPlayedYet) }
         var rows: [CarContent.Row] = []
         for item in sorted where rows.count < limits.maximumItemCount {
-            rows.append(recentRow(item))
+            if let row = recentRow(item) {
+                rows.append(row)
+            }
         }
         return .sections([CarContent.Section(rows: rows)])
     }
@@ -398,7 +400,7 @@ package enum CarContentBuilder {
     }
 
     /// One recently played row.
-    private static func recentRow(_ item: RecentItem) -> CarContent.Row {
+    private static func recentRow(_ item: RecentItem) -> CarContent.Row? {
         let symbol: String
         let action: CarAction
         switch item.kind {
@@ -412,6 +414,8 @@ package enum CarContentBuilder {
             symbol = "music.mic"
             let artist = Artist(id: item.itemID, name: item.title, indexTitle: "#")
             action = .open(.artist(artist))
+        case .station:
+            return nil
         }
         return CarContent.Row(
             id: "recent:\(item.kind.rawValue):\(item.itemID)",
