@@ -66,12 +66,9 @@ final class HearthsoundUITests: XCTestCase {
         XCTAssertTrue(movedToNext, "next did not move to the next tone")
         Thread.sleep(forTimeInterval: 1)
         attach("05b-after-next")
-        let statusLabel = app.staticTexts["player.status"].exists
-            ? app.staticTexts["player.status"].label
-            : "none"
         XCTAssertTrue(
             waitForElapsedToAdvance(timeout: 15),
-            "next song did not play: elapsed=\(elapsedLabel()) status=\(statusLabel)"
+            "next song did not play: elapsed=\(elapsedLabel())"
         )
         dismissPlayer()
 
@@ -101,9 +98,8 @@ final class HearthsoundUITests: XCTestCase {
         XCTAssertTrue(secondRow.waitForExistence(timeout: 15), "Fixture Song 2 row did not appear")
         secondRow.tap()
         openNowPlaying()
-        let status = app.staticTexts["player.status"]
         let failed = waitUntil(timeout: 30) {
-            status.exists && status.label.contains("Could not get this song")
+            self.playerStatusShows(anyOf: ["Could not get this song"])
         }
         XCTAssertTrue(failed, "Fixture Song 2 did not fail")
         attach("08-acquisition-failed")
@@ -588,15 +584,11 @@ final class HearthsoundUITests: XCTestCase {
         var advanced = false
         let deadline = Date().addingTimeInterval(45)
         while Date() < deadline {
-            let status = app.staticTexts["player.status"]
-            if status.exists {
-                let label = status.label
-                if label.contains("Searching sources") || label.contains("Downloading") || label.contains("Verifying") {
-                    sawStatus = true
-                    if !captured {
-                        attach("06-acquiring")
-                        captured = true
-                    }
+            if playerStatusShows(anyOf: ["Searching sources", "Downloading", "Verifying"]) {
+                sawStatus = true
+                if !captured {
+                    attach("06-acquiring")
+                    captured = true
                 }
             }
             let elapsed = app.staticTexts["player.elapsed"]
@@ -866,6 +858,19 @@ final class HearthsoundUITests: XCTestCase {
             close.tap()
         }
         waitUntil(timeout: 5) { !self.app.staticTexts["player.elapsed"].exists }
+    }
+
+    /// Whether the open player's status line contains one of the texts.
+    ///
+    /// Finds the line and reads it in one query. The line disappears when the song starts, so reading its label after
+    /// a separate `exists` check fails when the song starts in between.
+    private func playerStatusShows(anyOf texts: [String]) -> Bool {
+        let line = NSPredicate(format: "identifier == 'player.status'")
+        let text = NSCompoundPredicate(orPredicateWithSubpredicates: texts.map { text in
+            NSPredicate(format: "label CONTAINS %@", text)
+        })
+        let predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [line, text])
+        return app.staticTexts.matching(predicate).firstMatch.exists
     }
 
     /// Returns the elapsed time label while the player is open.
