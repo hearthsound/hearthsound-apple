@@ -167,6 +167,8 @@ private struct SongsOrderView: View {
                     }
                     .buttonStyle(.bordered)
                 }
+                .labelStyle(.titleAndIcon)
+                .labelIconToTitleSpacing(8)
                 .controlSize(.large)
                 .disabled(!playable)
                 .listRowSeparator(.hidden)
