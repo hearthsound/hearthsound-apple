@@ -69,6 +69,8 @@ private func plainSong(_ id: String) -> Song {
 /// What the station stub answers and what it was asked.
 private final class StationPlan: @unchecked Sendable {
     var startReply: StubResponse?
+    /// Answers for the next start requests, in order, before `startReply` is used.
+    var startReplies: [StubResponse] = []
     var startDelay: Duration?
     var batches: [StubResponse] = []
     /// Held by the next track request until the test signals it, when set.
@@ -89,7 +91,10 @@ private final class StationStub: @unchecked Sendable {
                     startBodies.update { $0.append(body) }
                 }
                 let (reply, delay) = plan.update { plan -> (StubResponse?, Duration?) in
-                    (plan.startReply, plan.startDelay)
+                    if !plan.startReplies.isEmpty {
+                        return (plan.startReplies.removeFirst(), plan.startDelay)
+                    }
+                    return (plan.startReply, plan.startDelay)
                 }
                 guard let reply else { return radioBatch([]) }
                 if let delay { return delayed(reply, by: delay) }
@@ -383,6 +388,46 @@ struct StationTests {
         harness.controller.retry()
         await poll { harness.controller.queue.current?.id == "tr_n1" }
         await poll { harness.controller.stationProblem == nil }
+        #expect(harness.controller.phase != .findingSongs)
+    }
+
+    /// A second start that fails while the first station waits for songs leaves
+    /// the waiting station alone: the late refill still plays its song.
+    @MainActor
+    @Test func failingSecondStartLeavesWaitingStationAlone() async throws {
+        let stub = StationStub()
+        let startIDs = (1...5).map { "tr_s\($0)" }
+        let firstBatch = (1...5).map { "tr_b\($0)" }
+        let gate = DispatchSemaphore(value: 0)
+        stub.plan.update { plan in
+            plan.startReply = radioStart(items: startIDs.map { queueItemJSON($0) })
+            plan.batches = [radioBatch(firstBatch.map { queueItemJSON($0) })]
+        }
+        let harness = try PlaybackHarness(handler: stub.handler)
+        defer { harness.shutdown() }
+        defer { gate.signal() }
+
+        _ = await harness.controller.startStation(.track("tr_1"))
+        await poll { harness.controller.queue.entries.count == 10 }
+        let last = try #require(harness.controller.queue.entries.last)
+        stub.plan.update { plan in
+            plan.batches = [radioBatch([queueItemJSON("tr_n1")])]
+            plan.gate = gate
+            plan.startReplies = [problem(422, "radio-empty")]
+        }
+        harness.controller.jump(to: last.id)
+        await poll { stub.trackBodies.get().count == 2 }
+        await poll { harness.engine.loadRecords.count == 2 }
+        harness.controller.next()
+        await poll { harness.controller.phase == .findingSongs }
+
+        let error = await harness.controller.startStation(.track("tr_2"))
+        #expect(error == .invalid(detail: nil))
+        #expect(harness.controller.station?.id == "rs_1")
+        #expect(harness.controller.phase == .findingSongs)
+        gate.signal()
+
+        await poll { harness.controller.queue.current?.id == "tr_n1" }
         #expect(harness.controller.phase != .findingSongs)
     }
 

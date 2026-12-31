@@ -237,6 +237,33 @@ struct ContractTests {
         let recentAfterRecord = try await native.recentItems()
         #expect(recentAfterRecord.contains { $0.kind == .artist && $0.itemID == testTones.id })
 
+        // A station from Tone flac begins with it, and the next batch repeats nothing.
+        let started = try await native.startRadio(.station(.track(flacSong.id)), excluding: [])
+        #expect(started.session.title.contains("Tone flac"))
+        #expect(started.session.seed == .track(flacSong.id))
+        #expect(started.songs.first?.id == flacSong.id)
+        let nextBatch = try await native.nextRadioSongs(
+            session: started.session.id,
+            count: 10,
+            excluding: started.songs.map(\.id)
+        )
+        #expect(!nextBatch.isEmpty)
+        let served = Set(started.songs.map(\.id))
+        #expect(!nextBatch.contains { served.contains($0.id) })
+        #expect(nextBatch.count == Set(nextBatch.map(\.id)).count)
+
+        // Autoplay and artist spacing survive a round trip and are put back.
+        let originalPreferences = try await native.radioPreferences()
+        try await native.setAutoplay(!originalPreferences.isAutoplayOn)
+        try await native.setArtistSpacing(6)
+        let changedPreferences = try await native.radioPreferences()
+        #expect(changedPreferences.isAutoplayOn == !originalPreferences.isAutoplayOn)
+        #expect(changedPreferences.artistSpacing == 6)
+        try await native.setAutoplay(originalPreferences.isAutoplayOn)
+        try await native.setArtistSpacing(originalPreferences.artistSpacing)
+        let restoredPreferences = try await native.radioPreferences()
+        #expect(restoredPreferences == originalPreferences)
+
         // Playback reports succeed without recording plays; a submitted scrobble
         // raises the song's play count by one.
         try await rest.reportPlayback(id: flacSong.id, state: .starting, position: 0, ignoresScrobble: true)
