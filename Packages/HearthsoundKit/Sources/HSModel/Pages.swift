@@ -2,6 +2,25 @@
 // Pages: album and artist page details, Home shelf items and the Home layout.
 import Foundation
 
+/// What the app knows about one album or artist outside its own page: the
+/// caller's opinion and whether the library holds it.
+package struct EntityStatus: Hashable, Sendable {
+    /// The caller's opinion of the entity.
+    package var feedback: Feedback
+    /// Whether the library holds the entity, or nil when the server has not said.
+    package var inLibrary: Bool?
+
+    /// Creates an entity status.
+    ///
+    /// - Parameters:
+    ///   - feedback: The caller's opinion of the entity.
+    ///   - inLibrary: Whether the library holds the entity, or nil when unknown.
+    package init(feedback: Feedback = Feedback(), inLibrary: Bool? = nil) {
+        self.feedback = feedback
+        self.inLibrary = inLibrary
+    }
+}
+
 /// One album's page: release details, credits, opinion and the more-by-artist shelf.
 public struct AlbumDetail: Codable, Hashable, Sendable, Identifiable {
     /// The album's client id (`al_...`).

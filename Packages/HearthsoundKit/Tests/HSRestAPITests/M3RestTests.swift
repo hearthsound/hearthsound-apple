@@ -165,7 +165,7 @@ struct M3RestTests {
         let (rest, client) = makeClient(server)
         defer { client.invalidate() }
 
-        let name = try await rest.artists()
+        let name = try await rest.artists().artists
         #expect(name.count == 1)
         #expect(name[0].inLibrary == false)
         _ = try await rest.artists(sort: .added)
@@ -187,6 +187,56 @@ struct M3RestTests {
         #expect(form(artistRequests[2])["sort"] == "played")
         #expect(form(artistRequests[0])["musicFolderId"] == "1")
         #expect(form(server.requests.first { $0.path == "/rest/getGenres" }!)["musicFolderId"] == "1")
+    }
+
+    /// Album and artist rows carry a like, dislike, rating and library
+    /// membership that map to one status in every listing they appear in.
+    @Test func entityStatusesMapInListings() async throws {
+        let server = StubServer { request in
+            switch request.path {
+            case "/rest/getAlbumList2":
+                return envelope("""
+                    "albumList2":{"album":[
+                      {"id":"al_1","name":"Record","artist":"Band","starred":"2026-01-01T00:00:00Z",
+                       "userRating":4,"hearthsound":{"availability":"local","inLibrary":true,"disliked":false}},
+                      {"id":"al_2","name":"No Opinion","artist":"Band","hearthsound":{"inLibrary":false}}
+                    ]}
+                    """)
+            case "/rest/getArtists":
+                return envelope("""
+                    "artists":{"index":[
+                      {"name":"B","artist":[{"id":"ar_1","name":"Band","starred":"2026-01-01T00:00:00Z",
+                        "userRating":4,"hearthsound":{"availability":"local","inLibrary":true,"disliked":false}}]}
+                    ]}
+                    """)
+            case "/rest/getStarred2":
+                return envelope("""
+                    "starred2":{
+                      "artist":[{"id":"ar_1","name":"Band","starred":"2026-01-01T00:00:00Z",
+                        "userRating":4,"hearthsound":{"availability":"local","inLibrary":true,"disliked":false}}],
+                      "album":[{"id":"al_1","name":"Record","artist":"Band","starred":"2026-01-01T00:00:00Z",
+                        "userRating":4,"hearthsound":{"availability":"local","inLibrary":true,"disliked":false}}]
+                    }
+                    """)
+            default:
+                return StubResponse(status: 404)
+            }
+        }
+        defer { server.stop() }
+        let (rest, client) = makeClient(server)
+        defer { client.invalidate() }
+
+        let liked = EntityStatus(feedback: Feedback(isLiked: true, rating: 4), inLibrary: true)
+        let page = try await rest.albums()
+        #expect(page.statuses["al_1"] == liked)
+        #expect(page.statuses["al_2"] == EntityStatus(inLibrary: false))
+
+        let list = try await rest.artists()
+        #expect(list.statuses["ar_1"] == liked)
+
+        let starred = try await rest.starred()
+        #expect(starred.statuses["al_1"] == liked)
+        #expect(starred.statuses["ar_1"] == liked)
     }
 
     /// Discovery calls map albums and the seed artist, and random songs map

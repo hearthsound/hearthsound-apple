@@ -76,6 +76,8 @@ package final class SessionModel {
     package private(set) var libraryRevision = 0
     /// A counter per entity id, bumped when the indexer stores more about it.
     package private(set) var entityRevisions: [String: Int] = [:]
+    /// The stored opinion and library membership of each album and artist.
+    package private(set) var entityStatuses: [String: EntityStatus] = [:]
     /// The artwork loader.
     package private(set) var artwork: ArtworkLoader
     /// Called after sign-out completes, with the revocation notice when one applies.
@@ -97,6 +99,7 @@ package final class SessionModel {
     private var startTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
     private var applyTask: Task<Void, Never>?
+    private var entityStatusTask: Task<Void, Never>?
     private var refreshPending = false
     private var refreshed = false
     private var started = false
@@ -254,6 +257,13 @@ package final class SessionModel {
         }
         sync.onUnauthorized = { [weak self] in
             self?.openReauthentication()
+        }
+        entityStatusTask = Task { [weak self] in
+            let stream = library.entityStatuses()
+            for await statuses in stream {
+                guard !Task.isCancelled, let self else { return }
+                self.entityStatuses = statuses
+            }
         }
     }
 
@@ -519,6 +529,8 @@ package final class SessionModel {
         fetches.stop()
         sync.stop()
         home.stop()
+        entityStatusTask?.cancel()
+        entityStatusTask = nil
         await songCache.removeAll()
         library.erase()
         songCacheUsed = nil

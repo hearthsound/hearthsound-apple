@@ -216,7 +216,7 @@ struct ContractTests {
         let formatSongs = try await native.songs(in: .album(formats.id))
         #expect(Set(formatSongs.map(\.title)) == Set(toneOrder))
 
-        let artists = try await rest.artists()
+        let artists = try await rest.artists().artists
         let testTones = try #require(artists.first { $0.name == "Test Tones" })
         #expect(!testTones.indexTitle.isEmpty)
         let artistSongs = try await native.songs(in: .artist(testTones.id))

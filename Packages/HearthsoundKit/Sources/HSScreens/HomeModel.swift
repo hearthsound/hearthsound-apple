@@ -314,10 +314,11 @@ package final class HomeModel {
                 title: item.title,
                 artistLine: item.subtitle,
                 edition: item.edition,
-                year: item.year
+                year: item.year,
+                inLibrary: false
             ))
         case .artist:
-            return .artist(Artist(id: item.itemID, name: item.title))
+            return .artist(Artist(id: item.itemID, name: item.title, inLibrary: false))
         case .playlist:
             return .playlist(Playlist(
                 id: item.itemID,

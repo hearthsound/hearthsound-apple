@@ -140,8 +140,9 @@ package final class LibrarySync {
             return await refreshAlbumList()
         case .artists:
             do {
-                let artists = try await rest.artists()
-                await store.replaceArtists(artists)
+                let list = try await rest.artists()
+                await store.saveStatuses(list.statuses)
+                await store.replaceArtists(list.artists)
                 return nil
             } catch {
                 return report(error)
@@ -298,7 +299,7 @@ package final class LibrarySync {
         do {
             let albums: [Album]
             if order == .sorted(.random) {
-                let page = try await rest.albums(order, offset: 0, count: Self.albumPageSize)
+                let page = try await albumPage(order, offset: 0, count: Self.albumPageSize)
                 albums = page.albums
             } else {
                 albums = try await fetchAllAlbums(order: order)
@@ -317,8 +318,9 @@ package final class LibrarySync {
             return await refresh(.artists)
         }
         do {
-            let artists = try await rest.artists(sort: sort)
-            await store.replacePage(artists, key: .artists(sort))
+            let list = try await rest.artists(sort: sort)
+            await store.saveStatuses(list.statuses)
+            await store.replacePage(list.artists, key: .artists(sort))
             return nil
         } catch {
             return report(error)
@@ -330,6 +332,9 @@ package final class LibrarySync {
         guard !isStopped else { return nil }
         do {
             let page = try await native.albumPage(id: id)
+            await store.saveStatuses([
+                id: EntityStatus(feedback: page.detail.feedback, inLibrary: page.detail.inLibrary),
+            ])
             await store.replacePage(page.detail, key: .album(id))
             await store.replaceSongs(page.songs, in: .album(id), revision: nil)
             return nil
@@ -345,6 +350,9 @@ package final class LibrarySync {
         guard !isStopped else { return nil }
         do {
             let page = try await native.artistPage(id: id)
+            await store.saveStatuses([
+                id: EntityStatus(feedback: page.detail.feedback, inLibrary: page.detail.inLibrary),
+            ])
             await store.replacePage(page.detail, key: .artist(id))
             await store.replaceSongs(page.topSongs, in: .artistPreview(id), revision: nil)
             return nil
@@ -411,7 +419,7 @@ package final class LibrarySync {
             }
         case .recentlyAdded:
             do {
-                let page = try await rest.albums(.sorted(.newest), offset: 0, count: Self.homeShelfSize)
+                let page = try await albumPage(.sorted(.newest), offset: 0, count: Self.homeShelfSize)
                 let albums = Self.withinRecentlyAddedWindow(
                     page.albums,
                     created: page.created,
@@ -433,7 +441,7 @@ package final class LibrarySync {
             default: sort = .random
             }
             do {
-                let page = try await rest.albums(.sorted(sort), offset: 0, count: Self.homeShelfSize)
+                let page = try await albumPage(.sorted(sort), offset: 0, count: Self.homeShelfSize)
                 await store.replacePage(
                     HomeShelf(items: page.albums.prefix(Self.homeShelfSize).map { .album($0) }),
                     key: .home(section)
@@ -479,7 +487,7 @@ package final class LibrarySync {
             }
         case .randomAlbums:
             do {
-                let page = try await rest.albums(
+                let page = try await albumPage(
                     .sorted(.random),
                     offset: 0,
                     count: Self.homeLongListSize
@@ -499,7 +507,7 @@ package final class LibrarySync {
                 var seen = Set<String>()
                 var offset = 0
                 while !isStopped {
-                    let page = try await rest.albums(
+                    let page = try await albumPage(
                         .sorted(.newest),
                         offset: offset,
                         count: Self.homePageSize
@@ -530,7 +538,7 @@ package final class LibrarySync {
                 var seen = Set<String>()
                 var offset = 0
                 while !isStopped {
-                    let page = try await rest.albums(
+                    let page = try await albumPage(
                         .sorted(sort),
                         offset: offset,
                         count: Self.homePageSize
@@ -587,7 +595,11 @@ package final class LibrarySync {
         let task = Task { [weak self] () -> Result<(albums: [Album], artists: [Artist]), HSError> in
             guard let self else { return .failure(.cancelled) }
             do {
-                return .success(try await self.rest.starred())
+                let lists = try await self.rest.starred()
+                await self.store.saveStatuses(lists.statuses)
+                let liked = Set(lists.albums.map(\.id)).union(lists.artists.map(\.id))
+                await self.store.clearLikes(except: liked)
+                return .success((lists.albums, lists.artists))
             } catch {
                 return .failure(self.report(error))
             }
@@ -601,6 +613,25 @@ package final class LibrarySync {
         return result
     }
 
+    /// Reads one page of albums and saves the opinion and library membership
+    /// each album row carries.
+    ///
+    /// - Parameters:
+    ///   - order: The sort order or genre the list is in.
+    ///   - offset: How many albums to skip.
+    ///   - count: The page size.
+    /// - Returns: The album page.
+    /// - Throws: `HSError` when the request fails.
+    private func albumPage(
+        _ order: AlbumOrder,
+        offset: Int,
+        count: Int
+    ) async throws -> AlbumPage {
+        let page = try await rest.albums(order, offset: offset, count: count)
+        await store.saveStatuses(page.statuses)
+        return page
+    }
+
     /// Fetches all pages of one album order.
     ///
     /// Keeps the first album of each id and advances by the rows the server
@@ -611,7 +642,7 @@ package final class LibrarySync {
         var seen = Set<String>()
         var offset = 0
         while true {
-            let page = try await rest.albums(order, offset: offset, count: Self.albumPageSize)
+            let page = try await albumPage(order, offset: offset, count: Self.albumPageSize)
             for album in page.albums where seen.insert(album.id).inserted {
                 albums.append(album)
             }

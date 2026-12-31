@@ -248,6 +248,20 @@ package final class LibraryStore: Sendable {
                         )
                     }
                 }
+                let ids = Set(albums.map(\.id))
+                let stale = try String.fetchAll(
+                    db,
+                    sql: """
+                        SELECT id FROM entityStatus
+                        WHERE substr(id, 1, 3) = 'al_' AND (inLibrary IS NULL OR inLibrary <> 0)
+                        """
+                )
+                for id in stale where !ids.contains(id) {
+                    try db.execute(
+                        sql: "UPDATE entityStatus SET inLibrary = 0 WHERE id = ?",
+                        arguments: [id]
+                    )
+                }
                 try Self.markRead(db, key: ListKey.albums, revision: nil)
             }
         } catch {
@@ -275,6 +289,20 @@ package final class LibraryStore: Sendable {
                             "name": artist.name,
                             "indexTitle": artist.indexTitle,
                         ]
+                    )
+                }
+                let ids = Set(artists.map(\.id))
+                let stale = try String.fetchAll(
+                    db,
+                    sql: """
+                        SELECT id FROM entityStatus
+                        WHERE substr(id, 1, 3) = 'ar_' AND (inLibrary IS NULL OR inLibrary <> 0)
+                        """
+                )
+                for id in stale where !ids.contains(id) {
+                    try db.execute(
+                        sql: "UPDATE entityStatus SET inLibrary = 0 WHERE id = ?",
+                        arguments: [id]
                     )
                 }
                 try Self.markRead(db, key: ListKey.artists, revision: nil)
@@ -425,6 +453,7 @@ package final class LibraryStore: Sendable {
                         )
                     }
                 } else if change.id.hasPrefix("al_") {
+                    try Self.applyEntityStatus(db, change: change)
                     let key = PageKey.album(change.id).rawValue
                     guard let raw = try String.fetchOne(
                         db,
@@ -435,6 +464,7 @@ package final class LibraryStore: Sendable {
                     }
                     try Self.updatePage(db, key: key, value: detail.applying(change))
                 } else if change.id.hasPrefix("ar_") {
+                    try Self.applyEntityStatus(db, change: change)
                     let key = PageKey.artist(change.id).rawValue
                     guard let raw = try String.fetchOne(
                         db,
@@ -448,6 +478,54 @@ package final class LibraryStore: Sendable {
             }
         } catch {
             log.error("A library change could not be stored")
+        }
+    }
+
+    /// Saves the opinions and library memberships read from the server.
+    ///
+    /// Rows that did not change are not written, and a nil library membership
+    /// keeps what was stored.
+    ///
+    /// - Parameter statuses: The statuses by entity id.
+    package func saveStatuses(_ statuses: [String: EntityStatus]) async {
+        guard !lifecycle.isClosed, !statuses.isEmpty else { return }
+        do {
+            try await writer.write { db in
+                let stored = try Self.fetchEntityStatuses(db)
+                for (id, status) in statuses {
+                    let existing = stored[id] ?? EntityStatus()
+                    let merged = EntityStatus(
+                        feedback: status.feedback,
+                        inLibrary: status.inLibrary ?? existing.inLibrary
+                    )
+                    if stored[id] == merged { continue }
+                    try Self.writeEntityStatus(db, id: id, status: merged)
+                }
+            }
+        } catch {
+            log.error("Entity statuses could not be stored")
+        }
+    }
+
+    /// Clears likes on album and artist statuses that are not in the given set
+    /// of liked ids.
+    ///
+    /// - Parameter ids: Every album and artist id the server reports as liked.
+    package func clearLikes(except ids: Set<String>) async {
+        guard !lifecycle.isClosed else { return }
+        do {
+            try await writer.write { db in
+                let stored = try Self.fetchEntityStatuses(db)
+                for (id, status) in stored where status.feedback.isLiked && !ids.contains(id) {
+                    guard id.hasPrefix("al_") || id.hasPrefix("ar_") else { continue }
+                    try db.execute(
+                        sql: "UPDATE entityStatus SET liked = 0 WHERE id = ?",
+                        arguments: [id]
+                    )
+                }
+            }
+        } catch {
+            log.error("Entity likes could not be cleared")
         }
     }
 
@@ -539,6 +617,15 @@ package final class LibraryStore: Sendable {
         observe { db in
             guard try Self.hasCollection(db, key: ListKey.artists) else { return nil }
             return try Self.fetchArtists(db)
+        }
+    }
+
+    /// Observes the stored opinions and library memberships of albums and artists.
+    ///
+    /// - Returns: A stream that yields the statuses by entity id.
+    package func entityStatuses() -> AsyncStream<[String: EntityStatus]> {
+        observe { db in
+            try Self.fetchEntityStatuses(db)
         }
     }
 
@@ -1135,10 +1222,112 @@ package final class LibraryStore: Sendable {
                 )
                 """)
         }
+        migrator.registerMigration("v4") { db in
+            try db.execute(sql: """
+                CREATE TABLE entityStatus (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    liked INTEGER NOT NULL DEFAULT 0,
+                    disliked INTEGER NOT NULL DEFAULT 0,
+                    rating INTEGER NOT NULL DEFAULT 0,
+                    inLibrary INTEGER
+                )
+                """)
+        }
         try migrator.migrate(writer)
     }
 
     // MARK: - Row helpers
+
+    /// Maps one entity status row.
+    ///
+    /// - Parameter row: A row carrying `liked`, `disliked`, `rating` and `inLibrary`.
+    /// - Returns: The status the row holds.
+    private static func status(from row: Row) -> EntityStatus {
+        EntityStatus(
+            feedback: Feedback(
+                isLiked: row["liked"] as Bool,
+                isDisliked: row["disliked"] as Bool,
+                rating: row["rating"] as Int
+            ),
+            inLibrary: row["inLibrary"] as Bool?
+        )
+    }
+
+    /// Reads every stored album and artist status.
+    ///
+    /// - Parameter db: The database to read.
+    /// - Returns: The statuses by entity id.
+    private static func fetchEntityStatuses(_ db: Database) throws -> [String: EntityStatus] {
+        let rows = try Row.fetchAll(
+            db,
+            sql: "SELECT id, liked, disliked, rating, inLibrary FROM entityStatus"
+        )
+        var result: [String: EntityStatus] = [:]
+        result.reserveCapacity(rows.count)
+        for row in rows {
+            let id: String = row["id"]
+            result[id] = status(from: row)
+        }
+        return result
+    }
+
+    /// Reads one stored album or artist status.
+    ///
+    /// - Parameters:
+    ///   - db: The database to read.
+    ///   - id: The entity's client id.
+    /// - Returns: The stored status, or nil when no status is stored.
+    private static func fetchEntityStatus(_ db: Database, id: String) throws -> EntityStatus? {
+        guard let row = try Row.fetchOne(
+            db,
+            sql: "SELECT liked, disliked, rating, inLibrary FROM entityStatus WHERE id = ?",
+            arguments: [id]
+        ) else { return nil }
+        return status(from: row)
+    }
+
+    /// Writes one album or artist status, replacing any stored status for the id.
+    ///
+    /// - Parameters:
+    ///   - db: The database to write.
+    ///   - id: The entity's client id.
+    ///   - status: The status to store.
+    private static func writeEntityStatus(_ db: Database, id: String, status: EntityStatus) throws {
+        try db.execute(
+            sql: """
+                INSERT INTO entityStatus (id, liked, disliked, rating, inLibrary)
+                VALUES (:id, :liked, :disliked, :rating, :inLibrary)
+                ON CONFLICT(id) DO UPDATE SET
+                    liked = excluded.liked,
+                    disliked = excluded.disliked,
+                    rating = excluded.rating,
+                    inLibrary = excluded.inLibrary
+                """,
+            arguments: [
+                "id": id,
+                "liked": status.feedback.isLiked,
+                "disliked": status.feedback.isDisliked,
+                "rating": status.feedback.rating,
+                "inLibrary": status.inLibrary,
+            ]
+        )
+    }
+
+    /// Applies one optimistic change to an album's or artist's stored status.
+    ///
+    /// - Parameters:
+    ///   - db: The database to write.
+    ///   - change: The change to apply.
+    private static func applyEntityStatus(_ db: Database, change: EntityChange) throws {
+        let existing = try fetchEntityStatus(db, id: change.id)
+        let base = existing ?? EntityStatus()
+        let updated = EntityStatus(
+            feedback: change.feedback ?? base.feedback,
+            inLibrary: change.inLibrary ?? base.inLibrary
+        )
+        if existing == updated { return }
+        try writeEntityStatus(db, id: change.id, status: updated)
+    }
 
     /// Whether a list was read at least once.
     private static func hasCollection(_ db: Database, key: String) throws -> Bool {

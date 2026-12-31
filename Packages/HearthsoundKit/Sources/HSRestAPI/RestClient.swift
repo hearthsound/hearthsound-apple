@@ -80,6 +80,8 @@ package struct AlbumPage: Sendable, Hashable {
     /// Recently Added keeps the albums created within the last week, which
     /// the album row does not carry.
     package let created: [String: Date]
+    /// Each album's opinion and library membership, by album id.
+    package let statuses: [String: EntityStatus]
 
     /// Creates an album page.
     ///
@@ -87,10 +89,35 @@ package struct AlbumPage: Sendable, Hashable {
     ///   - albums: The usable albums on the page.
     ///   - rowCount: How many rows the server sent.
     ///   - created: Each album's creation date, by album id.
-    package init(albums: [Album], rowCount: Int, created: [String: Date] = [:]) {
+    ///   - statuses: Each album's opinion and library membership, by album id.
+    package init(
+        albums: [Album],
+        rowCount: Int,
+        created: [String: Date] = [:],
+        statuses: [String: EntityStatus] = [:]
+    ) {
         self.albums = albums
         self.rowCount = rowCount
         self.created = created
+        self.statuses = statuses
+    }
+}
+
+/// The artists of one artist listing.
+package struct ArtistList: Sendable, Hashable {
+    /// The artists in the server's order.
+    package let artists: [Artist]
+    /// Each artist's opinion and library membership, by artist id.
+    package let statuses: [String: EntityStatus]
+
+    /// Creates an artist list.
+    ///
+    /// - Parameters:
+    ///   - artists: The artists in the server's order.
+    ///   - statuses: Each artist's opinion and library membership, by artist id.
+    package init(artists: [Artist], statuses: [String: EntityStatus] = [:]) {
+        self.artists = artists
+        self.statuses = statuses
     }
 }
 
@@ -484,38 +511,50 @@ package struct RestClient: Sendable {
         let rows = body.albumList2?.album ?? []
         let albums = rows.compactMap(Self.album(from:))
         var created: [String: Date] = [:]
+        var statuses: [String: EntityStatus] = [:]
         for row in rows {
-            guard let id = row.id, let date = Self.date(from: row.created) else { continue }
-            created[id] = date
+            guard let id = row.id else { continue }
+            if let date = Self.date(from: row.created) {
+                created[id] = date
+            }
+            statuses[id] = Self.status(from: row)
         }
-        return AlbumPage(albums: albums, rowCount: rows.count, created: created)
+        return AlbumPage(
+            albums: albums,
+            rowCount: rows.count,
+            created: created,
+            statuses: statuses
+        )
     }
 
     /// Lists the artists the caller may see.
     ///
     /// - Parameter sort: The order to list the artists in.
-    /// - Returns: The artists in the server's order, each with its index group.
+    /// - Returns: The artists in the server's order, each with its index group,
+    ///   and each artist's opinion and library membership by id.
     /// - Throws: `HSError` when the request fails.
-    package func artists(sort: ArtistSort = .name) async throws -> [Artist] {
+    package func artists(sort: ArtistSort = .name) async throws -> ArtistList {
         var params: [(String, String)] = [("musicFolderId", "1")]
         if sort != .name {
             params.append(("sort", sort.rawValue))
         }
         let body = try await send(connection.rest("getArtists", params))
-        var result: [Artist] = []
+        var artists: [Artist] = []
+        var statuses: [String: EntityStatus] = [:]
         for index in body.artists?.index ?? [] {
             let title = index.name ?? "#"
             for row in index.artist ?? [] {
                 guard let id = row.id else { continue }
-                result.append(Artist(
+                artists.append(Artist(
                     id: id,
                     name: row.name ?? "",
                     indexTitle: title,
                     inLibrary: row.hearthsound?.inLibrary ?? true
                 ))
+                statuses[id] = Self.status(from: row)
             }
         }
-        return result
+        return ArtistList(artists: artists, statuses: statuses)
     }
 
     /// Lists the genres of the library and their counts.
@@ -536,12 +575,19 @@ package struct RestClient: Sendable {
 
     /// Lists the caller's liked albums and artists.
     ///
-    /// - Returns: The liked albums and liked artists, in the server's order.
+    /// - Returns: The liked albums and liked artists, in the server's order,
+    ///   and each one's opinion and library membership by id.
     /// - Throws: `HSError` when the request fails.
-    package func starred() async throws -> (albums: [Album], artists: [Artist]) {
+    package func starred() async throws -> (
+        albums: [Album],
+        artists: [Artist],
+        statuses: [String: EntityStatus]
+    ) {
         let body = try await send(connection.rest("getStarred2", [("musicFolderId", "1")]))
-        let albums = (body.starred2?.album ?? []).compactMap(Self.album(from:))
-        let artists = (body.starred2?.artist ?? []).compactMap { row -> Artist? in
+        let albumRows = body.starred2?.album ?? []
+        let artistRows = body.starred2?.artist ?? []
+        let albums = albumRows.compactMap(Self.album(from:))
+        let artists = artistRows.compactMap { row -> Artist? in
             guard let id = row.id else { return nil }
             return Artist(
                 id: id,
@@ -550,7 +596,16 @@ package struct RestClient: Sendable {
                 inLibrary: row.hearthsound?.inLibrary ?? true
             )
         }
-        return (albums, artists)
+        var statuses: [String: EntityStatus] = [:]
+        for row in albumRows {
+            guard let id = row.id else { continue }
+            statuses[id] = Self.status(from: row)
+        }
+        for row in artistRows {
+            guard let id = row.id else { continue }
+            statuses[id] = Self.status(from: row)
+        }
+        return (albums, artists, statuses)
     }
 
     /// Draws random songs from the personal library.
@@ -673,6 +728,41 @@ package struct RestClient: Sendable {
             return date
         }
         return try? Date.ISO8601FormatStyle(includingFractionalSeconds: false).parse(text)
+    }
+
+    /// Maps one album row's opinion and library membership.
+    private static func status(from row: AlbumRow) -> EntityStatus {
+        status(starred: row.starred, userRating: row.userRating, hearthsound: row.hearthsound)
+    }
+
+    /// Maps one artist row's opinion and library membership.
+    private static func status(from row: ArtistRow) -> EntityStatus {
+        status(starred: row.starred, userRating: row.userRating, hearthsound: row.hearthsound)
+    }
+
+    /// Builds the opinion and library membership an album or artist row carries.
+    ///
+    /// A non-empty `starred` timestamp is a like, as in `song(from:)`, and a
+    /// missing vendor member leaves library membership unknown.
+    ///
+    /// - Parameters:
+    ///   - starred: The time the row was liked, when it is liked.
+    ///   - userRating: The caller's rating, from 0 to 5.
+    ///   - hearthsound: The vendor member holding the dislike and library flags.
+    /// - Returns: The entity's status.
+    private static func status(
+        starred: String?,
+        userRating: Int?,
+        hearthsound: VendorMember?
+    ) -> EntityStatus {
+        EntityStatus(
+            feedback: Feedback(
+                isLiked: !(starred ?? "").isEmpty,
+                isDisliked: hearthsound?.disliked ?? false,
+                rating: userRating ?? 0
+            ),
+            inLibrary: hearthsound?.inLibrary
+        )
     }
 
     /// Maps one song row of any REST listing to the song model.
@@ -1117,6 +1207,8 @@ private struct AlbumRow: Decodable {
     let sortName: String?
     let artists: [AlbumArtistRow]?
     let created: String?
+    let starred: String?
+    let userRating: Int?
     let hearthsound: VendorMember?
 }
 
@@ -1140,6 +1232,8 @@ private struct ArtistIndexRow: Decodable {
 private struct ArtistRow: Decodable {
     let id: String?
     let name: String?
+    let starred: String?
+    let userRating: Int?
     let hearthsound: VendorMember?
 }
 

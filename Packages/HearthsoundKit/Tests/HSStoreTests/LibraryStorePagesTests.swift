@@ -371,6 +371,42 @@ struct LibraryStorePagesTests {
         #expect(store.songs(in: .liked)?.first?.feedback == disliking)
     }
 
+    /// Checks that album and artist statuses take changes without a stored
+    /// page, leave the library when their list drops them, and lose likes the
+    /// server no longer reports.
+    @Test func statusesFollowListsAndChanges() async throws {
+        let directory = try makeSupportDirectory()
+        let store = LibraryStore(accountID: "acct-1", supportDirectory: directory, log: quietLog())
+        defer { store.erase() }
+
+        let recorder = Recorder(store.entityStatuses())
+        defer { recorder.cancel() }
+
+        await store.saveStatuses([
+            "al_1": EntityStatus(
+                feedback: Feedback(isLiked: true, rating: 4),
+                inLibrary: true
+            ),
+        ])
+        await poll { recorder.all.last?["al_1"]?.feedback == Feedback(isLiked: true, rating: 4) }
+        #expect(recorder.all.last?["al_1"]?.inLibrary == true)
+
+        // A rating reaches the status even though no album page is stored.
+        await store.apply(EntityChange(id: "al_1", feedback: Feedback(isLiked: true, rating: 5)))
+        await poll { recorder.all.last?["al_1"]?.feedback == Feedback(isLiked: true, rating: 5) }
+        #expect(recorder.all.last?["al_1"]?.inLibrary == true)
+
+        // The album list no longer holds the album, which keeps its rating.
+        await store.replaceAlbums([])
+        await poll { recorder.all.last?["al_1"]?.inLibrary == false }
+        #expect(recorder.all.last?["al_1"]?.feedback == Feedback(isLiked: true, rating: 5))
+
+        // The liked lists no longer hold it, so the like goes and the rating stays.
+        await store.clearLikes(except: [])
+        await poll { recorder.all.last?["al_1"]?.feedback == Feedback(rating: 5) }
+        #expect(recorder.all.last?["al_1"]?.inLibrary == false)
+    }
+
     /// Checks `keepsDetails` keeps the stored explicit and library flags while
     /// still storing the feedback a queue answer carries.
     @Test func keepsDetailsOnQueueWrites() async throws {

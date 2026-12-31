@@ -129,7 +129,7 @@ struct LibraryRestTests {
             connection: ServerConnection(address: server.baseURL, apiKey: "k", clientName: "c"),
             http: client
         )
-        let artists = try await rest.artists()
+        let artists = try await rest.artists().artists
         #expect(artists == [
             Artist(id: "ar_1", name: "Band", indexTitle: "B"),
             Artist(id: "ar_2", name: "29", indexTitle: "#"),
