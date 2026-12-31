@@ -240,6 +240,53 @@ enum Samples {
         )
     }
 
+    /// Fills Home like `filledHome`, with the recent items led by an artist,
+    /// then a long-titled album, a playlist and an album.
+    ///
+    /// - Parameter library: The library store of the preview.
+    @MainActor
+    static func artistFirstHome(_ library: LibraryStore) async {
+        await filledHome(library)
+        let artist = artists[1]
+        let long = longAlbum
+        let list = playlist
+        let secondAlbum = album(2)
+        await library.replaceRecent([
+            RecentItem(
+                kind: .artist,
+                itemID: artist.id,
+                title: artist.name,
+                subtitle: "Artist",
+                playedAt: .now
+            ),
+            RecentItem(
+                kind: .album,
+                itemID: long.id,
+                title: long.title,
+                subtitle: long.artistLine,
+                playedAt: .now.addingTimeInterval(-3600),
+                year: long.year
+            ),
+            RecentItem(
+                kind: .playlist,
+                itemID: list.id,
+                title: list.name,
+                subtitle: "Sample Artist",
+                playedAt: .now.addingTimeInterval(-7200),
+                covers: list.covers,
+                songCount: list.songCount
+            ),
+            RecentItem(
+                kind: .album,
+                itemID: secondAlbum.id,
+                title: secondAlbum.title,
+                subtitle: secondAlbum.artistLine,
+                playedAt: .now.addingTimeInterval(-10800),
+                year: secondAlbum.year
+            ),
+        ])
+    }
+
     /// Stores an answer without content for every section Home shows at first.
     ///
     /// - Parameter library: The library store of the preview.
@@ -539,6 +586,28 @@ enum Samples {
     @MainActor
     static func filledArtist(_ library: LibraryStore) async {
         await library.replacePage(artistDetail(), key: .artist("ar_1"))
+        await library.replaceSongs(Array(songs.prefix(5)), in: .artistPreview("ar_1"), revision: nil)
+    }
+
+    /// Stores the first sample artist's page with a biography short enough to
+    /// show without a More button.
+    ///
+    /// - Parameter library: The library store of the preview.
+    @MainActor
+    static func shortBiographyArtist(_ library: LibraryStore) async {
+        let full = artistDetail()
+        let detail = ArtistDetail(
+            id: full.id,
+            name: full.name,
+            biography: "Alder is a singer and songwriter.",
+            links: full.links,
+            inLibrary: full.inLibrary,
+            feedback: full.feedback,
+            albums: full.albums,
+            similarArtists: full.similarArtists,
+            isComplete: full.isComplete
+        )
+        await library.replacePage(detail, key: .artist("ar_1"))
         await library.replaceSongs(Array(songs.prefix(5)), in: .artistPreview("ar_1"), revision: nil)
     }
 

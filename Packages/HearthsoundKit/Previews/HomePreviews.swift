@@ -19,6 +19,8 @@ enum HomeScene: String, PreviewScene {
     case failed = "Failed"
     /// Stored content with the server unreachable, with the status line under the title.
     case serverNotReachable = "Server Not Reachable"
+    /// Recently Played led by an artist card next to a long-titled album, a playlist and an album.
+    case artistFirst = "Artist First"
 
     /// How the server behaves.
     var server: PreviewServer {
@@ -35,6 +37,8 @@ enum HomeScene: String, PreviewScene {
         switch self {
         case .filled, .serverNotReachable:
             return Samples.filledHome
+        case .artistFirst:
+            return Samples.artistFirstHome
         case .empty:
             return Samples.emptyHome
         case .loading, .failed:

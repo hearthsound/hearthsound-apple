@@ -426,6 +426,84 @@ final class HearthsoundUITests: XCTestCase {
         )
     }
 
+    /// Long-pressing an album card offers its own menu, and a like made there
+    /// shows on the album page.
+    func testCardMenu() throws {
+        continueAfterFailure = false
+        guard let serverURL = environment("HS_URL"), !serverURL.isEmpty else {
+            XCTFail("HS_URL is not set")
+            return
+        }
+        let user = environment("HS_USER") ?? "admin"
+        let password = environment("HS_PASSWORD") ?? ""
+
+        app.launch()
+        ensureSignedIn(serverURL: serverURL, user: user, password: password)
+
+        search("Blue Band 2")
+        let artist = app.buttons.matching(
+            NSPredicate(format: "label BEGINSWITH 'Blue Band 2,'")
+        ).firstMatch
+        XCTAssertTrue(artist.waitForExistence(timeout: 15), "Blue Band 2 card missing")
+        artist.tap()
+
+        let album = app.buttons.matching(
+            NSPredicate(format: "label BEGINSWITH 'Grove Album 7'")
+        ).firstMatch
+        XCTAssertTrue(scrollTo(album, maxSwipes: 8), "Grove Album 7 card missing")
+        var drags = 0
+        while !album.isHittable && drags < 6 {
+            app.swipeUp(velocity: .fast)
+            drags += 1
+        }
+        XCTAssertTrue(album.isHittable, "Grove Album 7 card stayed off screen")
+
+        album.press(forDuration: 1)
+        XCTAssertTrue(
+            app.buttons["Play Next"].waitForExistence(timeout: 5),
+            "card menu did not open"
+        )
+        let like = app.buttons["Like"]
+        let removeLike = app.buttons["Remove Like"]
+        if removeLike.exists && !like.exists {
+            removeLike.tap()
+            XCTAssertTrue(
+                waitUntil(timeout: 5) { !app.buttons["Play Next"].exists },
+                "card menu stayed open"
+            )
+            album.press(forDuration: 1)
+            XCTAssertTrue(
+                app.buttons["Play Next"].waitForExistence(timeout: 5),
+                "card menu did not reopen"
+            )
+        }
+        XCTAssertTrue(like.exists, "Like missing from the card menu")
+        like.tap()
+        XCTAssertTrue(
+            waitUntil(timeout: 5) { !app.buttons["Play Next"].exists },
+            "card menu stayed open"
+        )
+        album.tap()
+
+        let albumBar = app.navigationBars["Album"]
+        XCTAssertTrue(albumBar.waitForExistence(timeout: 10), "album page did not open")
+        XCTAssertTrue(
+            app.staticTexts["Grove Album 7"].waitForExistence(timeout: 10),
+            "wrong album opened"
+        )
+        let pageLike = app.buttons["page.like"]
+        XCTAssertTrue(pageLike.waitForExistence(timeout: 10), "album page like button missing")
+        XCTAssertTrue(
+            waitUntil(timeout: 10) { pageLike.label == "Remove Like" },
+            "album page did not show the like from the card menu"
+        )
+        pageLike.tap()
+        XCTAssertTrue(
+            waitUntil(timeout: 10) { pageLike.label == "Like" },
+            "album page did not clear the like"
+        )
+    }
+
     // MARK: - Steps
 
     /// Runs connect, certificate trust when shown, sign-in and a tone playback
@@ -502,9 +580,7 @@ final class HearthsoundUITests: XCTestCase {
         let field = app.textFields["connect.address"]
         replaceText(in: field, with: address, placeholder: "Server address")
         dismissSystemPromptIfNeeded()
-        let button = app.buttons["connect.button"]
-        XCTAssertTrue(button.exists, "Connect button is missing")
-        button.tap()
+        field.typeText("\n")
     }
 
     /// Replaces any existing text in a field by tapping at its right edge and deleting first.
@@ -557,17 +633,20 @@ final class HearthsoundUITests: XCTestCase {
         XCTFail("Sign In form did not appear")
     }
 
-    /// Signs in with a username and password on the sign-in form.
+    /// Signs in with a username and password on the sign-in form, using the
+    /// keyboard's Next and Go keys.
     private func signIn(username: String, password: String) {
         let usernameField = app.textFields["signin.username"]
         replaceText(in: usernameField, with: username, placeholder: "Username")
+        usernameField.typeText("\n")
         let passwordField = app.secureTextFields["signin.password"]
         XCTAssertTrue(passwordField.waitForExistence(timeout: 5), "password field missing")
-        passwordField.tap()
+        XCTAssertTrue(
+            waitUntil(timeout: 5) { passwordField.hasFocus },
+            "username Return did not move to the password field"
+        )
         passwordField.typeText(password)
-        let submit = app.buttons["signin.button"]
-        XCTAssertTrue(submit.exists, "Sign In button missing")
-        submit.tap()
+        passwordField.typeText("\n")
         XCTAssertTrue(
             accountButton.waitForExistence(timeout: 25),
             "sign-in did not reach Home"

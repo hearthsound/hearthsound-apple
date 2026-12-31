@@ -70,6 +70,8 @@ enum ArtistScene: String, PreviewScene {
     case loading = "Loading"
     /// The stored artist page with biography, songs, albums and similar artists.
     case filled = "Filled"
+    /// The stored artist page with a biography too short to need More.
+    case shortBiography = "Short Biography"
     /// The artist page with nothing on it.
     case empty = "Empty"
     /// The server did not answer.
@@ -104,6 +106,8 @@ enum ArtistScene: String, PreviewScene {
         switch self {
         case .filled:
             return Samples.filledArtist
+        case .shortBiography:
+            return Samples.shortBiographyArtist
         case .empty:
             return Samples.emptyArtist
         case .loading, .failed, .notFound:
