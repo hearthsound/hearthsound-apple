@@ -474,9 +474,20 @@ struct PlaybackControllerTests {
         #expect(streamRequest.queryValue("timeOffset") == "30.000")
     }
 
-    /// Checks a surround file plays as a stereo transcode and seeks to a whole second.
+    /// Checks a surround file plays as a stereo transcode and seeks to a whole second,
+    /// both when the server does not report the channel count and when it does.
     @MainActor
-    @Test(arguments: [0, 6]) func surroundPlaysAsStereoTranscode(channels: Int) async throws {
+    @Test func surroundPlaysAsStereoTranscode() async throws {
+        for channels in [0, 6] {
+            try await checkSurroundTranscode(channels: channels)
+        }
+    }
+
+    /// Checks one surround channel count plays as a stereo transcode and seeks to a whole second.
+    ///
+    /// - Parameter channels: The channel count the server reports, or zero when it does not say.
+    @MainActor
+    private func checkSurroundTranscode(channels: Int) async throws {
         let harness = try PlaybackHarness { request in
             if request.path.hasSuffix("/rest/getSong") {
                 return songResponse(id: "tr_1", contentType: "audio/x-wavpack", suffix: "wv", channels: channels)
