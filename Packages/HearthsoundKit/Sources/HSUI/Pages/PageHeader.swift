@@ -164,59 +164,19 @@ struct EntityToolbar: ToolbarContent {
             )
             .accessibilityIdentifier("page.like")
             Menu {
-                if let collection {
-                    Button {
-                        enqueue(collection, next: true)
-                    } label: {
-                        Label {
-                            Text("Play Next", bundle: #bundle)
-                        } icon: {
-                            Image(systemName: "text.line.first.and.arrowtriangle.forward")
-                        }
-                    }
-                    Button {
-                        enqueue(collection, next: false)
-                    } label: {
-                        Label {
-                            Text("Play Last", bundle: #bundle)
-                        } icon: {
-                            Image(systemName: "text.line.last.and.arrowtriangle.forward")
-                        }
-                    }
-                    Divider()
-                }
-                RatingStars(rating: feedback.rating) { star in
-                    session.actions.rate(star, id: id, feedback: feedback)
-                }
-                Button {
-                    session.actions.setInLibrary(!inLibrary, id: id, current: inLibrary)
-                } label: {
-                    Label {
-                        Text(
-                            inLibrary ? "Remove from Library" : "Add to Library",
-                            bundle: #bundle
-                        )
-                    } icon: {
-                        Image(systemName: inLibrary ? "minus.circle" : "plus.circle")
-                    }
-                }
+                EntityMenu(
+                    session: session,
+                    id: id,
+                    feedback: feedback,
+                    inLibrary: inLibrary,
+                    collection: collection,
+                    onFailure: onFailure
+                )
             } label: {
                 Image(systemName: "ellipsis")
             }
             .accessibilityLabel(Text("More", bundle: #bundle))
             .accessibilityIdentifier("page.more")
-        }
-    }
-
-    /// Adds the page's collection to the queue with Play Next or Play Last.
-    ///
-    /// - Parameters:
-    ///   - collection: The collection to add.
-    ///   - next: Whether the songs play next or last.
-    private func enqueue(_ collection: SongCollection, next: Bool) {
-        Task {
-            let error = await session.enqueue(collection, next: next)
-            onFailure?(error)
         }
     }
 }

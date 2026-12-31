@@ -127,23 +127,8 @@ private struct PlaylistContent: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    Button {
-                        enqueue(next: true)
-                    } label: {
-                        Label {
-                            Text("Play Next", bundle: #bundle)
-                        } icon: {
-                            Image(systemName: "text.line.first.and.arrowtriangle.forward")
-                        }
-                    }
-                    Button {
-                        enqueue(next: false)
-                    } label: {
-                        Label {
-                            Text("Play Last", bundle: #bundle)
-                        } icon: {
-                            Image(systemName: "text.line.last.and.arrowtriangle.forward")
-                        }
+                    QueueButtons { next in
+                        enqueue(next: next)
                     }
                 } label: {
                     Image(systemName: "ellipsis")

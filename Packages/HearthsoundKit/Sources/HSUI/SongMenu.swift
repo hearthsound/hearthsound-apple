@@ -30,24 +30,8 @@ struct SongMenu: View {
     /// The menu entries.
     var body: some View {
         if let song {
-            Button {
-                session.enqueue(song, next: true)
-            } label: {
-                Label {
-                    Text("Play Next", bundle: #bundle)
-                } icon: {
-                    Image(systemName: "text.line.first.and.arrowtriangle.forward")
-                }
-            }
-            .disabled(!session.isPlayable(song))
-            Button {
-                session.enqueue(song, next: false)
-            } label: {
-                Label {
-                    Text("Play Last", bundle: #bundle)
-                } icon: {
-                    Image(systemName: "text.line.last.and.arrowtriangle.forward")
-                }
+            QueueButtons { next in
+                session.enqueue(song, next: next)
             }
             .disabled(!session.isPlayable(song))
             Divider()
@@ -70,9 +54,11 @@ struct SongMenu: View {
                 Image(systemName: "hand.thumbsdown")
             }
         }
+        Divider()
         RatingStars(rating: feedback.rating) { star in
             session.actions.rate(star, id: id, feedback: current?() ?? feedback)
         }
+        Divider()
         Button {
             session.actions.setInLibrary(!inLibrary, id: id, current: inLibrary)
         } label: {
