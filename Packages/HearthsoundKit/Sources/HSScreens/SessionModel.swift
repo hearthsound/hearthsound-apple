@@ -277,6 +277,9 @@ package final class SessionModel {
         playlists.onUnauthorized = { [weak self] in
             self?.openReauthentication()
         }
+        playlists.onChange = { [weak self] change in
+            self?.spread(change)
+        }
         playback.onPicked = { [weak self] source in
             self?.recordPicked(source)
         }

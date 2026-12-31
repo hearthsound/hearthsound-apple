@@ -27,14 +27,16 @@ package struct PlaylistEditRow: Identifiable, Hashable, Sendable {
 /// remove anything twice.
 @MainActor
 @Observable
-package final class PlaylistEditModel {
+package final class PlaylistEditModel: Identifiable {
     /// What saving the edit did.
     package enum SaveOutcome: Equatable, Sendable {
         /// The edit is stored.
         case saved
         /// The playlist changed elsewhere; nothing was written.
         case changedElsewhere
-        /// A request failed.
+        /// The name and the removals are stored, but the new order is not.
+        case orderNotSaved(HSError)
+        /// A request failed; nothing was written.
         case failed(HSError)
     }
 
@@ -45,6 +47,7 @@ package final class PlaylistEditModel {
     /// The rows in their current order.
     package private(set) var rows: [PlaylistEditRow]
 
+    private let isGenerated: Bool
     private var baseName: String
     private var baseIDs: [String]
     private var removed: [Int] = []
@@ -58,6 +61,7 @@ package final class PlaylistEditModel {
     ///   - actions: The playlist writes.
     package init(playlist: Playlist, songs: [Song], actions: PlaylistActions) {
         self.playlistID = playlist.id
+        self.isGenerated = playlist.generatedBy != nil
         self.baseName = playlist.name
         self.name = playlist.name
         self.baseIDs = songs.map(\.id)
@@ -116,12 +120,14 @@ package final class PlaylistEditModel {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let nameChanged = trimmed != baseName
         let removes = removed.sorted()
-        if nameChanged || !removes.isEmpty {
+        let writesFirst = nameChanged || !removes.isEmpty
+        if writesFirst {
             guard Playlist.isValidName(trimmed) else { return .failed(.invalid(detail: nil)) }
             let error = await actions.update(
                 id: playlistID,
                 name: nameChanged ? trimmed : nil,
-                removing: removes
+                removing: removes,
+                isGenerated: isGenerated
             )
             if let error {
                 return .failed(error)
@@ -130,8 +136,8 @@ package final class PlaylistEditModel {
         }
         let order = rows.map(\.id)
         if order != Array(0..<rows.count) {
-            if let error = await actions.reorder(playlistID, order: order) {
-                return .failed(error)
+            if let error = await actions.reorder(playlistID, order: order, isGenerated: isGenerated) {
+                return writesFirst ? .orderNotSaved(error) : .failed(error)
             }
             rebaseAfterReorder()
         }

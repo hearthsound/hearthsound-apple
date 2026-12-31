@@ -196,7 +196,7 @@ struct PlaylistCardLink: View {
             }
             StartRadioButton(session: session, seed: .playlist(playlist.id))
             Button {
-                presentAddition(.collection(.playlist(playlist.id)), router: router)
+                router.addition = .collection(.playlist(playlist.id))
             } label: {
                 Label {
                     Text("Add to Playlist", bundle: #bundle)

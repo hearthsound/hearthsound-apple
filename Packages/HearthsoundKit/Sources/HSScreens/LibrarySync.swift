@@ -71,6 +71,12 @@ package final class LibrarySync {
     private var refreshTask: Task<Void, Never>?
     private var refreshPending = false
     private var runningParts: [Part: Task<HSError?, Never>] = [:]
+    /// Counts client changes, so a read through the old clients does not end the entry of a newer one.
+    private var clientGeneration = 0
+    /// How many ordered reads were started; the number of a read tells which one is newer.
+    private var startedReads = 0
+    /// The newest stored read of each ordered list, by list key.
+    private var storedReads: [String: Int] = [:]
     private var libraryChangedTask: Task<Void, Never>?
     private var isStopped = false
     private var starredTask: Task<Result<(albums: [Album], artists: [Artist]), HSError>, Never>?
@@ -98,7 +104,8 @@ package final class LibrarySync {
         self.now = now
     }
 
-    /// Replaces the API clients after a key change.
+    /// Replaces the API clients after a key change. A refresh asked for from now on does not join one that
+    /// still runs with the old key.
     ///
     /// - Parameters:
     ///   - native: The new native API client.
@@ -106,6 +113,10 @@ package final class LibrarySync {
     package func update(native: NativeAPI, rest: RestClient) {
         self.native = native
         self.rest = rest
+        clientGeneration += 1
+        runningParts = [:]
+        starredTask = nil
+        starredToken = nil
     }
 
     /// Stops every refresh and event follow-up for good, as on sign-out.
@@ -138,14 +149,67 @@ package final class LibrarySync {
         if let running = runningParts[part] {
             return await running.value
         }
+        let generation = clientGeneration
         let task = Task { @MainActor [weak self] () -> HSError? in
             guard let self else { return nil }
             let result = await self.performRefresh(part)
-            self.runningParts[part] = nil
+            if self.clientGeneration == generation {
+                self.runningParts[part] = nil
+            }
             return result
         }
         runningParts[part] = task
         return await task.value
+    }
+
+    /// Fetches and stores one part with an answer that is newer than a change just made on the server.
+    ///
+    /// A refresh that already runs may carry the state from before the change, so it ends first.
+    ///
+    /// - Parameter part: The part to refresh.
+    /// - Returns: The error that stopped the refresh, or nil on success.
+    package func refreshAfterChange(_ part: Part) async -> HSError? {
+        if let running = runningParts[part] {
+            _ = await running.value
+        }
+        return await refresh(part)
+    }
+
+    /// Removes a playlist that was deleted on the server, then reads the playlists and Recently Played.
+    ///
+    /// Playlist reads that started before the deletion are not stored any more, so they cannot bring it back.
+    ///
+    /// - Parameter id: The playlist's client id.
+    package func playlistDeleted(_ id: String) async {
+        guard !isStopped else { return }
+        storedReads[Self.playlistsReadKey] = startedReads
+        await store.removePlaylist(id)
+        _ = await refreshAfterChange(.playlists)
+        _ = await refreshAfterChange(.recent)
+        apply(.libraryChanged)
+    }
+
+    /// The key of the playlist list among the ordered reads.
+    private static let playlistsReadKey = "playlists"
+
+    /// Numbers a read that is about to start.
+    ///
+    /// - Returns: The read's number, larger than that of every earlier read.
+    private func beginRead() -> Int {
+        startedReads += 1
+        return startedReads
+    }
+
+    /// Whether a finished read may be stored: no read that started later was stored before it.
+    ///
+    /// - Parameters:
+    ///   - read: The number from `beginRead()`.
+    ///   - key: The list that was read.
+    /// - Returns: True when the answer is the newest for its list, which it then counts as.
+    private func claimStore(_ read: Int, of key: String) -> Bool {
+        guard read > storedReads[key, default: 0] else { return false }
+        storedReads[key] = read
+        return true
     }
 
     /// Fetches and stores one part without coalescing callers.
@@ -238,7 +302,7 @@ package final class LibrarySync {
         switch event {
         case .playlistChanged(let id):
             Task { [weak self] in
-                _ = await self?.refreshPlaylist(id)
+                _ = await self?.refreshPlaylist(id, onlyIfChanged: true)
             }
         case .libraryChanged:
             scheduleLibraryChangedRefresh()
@@ -701,17 +765,15 @@ package final class LibrarySync {
         return albums
     }
 
-    /// Fetches and stores the playlist list once.
-    ///
-    /// A stopped sync returns an empty list without a request.
-    ///
-    /// - Returns: The fetched playlists, or the mapped error.
     /// Refreshes one playlist: one `getPlaylists` read, then its songs with
     /// its change marker, or `.notFound` when the list no longer holds it.
     ///
-    /// - Parameter id: The playlist's client id.
+    /// - Parameters:
+    ///   - id: The playlist's client id.
+    ///   - onlyIfChanged: Whether songs stored with the current change marker are kept without reading them
+    ///     again. An event that echoes this app's own write asks for this.
     /// - Returns: The error, or nil on success.
-    package func refreshPlaylist(_ id: String) async -> HSError? {
+    package func refreshPlaylist(_ id: String, onlyIfChanged: Bool = false) async -> HSError? {
         guard !isStopped else { return nil }
         switch await refreshPlaylists() {
         case .failure(let error):
@@ -720,15 +782,27 @@ package final class LibrarySync {
             guard let playlist = playlists.first(where: { $0.id == id }) else {
                 return .notFound
             }
+            if onlyIfChanged, !playlist.changed.isEmpty,
+                store.revision(of: .playlist(id)) == playlist.changed {
+                return nil
+            }
             return await refreshSongs(.playlist(id), revision: playlist.changed)
         }
     }
 
+    /// Fetches and stores the playlist list once.
+    ///
+    /// A stopped sync returns an empty list without a request.
+    ///
+    /// - Returns: The fetched playlists, or the mapped error.
     private func refreshPlaylists() async -> Result<[Playlist], HSError> {
         guard !isStopped else { return .success([]) }
+        let read = beginRead()
         do {
             let playlists = try await rest.playlists()
-            await store.replacePlaylists(playlists)
+            if claimStore(read, of: Self.playlistsReadKey) {
+                await store.replacePlaylists(playlists)
+            }
             return .success(playlists)
         } catch {
             return .failure(report(error))
@@ -749,6 +823,7 @@ package final class LibrarySync {
     /// - Returns: The error, or nil on success.
     private func refreshSongs(_ collection: SongCollection, revision: String?) async -> HSError? {
         guard !isStopped else { return nil }
+        let read = beginRead()
         do {
             let songs: [Song]
             let keepsDetails: Bool
@@ -773,7 +848,9 @@ package final class LibrarySync {
                 songs = try await rest.randomSongs(count: Self.homeLongListSize)
                 keepsDetails = false
             }
-            await store.replaceSongs(songs, in: collection, revision: revision, keepsDetails: keepsDetails)
+            if claimStore(read, of: collection.key) {
+                await store.replaceSongs(songs, in: collection, revision: revision, keepsDetails: keepsDetails)
+            }
             return nil
         } catch {
             return report(error)
@@ -828,9 +905,9 @@ package final class LibrarySync {
             self.onLibraryChanged?()
             var error = await self.refreshSongs(.liked, revision: nil)
             if self.stops(error) { return }
-            error = await self.refresh(.artists)
+            error = await self.refreshAfterChange(.artists)
             if self.stops(error) { return }
-            _ = await self.refresh(.albums)
+            _ = await self.refreshAfterChange(.albums)
         }
     }
 

@@ -215,6 +215,29 @@ package final class LibraryStore: Sendable {
         }
     }
 
+    /// Removes one deleted playlist with its song list and its Recently Played entry.
+    ///
+    /// - Parameter id: The playlist's client id.
+    package func removePlaylist(_ id: String) async {
+        guard !lifecycle.isClosed else { return }
+        do {
+            try await writer.write { db in
+                try db.execute(sql: "DELETE FROM playlist WHERE id = ?", arguments: [id])
+                try db.execute(
+                    sql: "DELETE FROM collection WHERE key = ?",
+                    arguments: [ListKey.playlistPrefix + id]
+                )
+                try db.execute(
+                    sql: "DELETE FROM recentItem WHERE kind = ? AND itemID = ?",
+                    arguments: [RecentItem.Kind.playlist.rawValue, id]
+                )
+                try Self.deleteOrphanSongs(db)
+            }
+        } catch {
+            log.error("A deleted playlist could not be removed from the library")
+        }
+    }
+
     /// Replaces the stored album list. Albums the list no longer holds leave the library.
     ///
     /// - Parameters:

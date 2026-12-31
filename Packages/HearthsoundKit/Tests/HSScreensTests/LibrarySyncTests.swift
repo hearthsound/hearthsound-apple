@@ -241,6 +241,11 @@ struct LibrarySyncTests {
         #expect(queueCount(harness.server, source: "playlist:pl_1") == 1)
         #expect(store.revision(of: .playlist("pl_1")) == "c2")
         #expect(harness.server.requests.filter { $0.path == "/rest/getPlaylists" }.count == 1)
+
+        // An event that echoes a change already stored reads the list, not the songs again.
+        #expect(await sync.refreshPlaylist("pl_1", onlyIfChanged: true) == nil)
+        #expect(harness.server.requests.filter { $0.path == "/rest/getPlaylists" }.count == 2)
+        #expect(queueCount(harness.server, source: "playlist:pl_1") == 1)
     }
 
     /// Checks library change events are coalesced into one refresh two seconds

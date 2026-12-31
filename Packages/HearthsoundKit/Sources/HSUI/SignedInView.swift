@@ -97,7 +97,7 @@ final class Router {
     }
 }
 
-/// The signed-in container: the Home, Library and Search tabs, the router and
+/// The signed-in container: the Home, Radio, Library and Search tabs, the router and
 /// the re-authentication sheet.
 struct SignedInView: View {
     /// The signed-in session.
@@ -136,22 +136,22 @@ struct SignedInView: View {
                 }
             }
         }
-        .sheet(isPresented: additionPresented) {
-            if let addition = router.addition {
-                AddToPlaylistSheet(session: session, addition: addition)
+        .onChange(of: session.reauthentication != nil) { _, needed in
+            if needed {
+                router.addition = nil
             }
+        }
+        .sheet(item: additionOverTabs) { addition in
+            AddToPlaylistSheet(session: session, addition: addition)
+                .environment(router)
         }
     }
 
-    /// The Add to Playlist sheet while the player is not covering the tabs.
-    private var additionPresented: Binding<Bool> {
+    /// What the Add to Playlist sheet adds while the player is not covering the tabs; the player shows its own.
+    private var additionOverTabs: Binding<PlaylistAddition?> {
         Binding(
-            get: { router.addition != nil && !playerCovering },
-            set: { presented in
-                if !presented {
-                    router.addition = nil
-                }
-            }
+            get: { playerCovering ? nil : router.addition },
+            set: { router.addition = $0 }
         )
     }
 

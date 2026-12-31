@@ -24,6 +24,8 @@ struct SongMenu: View {
     var song: Song?
     /// Removes the song from the playlist whose menu this is, when any.
     var onRemove: (() -> Void)?
+    /// Whether removing has to wait, as while another change to the playlist is being saved.
+    var isRemoveDisabled = false
 
     @Environment(Router.self) private var router
 
@@ -36,7 +38,7 @@ struct SongMenu: View {
             .disabled(!session.isPlayable(song))
             StartRadioButton(session: session, seed: .track(song.id))
             Button {
-                presentAddition(.song(song), router: router)
+                router.addition = .song(song)
             } label: {
                 Label {
                     Text("Add to Playlist", bundle: #bundle)
@@ -54,6 +56,7 @@ struct SongMenu: View {
                         Image(systemName: "minus.circle")
                     }
                 }
+                .disabled(isRemoveDisabled)
             }
             Divider()
         }

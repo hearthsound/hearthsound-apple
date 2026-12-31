@@ -71,15 +71,14 @@ private struct PlaylistContent: View {
     @State private var isDeleting = false
     @State private var actionRunning = false
     @State private var editModel: PlaylistEditModel?
-    @State private var showingEdit = false
     @State private var confirmingGenerated: GeneratedAction?
 
     /// What touching a generated playlist would do after the listener agrees.
     private enum GeneratedAction {
         /// Open the edit sheet.
         case edit
-        /// Remove the row at a position.
-        case remove(Int)
+        /// Remove the row at a position of the songs shown when the listener asked.
+        case remove(Int, songs: [Song])
         /// Toggle sharing.
         case share
     }
@@ -122,7 +121,8 @@ private struct PlaylistContent: View {
                                     isPageRow: true,
                                     onRemove: session.owns(playlist) ? {
                                         requestRemove(at: entry.index, songs: list.songs, playlist: playlist)
-                                    } : nil
+                                    } : nil,
+                                    isRemoveDisabled: actionRunning
                                 ) {
                                     session.playback.play(
                                         list.songs,
@@ -187,11 +187,9 @@ private struct PlaylistContent: View {
                 bundle: #bundle
             )
         }
-        .sheet(isPresented: $showingEdit) {
-            if let editModel {
-                PlaylistEditSheet(session: session, model: editModel) {
-                    actionFailure = nil
-                }
+        .sheet(item: $editModel) { model in
+            PlaylistEditSheet(session: session, model: model) {
+                actionFailure = nil
             }
         }
         .toolbar {
@@ -202,7 +200,7 @@ private struct PlaylistContent: View {
                     }
                     StartRadioButton(session: session, seed: .playlist(playlist.id))
                     Button {
-                        presentAddition(.collection(.playlist(playlist.id)), router: router)
+                        router.addition = .collection(.playlist(playlist.id))
                     } label: {
                         Label {
                             Text("Add to Playlist", bundle: #bundle)
@@ -221,7 +219,7 @@ private struct PlaylistContent: View {
                                 Image(systemName: "pencil")
                             }
                         }
-                        .disabled(actionRunning)
+                        .disabled(actionRunning || page.songs == nil)
                         .accessibilityIdentifier("playlist.edit")
                         Button {
                             requestShare(playlist)
@@ -273,6 +271,7 @@ private struct PlaylistContent: View {
     /// - Parameter next: Whether the songs play next or last.
     private func enqueue(next: Bool) {
         Task {
+            actionFailure = nil
             playError = nil
             playError = await session.enqueue(.playlist(page.playlist.id), next: next)
         }
@@ -391,11 +390,7 @@ private struct PlaylistContent: View {
     ///   - songs: Its songs, in order.
     private func openEdit(playlist: Playlist, songs: [Song]) {
         actionFailure = nil
-        // Let the menu finish dismissing before the sheet is presented.
-        Task { @MainActor in
-            editModel = session.playlists.edit(playlist, songs: songs)
-            showingEdit = true
-        }
+        editModel = session.playlists.edit(playlist, songs: songs)
     }
 
     /// Asks before removing a row from a generated playlist.
@@ -406,7 +401,7 @@ private struct PlaylistContent: View {
     ///   - playlist: The playlist.
     private func requestRemove(at index: Int, songs: [Song], playlist: Playlist) {
         if playlist.generatedBy != nil {
-            confirmingGenerated = .remove(index)
+            confirmingGenerated = .remove(index, songs: songs)
         } else {
             Task { await remove(at: index, songs: songs, playlist: playlist) }
         }
@@ -431,10 +426,10 @@ private struct PlaylistContent: View {
             break
         case .changedElsewhere:
             actionFailure = String(
-                localized: "This playlist changed somewhere else. Close and try again.",
+                localized: "This playlist changed somewhere else. Try again.",
                 bundle: #bundle
             )
-        case .failed:
+        case .orderNotSaved, .failed:
             actionFailure = String(localized: "Could not save the playlist.", bundle: #bundle)
         }
     }
@@ -445,11 +440,11 @@ private struct PlaylistContent: View {
     ///   - action: The confirmed action.
     ///   - playlist: The playlist.
     private func confirmGenerated(_ action: GeneratedAction, playlist: Playlist) {
-        let songs = page.songs?.songs ?? []
         switch action {
         case .edit:
+            guard let songs = page.songs?.songs else { return }
             openEdit(playlist: playlist, songs: songs)
-        case .remove(let index):
+        case .remove(let index, let songs):
             Task { await remove(at: index, songs: songs, playlist: playlist) }
         case .share:
             Task { await share(playlist) }
@@ -474,7 +469,7 @@ private struct PlaylistContent: View {
         guard !actionRunning else { return }
         actionRunning = true
         actionFailure = nil
-        let error = await session.playlists.setPublic(!playlist.isPublic, id: playlist.id)
+        let error = await session.playlists.setPublic(!playlist.isPublic, of: playlist)
         actionRunning = false
         if error != nil {
             actionFailure = String(localized: "Could not change sharing.", bundle: #bundle)
@@ -498,6 +493,7 @@ private struct PlaylistContent: View {
     /// Starts or shuffles the playlist.
     private func play(shuffled: Bool) {
         Task {
+            actionFailure = nil
             playError = nil
             playError = await session.play(.playlist(page.playlist.id), shuffled: shuffled)
         }

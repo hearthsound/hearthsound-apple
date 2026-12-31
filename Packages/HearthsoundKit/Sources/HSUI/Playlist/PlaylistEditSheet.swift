@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // PlaylistEditSheet: rename, reorder and remove the songs of one playlist.
 import Foundation
+import HSDesign
 import HSModel
 import HSScreens
 import SwiftUI
@@ -50,6 +51,7 @@ struct PlaylistEditSheet: View {
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                         }
+                        .accessibilityElement(children: .combine)
                     }
                     .onDelete { offsets in
                         model.delete(at: offsets)
@@ -63,18 +65,11 @@ struct PlaylistEditSheet: View {
             .environment(\.editMode, .constant(.active))
             .accessibilityIdentifier("playlistEdit.songs")
             .formActions {
-                Button {
+                AccentButton(Text("Done", bundle: #bundle), isBusy: isSaving) {
                     Task { await save() }
-                } label: {
-                    HStack(spacing: 8) {
-                        Text("Done", bundle: #bundle)
-                        if isSaving {
-                            ProgressView()
-                        }
-                    }
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(isSaving)
+                .primaryPill()
+                .disabled(isSaving || !Playlist.isValidName(model.name))
                 .accessibilityIdentifier("playlistEdit.done")
             }
             .navigationTitle(Text("Edit Playlist", bundle: #bundle))
@@ -89,6 +84,7 @@ struct PlaylistEditSheet: View {
                     .disabled(isSaving)
                 }
             }
+            .interactiveDismissDisabled(isSaving)
             .yieldsToSignIn(session)
         }
     }
@@ -109,6 +105,8 @@ struct PlaylistEditSheet: View {
                 localized: "This playlist changed somewhere else. Close and try again.",
                 bundle: #bundle
             )
+        case .orderNotSaved:
+            failure = String(localized: "Could not save the new order. The other changes are saved.", bundle: #bundle)
         case .failed:
             failure = String(localized: "Could not save the playlist.", bundle: #bundle)
         }

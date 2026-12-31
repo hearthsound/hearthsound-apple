@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // NewPlaylistForm: the sheet that names and creates a playlist.
 import Foundation
+import HSDesign
 import HSModel
 import HSScreens
 import SwiftUI
@@ -19,6 +20,9 @@ struct NewPlaylistForm: View {
     @State private var name = ""
     @State private var isCreating = false
     @State private var failure: String?
+    /// The playlist when it was created without what should be in it; the button then adds that again.
+    @State private var created: Playlist?
+    @FocusState private var isNameFocused: Bool
 
     /// The form.
     var body: some View {
@@ -29,7 +33,12 @@ struct NewPlaylistForm: View {
                         Text("Name", bundle: #bundle)
                     }
                     .textInputAutocapitalization(.words)
-                    .disabled(isCreating)
+                    .focused($isNameFocused)
+                    .submitLabel(.done)
+                    .onSubmit {
+                        Task { await create() }
+                    }
+                    .disabled(isCreating || created != nil)
                     .accessibilityIdentifier("newPlaylist.name")
                     if let failure {
                         Text(verbatim: failure)
@@ -40,17 +49,10 @@ struct NewPlaylistForm: View {
                 }
             }
             .formActions {
-                Button {
+                AccentButton(Text(created == nil ? "Create" : "Try Again", bundle: #bundle), isBusy: isCreating) {
                     Task { await create() }
-                } label: {
-                    HStack(spacing: 8) {
-                        Text("Create", bundle: #bundle)
-                        if isCreating {
-                            ProgressView()
-                        }
-                    }
                 }
-                .buttonStyle(.borderedProminent)
+                .primaryPill()
                 .disabled(!Playlist.isValidName(name) || isCreating)
                 .accessibilityIdentifier("newPlaylist.create")
             }
@@ -61,33 +63,50 @@ struct NewPlaylistForm: View {
                     Button {
                         dismiss()
                     } label: {
-                        Text("Cancel", bundle: #bundle)
+                        Text(created == nil ? "Cancel" : "Done", bundle: #bundle)
                     }
                     .disabled(isCreating)
                 }
             }
+            .onAppear {
+                isNameFocused = true
+            }
+            .interactiveDismissDisabled(isCreating)
             .yieldsToSignIn(session)
         }
     }
 
-    /// Creates the playlist and reports the outcome.
+    /// Creates the playlist and reports the outcome. After a creation without its songs, only adds them again.
     private func create() async {
         guard Playlist.isValidName(name), !isCreating else { return }
         isCreating = true
         failure = nil
+        if let created, let addition {
+            let error = await session.playlists.add(addition, to: created.id)
+            isCreating = false
+            if error == nil {
+                onCreated(created)
+                dismiss()
+            } else {
+                failure = Self.withoutSongsText
+            }
+            return
+        }
         let outcome = await session.playlists.create(name: name, adding: addition)
         isCreating = false
         switch outcome {
         case .created(let playlist):
             onCreated(playlist)
             dismiss()
-        case .createdWithoutSongs:
-            failure = String(
-                localized: "The playlist was created, but the songs could not be added.",
-                bundle: #bundle
-            )
+        case .createdWithoutSongs(let playlist):
+            created = playlist
+            failure = Self.withoutSongsText
         case .failed:
             failure = String(localized: "Could not create the playlist.", bundle: #bundle)
         }
+    }
+    /// The message when the playlist exists but its songs could not be added.
+    private static var withoutSongsText: String {
+        String(localized: "The playlist was created, but the songs could not be added.", bundle: #bundle)
     }
 }

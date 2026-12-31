@@ -116,6 +116,8 @@ struct SongRow: View {
     var isPageRow = false
     /// Removes the song from the playlist whose page this is, when any.
     var onRemove: (() -> Void)?
+    /// Whether removing has to wait, as while another change to the playlist is being saved.
+    var isRemoveDisabled = false
     /// The action for tapping the row.
     let onPlay: () -> Void
 
@@ -186,7 +188,8 @@ struct SongRow: View {
             albumID: song.albumID,
             artistID: song.artists.first?.id,
             song: song,
-            onRemove: onRemove
+            onRemove: onRemove,
+            isRemoveDisabled: isRemoveDisabled
         )
     }
 

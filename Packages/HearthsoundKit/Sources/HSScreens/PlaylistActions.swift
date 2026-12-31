@@ -7,11 +7,14 @@ import HSRestAPI
 import HSTransport
 
 /// What is added to a playlist: one song or a whole collection.
-public enum PlaylistAddition: Hashable, Sendable {
+public enum PlaylistAddition: Hashable, Identifiable, Sendable {
     /// One song.
     case song(Song)
     /// A whole album, artist or playlist.
     case collection(SongCollection)
+
+    /// The addition itself, so a sheet can be presented for it.
+    public var id: Self { self }
 }
 
 /// The playlist writes the listener makes: creating, adding to and deleting playlists.
@@ -31,8 +34,20 @@ package final class PlaylistActions {
         case failed(HSError)
     }
 
+    /// Why adding to a playlist failed.
+    package enum AddFailure: Equatable, Sendable {
+        /// The playlist was deleted elsewhere.
+        case playlistGone
+        /// The playlist exists, but the server does not hold what should be added.
+        case additionNotFound
+        /// Any other error.
+        case failed(HSError)
+    }
+
     /// Called when the server asks for a new sign-in.
     package var onUnauthorized: (() -> Void)?
+    /// Called when a song joined the library because it was added to a playlist.
+    package var onChange: ((EntityChange) -> Void)?
 
     private var native: NativeAPI
     private var rest: RestClient
@@ -80,6 +95,9 @@ package final class PlaylistActions {
                 songIDs = [song.id]
             }
             let playlist = try await rest.createPlaylist(name: trimmed, songIDs: songIDs)
+            for id in songIDs {
+                onChange?(EntityChange(id: id, inLibrary: true))
+            }
             _ = await sync.refreshPlaylist(playlist.id)
             if case .collection(let collection)? = addition {
                 do {
@@ -106,12 +124,13 @@ package final class PlaylistActions {
     /// - Parameters:
     ///   - addition: What to add.
     ///   - id: The playlist's client id.
-    /// - Returns: The error, or nil on success.
-    package func add(_ addition: PlaylistAddition, to id: String) async -> HSError? {
+    /// - Returns: Why it failed, or nil on success.
+    package func add(_ addition: PlaylistAddition, to id: String) async -> AddFailure? {
         do {
             switch addition {
             case .song(let song):
                 try await rest.updatePlaylist(id: id, adding: [song.id])
+                onChange?(EntityChange(id: song.id, inLibrary: true))
             case .collection(let collection):
                 try await native.addToPlaylist(id: id, collection: collection)
             }
@@ -119,7 +138,9 @@ package final class PlaylistActions {
             sync.apply(.libraryChanged)
             return nil
         } catch {
-            return map(error)
+            let mapped = map(error)
+            guard mapped == .notFound else { return .failed(mapped) }
+            return await sync.refreshPlaylist(id) == .notFound ? .playlistGone : .additionNotFound
         }
     }
 
@@ -132,13 +153,16 @@ package final class PlaylistActions {
     ///   - isPublic: The new sharing state, when it changes.
     ///   - adding: Song ids to append.
     ///   - removing: Zero-based positions to remove.
+    ///   - isGenerated: Whether a service generated the playlist. The change makes it the listener's own,
+    ///     and its songs join the library.
     /// - Returns: The error, or nil on success.
     package func update(
         id: String,
         name: String? = nil,
         isPublic: Bool? = nil,
         adding: [String] = [],
-        removing: [Int] = []
+        removing: [Int] = [],
+        isGenerated: Bool = false
     ) async -> HSError? {
         do {
             try await rest.updatePlaylist(
@@ -149,13 +173,13 @@ package final class PlaylistActions {
                 removing: removing
             )
         } catch {
-            return map(error)
+            return await failed(error, writing: id)
         }
         _ = await sync.refreshPlaylist(id)
         if name != nil {
-            _ = await sync.refresh(.recent)
+            _ = await sync.refreshAfterChange(.recent)
         }
-        if !adding.isEmpty || !removing.isEmpty {
+        if !adding.isEmpty || !removing.isEmpty || isGenerated {
             sync.apply(.libraryChanged)
         }
         return nil
@@ -166,14 +190,18 @@ package final class PlaylistActions {
     /// - Parameters:
     ///   - id: The playlist's client id.
     ///   - order: The current zero-based positions, in their new order.
+    ///   - isGenerated: Whether a service generated the playlist; see `update`.
     /// - Returns: The error, or nil on success.
-    package func reorder(_ id: String, order: [Int]) async -> HSError? {
+    package func reorder(_ id: String, order: [Int], isGenerated: Bool = false) async -> HSError? {
         do {
             try await native.reorderPlaylist(id: id, order: order)
         } catch {
-            return map(error)
+            return await failed(error, writing: id)
         }
         _ = await sync.refreshPlaylist(id)
+        if isGenerated {
+            sync.apply(.libraryChanged)
+        }
         return nil
     }
 
@@ -181,13 +209,13 @@ package final class PlaylistActions {
     ///
     /// - Parameters:
     ///   - isPublic: The new sharing state.
-    ///   - id: The playlist's client id.
+    ///   - playlist: The playlist to share.
     /// - Returns: The error, or nil on success.
-    package func setPublic(_ isPublic: Bool, id: String) async -> HSError? {
-        await update(id: id, isPublic: isPublic)
+    package func setPublic(_ isPublic: Bool, of playlist: Playlist) async -> HSError? {
+        await update(id: playlist.id, isPublic: isPublic, isGenerated: playlist.generatedBy != nil)
     }
 
-    /// Keeps a generated playlist: it still refreshes, but no longer expires.
+    /// Keeps a generated playlist: it still refreshes, but no longer expires, and its songs join the library.
     ///
     /// - Parameter playlist: The playlist to keep.
     /// - Returns: The error, or nil on success.
@@ -195,9 +223,10 @@ package final class PlaylistActions {
         do {
             try await rest.keepPlaylist(id: playlist.id)
         } catch {
-            return map(error)
+            return await failed(error, writing: playlist.id)
         }
         _ = await sync.refreshPlaylist(playlist.id)
+        sync.apply(.libraryChanged)
         return nil
     }
 
@@ -209,7 +238,7 @@ package final class PlaylistActions {
         do {
             return .success(try await native.songs(in: .playlist(id)))
         } catch {
-            return .failure(map(error))
+            return .failure(await failed(error, writing: id))
         }
     }
 
@@ -230,20 +259,38 @@ package final class PlaylistActions {
         PlaylistEditModel(playlist: playlist, songs: songs, actions: self)
     }
 
-    /// Deletes a playlist and refreshes the lists around it.
+    /// Deletes a playlist. One that is already gone counts as deleted.
+    ///
+    /// Returns as soon as the server answered, so the page can close; the stored lists follow on their own.
     ///
     /// - Parameter playlist: The playlist to delete.
     /// - Returns: The error, or nil on success.
     package func delete(_ playlist: Playlist) async -> HSError? {
         do {
             try await rest.deletePlaylist(id: playlist.id)
-            _ = await sync.refresh(.playlists)
-            _ = await sync.refresh(.recent)
-            sync.apply(.libraryChanged)
-            return nil
         } catch {
-            return map(error)
+            let mapped = map(error)
+            guard mapped == .notFound else { return mapped }
         }
+        Task { [sync] in
+            await sync.playlistDeleted(playlist.id)
+        }
+        return nil
+    }
+
+    /// Maps the error of a request about one playlist. When the server does not know the playlist any more,
+    /// the stored lists are read again, so its page says so.
+    ///
+    /// - Parameters:
+    ///   - error: The thrown error.
+    ///   - id: The playlist's client id.
+    /// - Returns: The mapped error.
+    private func failed(_ error: Error, writing id: String) async -> HSError {
+        let mapped = map(error)
+        if mapped == .notFound {
+            _ = await sync.refreshPlaylist(id)
+        }
+        return mapped
     }
 
     /// Reports 401 and maps any error to `HSError`.

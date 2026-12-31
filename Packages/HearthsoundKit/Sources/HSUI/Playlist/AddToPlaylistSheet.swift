@@ -28,7 +28,7 @@ private struct YieldsToSignIn: ViewModifier {
             .onDisappear {
                 router.openSheets = max(0, router.openSheets - 1)
             }
-            .onChange(of: session.reauthentication != nil) { _, needed in
+            .onChange(of: session.reauthentication != nil, initial: true) { _, needed in
                 if needed {
                     dismiss()
                 }
@@ -61,6 +61,7 @@ struct AddToPlaylistSheet: View {
     @State private var addingID: String?
     @State private var failures: [String: String] = [:]
     @State private var confirming: Playlist?
+    @State private var playlistGone = false
     @State private var successCount = 0
 
     /// Creates the sheet and its part.
@@ -87,9 +88,15 @@ struct AddToPlaylistSheet: View {
                             Image(systemName: "plus")
                         }
                     }
+                    .disabled(addingID != nil)
                     .accessibilityIdentifier("addToPlaylist.new")
                 }
                 Section {
+                    if playlistGone {
+                        Text("This playlist no longer exists.", bundle: #bundle)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
                     stateContent
                 } header: {
                     Text("Your Playlists", bundle: #bundle)
@@ -104,6 +111,7 @@ struct AddToPlaylistSheet: View {
                     } label: {
                         Text("Cancel", bundle: #bundle)
                     }
+                    .disabled(addingID != nil)
                 }
             }
             .task {
@@ -138,6 +146,7 @@ struct AddToPlaylistSheet: View {
                     bundle: #bundle
                 )
             }
+            .interactiveDismissDisabled(addingID != nil)
             .yieldsToSignIn(session)
         }
     }
@@ -159,30 +168,24 @@ struct AddToPlaylistSheet: View {
     private var stateContent: some View {
         switch part.phase {
         case .loading:
-            HStack {
-                Spacer()
-                ProgressView()
-                Spacer()
-            }
+            loadingRow
         case .failed:
-            VStack(spacing: 8) {
-                Text("Could not load your playlists.", bundle: #bundle)
-                    .foregroundStyle(.secondary)
-                Button {
-                    Task { await part.refresh() }
-                } label: {
-                    Text("Try Again", bundle: #bundle)
-                }
-            }
-            .frame(maxWidth: .infinity)
+            failedRow
         case .notFound:
             Text("No Playlists Yet", bundle: #bundle)
                 .foregroundStyle(.secondary)
         case .content(let playlists):
             let owned = playlists.filter { session.owns($0) }
             if owned.isEmpty {
-                Text("No Playlists Yet", bundle: #bundle)
-                    .foregroundStyle(.secondary)
+                if part.refreshError != nil {
+                    failedRow
+                } else if playlists.contains(where: \.owner.isEmpty) {
+                    // Stored by an older version of the app, without owners; the refresh brings them.
+                    loadingRow
+                } else {
+                    Text("No Playlists Yet", bundle: #bundle)
+                        .foregroundStyle(.secondary)
+                }
             } else {
                 ForEach(owned) { playlist in
                     Button {
@@ -212,6 +215,26 @@ struct AddToPlaylistSheet: View {
         }
     }
 
+    /// The spinner while the playlists are read.
+    private var loadingRow: some View {
+        ProgressView()
+            .frame(maxWidth: .infinity)
+    }
+
+    /// The failure with Try Again.
+    private var failedRow: some View {
+        VStack(spacing: 8) {
+            Text("Could not load your playlists.", bundle: #bundle)
+                .foregroundStyle(.secondary)
+            Button {
+                Task { await part.refresh() }
+            } label: {
+                Text("Try Again", bundle: #bundle)
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+
     /// Asks before touching a generated playlist; adds at once otherwise.
     ///
     /// - Parameter playlist: The playlist tapped.
@@ -229,10 +252,15 @@ struct AddToPlaylistSheet: View {
     private func performAdd(to playlist: Playlist) async {
         addingID = playlist.id
         failures[playlist.id] = nil
-        let error = await session.playlists.add(addition, to: playlist.id)
+        playlistGone = false
+        let failure = await session.playlists.add(addition, to: playlist.id)
         addingID = nil
-        if let error {
-            failures[playlist.id] = addFailureText(error)
+        if let failure {
+            if failure == .playlistGone {
+                playlistGone = true
+            } else {
+                failures[playlist.id] = addFailureText(failure)
+            }
             return
         }
         successCount += 1
@@ -241,24 +269,12 @@ struct AddToPlaylistSheet: View {
 
     /// The failure text shown in the playlist's row.
     ///
-    /// - Parameter error: The error the add returned.
+    /// - Parameter failure: Why the add failed.
     /// - Returns: The message.
-    private func addFailureText(_ error: HSError) -> String {
-        if error == .notFound, case .collection(.artist) = addition {
+    private func addFailureText(_ failure: PlaylistActions.AddFailure) -> String {
+        if failure == .additionNotFound, case .collection(.artist) = addition {
             return String(localized: "This artist is not in your library.", bundle: #bundle)
         }
         return String(localized: "Could not add this.", bundle: #bundle)
-    }
-}
-
-/// Opens the Add to Playlist sheet after the menu that asked for it dismisses.
-///
-/// - Parameters:
-///   - addition: What is being added.
-///   - router: The tab router.
-@MainActor
-func presentAddition(_ addition: PlaylistAddition, router: Router) {
-    Task { @MainActor in
-        router.addition = addition
     }
 }

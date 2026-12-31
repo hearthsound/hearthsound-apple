@@ -88,7 +88,7 @@ struct EntityMenu: View {
             if let seed = collection.stationSeed {
                 StartRadioButton(session: session, seed: seed)
                 Button {
-                    presentAddition(.collection(collection), router: router)
+                    router.addition = .collection(collection)
                 } label: {
                     Label {
                         Text("Add to Playlist", bundle: #bundle)

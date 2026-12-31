@@ -170,8 +170,8 @@ struct PlaylistEditModelTests {
         model.remove(rowID: 1)
         model.move(from: IndexSet(integer: 1), to: 0)
         let first = await model.save()
-        if case .failed = first {} else {
-            Issue.record("expected failed, got \(first)")
+        if case .orderNotSaved = first {} else {
+            Issue.record("expected the order alone to fail, got \(first)")
         }
         #expect(plan.get().updates.count == 1)
 
