@@ -1866,6 +1866,7 @@ struct PlaybackControllerTests {
         #expect(retry.item.timeBase == 12)
         #expect(!harness.controller.isKept)
         await poll { harness.library.keptSong(songID: "tr_1")?.fileName != originalName }
+        await poll { harness.server.requests.contains { $0.path.hasSuffix("/rest/stream") } }
         let stream = try #require(harness.server.requests.last { $0.path.hasSuffix("/rest/stream") })
         #expect(stream.queryValue("format") == "opus")
     }
