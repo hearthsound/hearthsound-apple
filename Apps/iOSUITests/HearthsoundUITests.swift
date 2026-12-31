@@ -458,10 +458,23 @@ final class HearthsoundUITests: XCTestCase {
         }
         XCTAssertTrue(album.isHittable, "Grove Album 7 card stayed off screen")
 
+        let cardFrame = album.frame
         album.press(forDuration: 1)
         XCTAssertTrue(
             app.buttons["Play Next"].waitForExistence(timeout: 5),
             "card menu did not open"
+        )
+        let lifted = app.otherElements["Preview"]
+        XCTAssertTrue(lifted.exists, "the pressed card is hidden while its menu is open")
+        XCTAssertLessThan(
+            lifted.frame.width,
+            cardFrame.width * 1.3,
+            "more than the pressed card lifted"
+        )
+        XCTAssertLessThan(
+            abs(lifted.frame.midX - cardFrame.midX),
+            30,
+            "another card lifted"
         )
         // The artist page's own heart carries the same labels as the menu entry.
         let menuEntry = { (label: String) in
@@ -488,6 +501,31 @@ final class HearthsoundUITests: XCTestCase {
         XCTAssertTrue(
             waitUntil(timeout: 5) { !app.buttons["Play Next"].exists },
             "card menu stayed open"
+        )
+        album.press(forDuration: 1)
+        let rating = app.buttons.matching(
+            NSPredicate(format: "label BEGINSWITH 'Rating'")
+        ).firstMatch
+        XCTAssertTrue(rating.waitForExistence(timeout: 5), "Rating missing from the card menu")
+        let star = rating.label == "Rating: 4 of 5" ? 5 : 4
+        rating.tap()
+        let starButton = app.buttons["\(star) stars"]
+        XCTAssertTrue(starButton.waitForExistence(timeout: 5), "\(star) stars missing from the rating menu")
+        starButton.tap()
+        XCTAssertTrue(
+            waitUntil(timeout: 5) { !app.buttons["Play Next"].exists },
+            "the menu stayed open after a star"
+        )
+        album.press(forDuration: 1)
+        let rated = app.buttons["Rating: \(star) of 5"]
+        XCTAssertTrue(rated.waitForExistence(timeout: 5), "the rating did not reach the card menu")
+        rated.tap()
+        let sameStar = app.buttons["\(star) stars"]
+        XCTAssertTrue(sameStar.waitForExistence(timeout: 5), "\(star) stars missing from the rating menu")
+        sameStar.tap()
+        XCTAssertTrue(
+            waitUntil(timeout: 5) { !app.buttons["Play Next"].exists },
+            "the menu stayed open after clearing the rating"
         )
         album.tap()
 
