@@ -540,8 +540,6 @@ final class HearthsoundUITests: XCTestCase {
 
     // MARK: - Steps
 
-    /// Runs connect, certificate trust when shown, sign-in and a tone playback
-    /// against one proxy URL, then signs out.
     /// Starts a station from a song, opens the Radio tab, creates a playlist
     /// with a song in it, renames it in the edit sheet and deletes it.
     func testRadioAndPlaylists() throws {
@@ -631,7 +629,7 @@ final class HearthsoundUITests: XCTestCase {
         let delete = app.buttons["Delete Playlist"]
         XCTAssertTrue(delete.waitForExistence(timeout: 5), "Delete Playlist missing")
         delete.tap()
-        let confirm = app.buttons["playlist.confirmDelete"]
+        let confirm = app.buttons["playlist.confirmDelete"].firstMatch
         XCTAssertTrue(confirm.waitForExistence(timeout: 5), "delete question missing")
         confirm.tap()
         XCTAssertTrue(
@@ -642,6 +640,8 @@ final class HearthsoundUITests: XCTestCase {
         )
     }
 
+    /// Runs connect, certificate trust when shown, sign-in and a tone playback
+    /// against one proxy URL, then signs out.
     private func runProxyFlow(address: String, name: String, user: String, password: String) {
         connect(to: address)
         let outcome = waitForSignInOrCertificate(timeout: 30)

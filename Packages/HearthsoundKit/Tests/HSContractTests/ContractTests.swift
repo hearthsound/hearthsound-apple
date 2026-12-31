@@ -334,8 +334,15 @@ struct ContractTests {
         try await rest.updatePlaylist(id: created.id, isPublic: false)
         let unshared = try #require(try await rest.playlists().first { $0.id == created.id })
         #expect(unshared.isPublic == false)
+        try await rest.keepPlaylist(id: created.id)
         try await rest.deletePlaylist(id: created.id)
         #expect(try await rest.playlists().contains { $0.id == created.id } == false)
+        do {
+            try await rest.deletePlaylist(id: created.id)
+            Issue.record("deleting a playlist twice succeeded")
+        } catch let error as HSError {
+            #expect(error == .notFound)
+        }
 
         // Revoking the key invalidates it.
         try await native.revokeKey(id: keyID)
