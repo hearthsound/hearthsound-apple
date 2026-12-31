@@ -132,6 +132,7 @@ private struct ArtistsOrderView: View {
             }
             .listSectionSeparator(.hidden)
         }
+        .listStyle(.plain)
         .pageBottomSpace(endsWithListRow: true)
     }
 
