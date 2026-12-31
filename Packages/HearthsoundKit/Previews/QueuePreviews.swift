@@ -36,6 +36,12 @@ enum QueueScene: String, PreviewScene {
     case nothingUpcoming = "Nothing Upcoming"
     /// Songs the server has yet to fetch, is fetching, failed to fetch or cannot play.
     case fetching = "Fetching"
+    /// A station playing, with its songs hidden until they play.
+    case stationPlaying = "Station Playing"
+    /// A station whose last request for songs failed.
+    case stationFailed = "Station Failed"
+    /// A station that ran out of songs.
+    case ranOut = "Ran Out"
 
     /// The queue songs.
     var songs: [Song] {
@@ -53,6 +59,36 @@ enum QueueScene: String, PreviewScene {
                 queuePreviewSong(5, availability: .unavailable),
                 queuePreviewSong(6),
             ]
+        case .stationPlaying, .stationFailed, .ranOut:
+            return []
+        }
+    }
+
+    /// How the server behaves for a station scene.
+    var server: PreviewServer {
+        switch self {
+        case .stationFailed:
+            return .answering { request in
+                if request.path.hasPrefix("/api/v1/radio/"), request.path.hasSuffix("/tracks") {
+                    return SampleServer.json(
+                        "{\"type\":\"https://hearthsound.app/problems/radio-unavailable\",\"title\":\"Unavailable\",\"status\":503,\"code\":\"radio-unavailable\"}",
+                        status: 503
+                    )
+                }
+                return SampleServer.answer(request)
+            }
+        case .ranOut:
+            return .answering { request in
+                if request.path.hasSuffix("/api/v1/radio") {
+                    return SampleServer.radioStart(numbers: [1])
+                }
+                if request.path.hasPrefix("/api/v1/radio/"), request.path.hasSuffix("/tracks") {
+                    return SampleServer.radioBatchItems([])
+                }
+                return SampleServer.answer(request)
+            }
+        default:
+            return .sample
         }
     }
 
@@ -63,7 +99,7 @@ enum QueueScene: String, PreviewScene {
             return 6
         case .nothingUpcoming:
             return 1
-        case .fetching:
+        case .fetching, .stationPlaying, .stationFailed, .ranOut:
             return 0
         }
     }
@@ -72,14 +108,21 @@ enum QueueScene: String, PreviewScene {
     var prepare: @MainActor (SessionModel, FakeEngine) async -> Void {
         let songs = self.songs
         let start = self.start
-        return { session, engine in
-            await SamplePlayback.startPlaying(session, engine, songs: songs, startingAt: start, at: 55)
+        switch self {
+        case .stationPlaying, .stationFailed, .ranOut:
+            return { session, engine in
+                await SamplePlayback.startStation(session, engine, at: 55)
+            }
+        default:
+            return { session, engine in
+                await SamplePlayback.startPlaying(session, engine, songs: songs, startingAt: start, at: 55)
+            }
         }
     }
 }
 
 #Preview("Queue", arguments: QueueScene.allCases) { scene in
-    PreviewSession(server: .sample, prepare: scene.prepare) { session in
+    PreviewSession(server: scene.server, prepare: scene.prepare) { session in
         QueueList(session: session)
     }
 }

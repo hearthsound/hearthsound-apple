@@ -33,6 +33,30 @@ struct QueueButtons: View {
     }
 }
 
+/// Start Radio for one seed, disabled while that seed starts.
+struct StartRadioButton: View {
+    /// The signed-in session.
+    let session: SessionModel
+    /// The station seed.
+    let seed: StationSeed
+
+    /// The menu entry.
+    var body: some View {
+        Button {
+            Task {
+                await session.stations.start(seed)
+            }
+        } label: {
+            Label {
+                Text("Start Radio", bundle: #bundle)
+            } icon: {
+                Image(systemName: "dot.radiowaves.left.and.right")
+            }
+        }
+        .disabled(session.stations.isStarting(seed))
+    }
+}
+
 /// The menu entries of an album or artist: queue, like, rating and library
 /// membership.
 struct EntityMenu: View {
@@ -59,6 +83,9 @@ struct EntityMenu: View {
                     let error = await session.enqueue(collection, next: next)
                     onFailure?(error)
                 }
+            }
+            if let seed = collection.stationSeed {
+                StartRadioButton(session: session, seed: seed)
             }
             Divider()
         }

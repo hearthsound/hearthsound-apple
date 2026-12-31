@@ -56,6 +56,10 @@ enum PlayerScene: String, PreviewScene {
     case longTitles = "Long Titles"
     /// A stored song whose album has no cover.
     case noArtwork = "No Artwork"
+    /// A song of a station playing, with the station line above the title.
+    case station = "Station"
+    /// A station waiting for more songs after its last loaded song.
+    case findingSongs = "Finding Songs"
 
     /// The song shown.
     var song: Song {
@@ -71,7 +75,7 @@ enum PlayerScene: String, PreviewScene {
             )
         case .noArtwork:
             return playerSong(hasImage: false)
-        case .playing, .paused:
+        case .playing, .paused, .station, .findingSongs:
             return playerSong()
         }
     }
@@ -83,6 +87,13 @@ enum PlayerScene: String, PreviewScene {
             return .answering(SampleServer.remoteAnswer(SampleServer.downloadingAcquisition))
         case .failed:
             return .answering(SampleServer.remoteAnswer(SampleServer.failedAcquisition))
+        case .findingSongs:
+            return .answering { request in
+                if request.path.hasPrefix("/api/v1/radio/"), request.path.hasSuffix("/tracks") {
+                    DispatchSemaphore(value: 0).wait()
+                }
+                return SampleServer.answer(request)
+            }
         default:
             return .sample
         }
@@ -116,6 +127,14 @@ enum PlayerScene: String, PreviewScene {
                     if case .failed = session.playback.phase { return true }
                     return false
                 }
+            }
+        case .station:
+            return { session, engine in
+                await SamplePlayback.startStation(session, engine)
+            }
+        case .findingSongs:
+            return { session, engine in
+                await SamplePlayback.startStation(session, engine, jumpToLast: true)
             }
         }
     }

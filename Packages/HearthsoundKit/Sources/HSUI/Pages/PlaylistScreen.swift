@@ -81,7 +81,7 @@ private struct PlaylistContent: View {
                     title: playlist.name,
                     subtitle: detailsText(playlist),
                     note: generatedNote(playlist),
-                    message: playFailureText(playError),
+                    message: session.failureText(for: page.playlist.id) ?? playFailureText(playError),
                     playable: !songs.isEmpty && songs.contains { session.isPlayable($0) },
                     onPlay: { play(shuffled: false) },
                     onShuffle: { play(shuffled: true) }
@@ -132,6 +132,7 @@ private struct PlaylistContent: View {
                     QueueButtons { next in
                         enqueue(next: next)
                     }
+                    StartRadioButton(session: session, seed: .playlist(playlist.id))
                 } label: {
                     Image(systemName: "ellipsis")
                 }

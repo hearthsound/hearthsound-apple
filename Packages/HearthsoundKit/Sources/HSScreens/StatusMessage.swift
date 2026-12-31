@@ -29,6 +29,8 @@ package enum StatusMessage: Sendable, Equatable {
     case acquisitionFailed(reason: FailureReason?)
     /// The song could not be played.
     case playbackFailed
+    /// The station could not serve more songs.
+    case stationFailed
     /// The device has no network connection.
     case offline
     /// The server did not answer.
@@ -107,6 +109,8 @@ package enum StatusMessage: Sendable, Equatable {
             self = .acquisitionFailed(reason: reason)
         case .playback:
             self = .playbackFailed
+        case .station:
+            self = .stationFailed
         }
     }
 

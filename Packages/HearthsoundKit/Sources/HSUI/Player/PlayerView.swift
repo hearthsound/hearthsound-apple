@@ -15,6 +15,7 @@ struct PlayerView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(Router.self) private var router
     @State private var showDetails = false
     @State private var panel: Panel = .artwork
 
@@ -203,8 +204,8 @@ struct PlayerView: View {
                     .font(.headline)
                     .lineLimit(1)
                     .accessibilityIdentifier("player.title")
-                if let failure = session.actions.failures[song.id] {
-                    Text(verbatim: failure.message)
+                if let failure = session.failureText(for: song.id) {
+                    Text(verbatim: failure)
                         .font(.subheadline)
                         .foregroundStyle(Color.hsFailed)
                         .lineLimit(1)
@@ -277,13 +278,16 @@ struct PlayerView: View {
     private func info(_ song: Song, draggable: Bool = true) -> some View {
         HStack(alignment: .center, spacing: 8) {
             VStack(alignment: .leading, spacing: 4) {
+                if session.playback.isStationPlaying, let station = session.playback.station {
+                    stationLine(station)
+                }
                 Text(song.title)
                     .font(.title3)
                     .fontWeight(.semibold)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                     .accessibilityIdentifier("player.title")
-                if let failure = session.actions.failures[song.id] {
-                    Text(verbatim: failure.message)
+                if let failure = session.failureText(for: song.id) {
+                    Text(verbatim: failure)
                         .font(.subheadline)
                         .foregroundStyle(Color.hsFailed)
                         .lineLimit(2)
@@ -307,6 +311,47 @@ struct PlayerView: View {
         }
         .contentShape(Rectangle())
         .modifier(DismissDragModifier(isEnabled: draggable, drag: dismissDrag))
+    }
+
+    /// The station line above the title: the radio symbol and the station
+    /// title, opening the seed's page for an artist, album or playlist.
+    ///
+    /// - Parameter station: The station that plays.
+    /// - Returns: The station line.
+    private func stationLine(_ station: StationSession) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: "dot.radiowaves.left.and.right")
+                .accessibilityHidden(true)
+            if let route = stationRoute(station.seed) {
+                Button {
+                    router.open(route)
+                } label: {
+                    Text(station.title)
+                        .lineLimit(1)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("player.station")
+            } else {
+                Text(station.title)
+                    .lineLimit(1)
+                    .accessibilityIdentifier("player.station")
+            }
+        }
+        .font(.footnote)
+        .foregroundStyle(.secondary)
+    }
+
+    /// The page a station title opens: its artist, album or playlist seed.
+    ///
+    /// - Parameter seed: The station seed.
+    /// - Returns: The route, or nil when the seed has no page.
+    private func stationRoute(_ seed: StationSeed?) -> Route? {
+        switch seed {
+        case .artist(let id): return .artist(id)
+        case .album(let id): return .album(id)
+        case .playlist(let id): return .playlist(id)
+        case .track, .genre, .none: return nil
+        }
     }
 
     /// The like toggle, filled red while liked.

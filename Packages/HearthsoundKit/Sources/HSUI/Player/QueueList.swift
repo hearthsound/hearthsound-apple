@@ -27,7 +27,8 @@ struct QueueList: View {
     /// The queue, following the current song unless the listener scrolls.
     var body: some View {
         let playback = session.playback
-        let parts = split(playback.queue.entries, currentIndex: playback.queue.currentIndex)
+        let visible = Array(playback.queue.entries.prefix(playback.queue.visibleCount))
+        let parts = split(visible, currentIndex: playback.queue.currentIndex)
         let played = parts.played
         let upcoming = parts.upcoming
         let currentEntry = playback.queue.currentEntry
@@ -51,13 +52,21 @@ struct QueueList: View {
                             .id(currentEntry.id)
                             .listRowBackground(Color.clear)
                     } header: {
-                        Text("Now Playing", bundle: #bundle)
+                        if playback.isStationPlaying, let station = playback.station {
+                            Text(verbatim: station.title)
+                        } else {
+                            Text("Now Playing", bundle: #bundle)
+                        }
                     }
                     .listSectionSeparator(.hidden)
                 }
                 Section {
                     if upcoming.isEmpty {
-                        emptyUpcoming
+                        if let note = playback.stationNote {
+                            stationNote(note)
+                        } else {
+                            emptyUpcoming
+                        }
                     } else {
                         ForEach(upcoming) { entry in
                             row(entry, at: .upcoming)
@@ -213,6 +222,52 @@ struct QueueList: View {
                 }
             }
         }
+    }
+
+    /// The note shown under Playing Next for the station state, in place of
+    /// "Nothing Up Next".
+    ///
+    /// - Parameter note: The note to show.
+    /// - Returns: The note row.
+    @ViewBuilder
+    private func stationNote(_ note: PlaybackController.StationNote) -> some View {
+        VStack(spacing: 8) {
+            switch note {
+            case .finding:
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("Finding more songs", bundle: #bundle)
+                        .foregroundStyle(.secondary)
+                }
+            case .failed:
+                Text("Could not find more songs.", bundle: #bundle)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                Button {
+                    if case .failed = session.playback.phase {
+                        session.playback.retry()
+                    } else {
+                        session.playback.resumeStation()
+                    }
+                } label: {
+                    Text("Try Again", bundle: #bundle)
+                }
+                .accessibilityIdentifier("queue.station.retry")
+            case .exhausted:
+                Text("This station has no more songs.", bundle: #bundle)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            case .playing:
+                Text("Songs from this station appear here as they play.", bundle: #bundle)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 8)
+        .listRowSeparator(.hidden)
+        .listRowBackground(Color.clear)
     }
 
     /// Shown under Playing Next while nothing follows the current song.

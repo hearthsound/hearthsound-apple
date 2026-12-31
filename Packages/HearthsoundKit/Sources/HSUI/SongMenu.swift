@@ -32,6 +32,7 @@ struct SongMenu: View {
                 session.enqueue(song, next: next)
             }
             .disabled(!session.isPlayable(song))
+            StartRadioButton(session: session, seed: .track(song.id))
             Divider()
         }
         Button {

@@ -179,7 +179,7 @@ private struct AlbumContent: View {
 
     /// The message under the buttons: a failed change first, then a failed play.
     private var message: String? {
-        session.actions.failures[detail.id]?.message ?? playFailureText(playError)
+        session.failureText(for: detail.id) ?? playFailureText(playError)
     }
 
     /// The footer with the song count and the rounded-up minutes.

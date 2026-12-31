@@ -124,7 +124,7 @@ struct SyncedLyricsView: View {
     /// Whether the listener may seek to a line: not while nothing is loaded, or the song resolves, waits or failed.
     private var canSeek: Bool {
         switch playback.phase {
-        case .idle, .resolving, .waiting, .failed:
+        case .idle, .resolving, .waiting, .findingSongs, .failed:
             return false
         default:
             return true

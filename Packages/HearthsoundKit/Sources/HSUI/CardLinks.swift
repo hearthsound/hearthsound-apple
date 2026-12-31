@@ -111,7 +111,7 @@ struct AlbumCardLink: View {
 
     /// The failure message shown on the card, when any.
     private var failureText: String? {
-        session.actions.failures[album.id]?.message ?? playFailureText(playError)
+        session.failureText(for: album.id) ?? playFailureText(playError)
     }
 }
 
@@ -164,7 +164,7 @@ struct ArtistCardLink: View {
 
     /// The failure message shown on the card, when any.
     private var failureText: String? {
-        session.actions.failures[artist.id]?.message ?? playFailureText(playError)
+        session.failureText(for: artist.id) ?? playFailureText(playError)
     }
 }
 
@@ -193,12 +193,13 @@ struct PlaylistCardLink: View {
                     playError = await session.enqueue(.playlist(playlist.id), next: next)
                 }
             }
+            StartRadioButton(session: session, seed: .playlist(playlist.id))
         }
     }
 
     /// The failure message shown on the card, when any.
     private var failureText: String? {
-        session.actions.failures[playlist.id]?.message ?? playFailureText(playError)
+        session.failureText(for: playlist.id) ?? playFailureText(playError)
     }
 }
 

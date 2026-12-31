@@ -68,6 +68,8 @@ package final class SessionModel {
     package let actions: LibraryActions
     /// The Home shelves, layout and refreshes.
     package let home: HomeModel
+    /// The station starts from menus and cards, with their failure marks.
+    package let stations: StationsModel
     /// The lyrics of the current song.
     package let lyrics: LyricsModel
     /// The songs and albums the server is fetching.
@@ -174,6 +176,7 @@ package final class SessionModel {
             session: dependencies.session,
             media: dependencies.media,
             rest: rest,
+            native: native,
             canAcquire: account.canAcquire,
             mediaDirectory: mediaDirectory,
             library: library,
@@ -182,6 +185,8 @@ package final class SessionModel {
             clock: clock
         )
         self.playback = playback
+        let stations = StationsModel(playback: playback, clock: clock)
+        self.stations = stations
         let imagesDirectory = dependencies.cachesDirectory
             .appendingPathComponent("accounts", isDirectory: true)
             .appendingPathComponent(account.id, isDirectory: true)
@@ -255,6 +260,9 @@ package final class SessionModel {
             return await self.artwork.image(for: id, size: size)
         }
         playback.onUnauthorized = { [weak self] in
+            self?.openReauthentication()
+        }
+        stations.onUnauthorized = { [weak self] in
             self?.openReauthentication()
         }
         playback.onPicked = { [weak self] source in
@@ -531,6 +539,7 @@ package final class SessionModel {
         reauthentication?.cancel()
         reauthentication = nil
         playback.shutdown()
+        stations.stop()
         lyrics.stop()
         fetches.stop()
         sync.stop()
@@ -644,6 +653,7 @@ package final class SessionModel {
             readContentNow()
             playback.drainPendingPlays()
             lyrics.reconnected()
+            playback.resumeStation()
             Task { [weak self] in
                 await self?.playback.restoreFromServer()
             }

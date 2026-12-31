@@ -41,6 +41,8 @@ extension StatusMessage {
             return String(localized: "Could not get this song.", bundle: #bundle)
         case .playbackFailed:
             return String(localized: "Could not play this song.", bundle: #bundle)
+        case .stationFailed:
+            return String(localized: "Could not find more songs.", bundle: #bundle)
         case .offline:
             return String(localized: "You are offline", bundle: #bundle)
         case .unreachable:
@@ -111,6 +113,43 @@ func playFailureText(_ error: HSError?) -> String? {
         return String(localized: "Nothing to play yet.", bundle: #bundle)
     }
     return String(localized: "Could not play this music.", bundle: #bundle)
+}
+
+/// The localized text for a failed station start.
+///
+/// - Parameter error: The error the start returned.
+/// - Returns: The message shown next to the seed.
+func stationFailureText(_ error: HSError) -> String {
+    switch error {
+    case .invalid:
+        return String(localized: "No similar music was found.", bundle: #bundle)
+    case .unavailable:
+        return String(localized: "The music sources did not answer.", bundle: #bundle)
+    case .offline:
+        return String(localized: "You are offline", bundle: #bundle)
+    case .unreachable:
+        return String(localized: "The server did not answer.", bundle: #bundle)
+    default:
+        return String(localized: "Could not start this radio.", bundle: #bundle)
+    }
+}
+
+@MainActor
+extension SessionModel {
+    /// The localized message of the last like, rating, library or station
+    /// failure of an entity, when one failed.
+    ///
+    /// - Parameter id: The entity's client id.
+    /// - Returns: The failure text, or nil when nothing failed.
+    func failureText(for id: String) -> String? {
+        if let failure = actions.failures[id] {
+            return failure.message
+        }
+        if let error = stations.failures[id] {
+            return stationFailureText(error)
+        }
+        return nil
+    }
 }
 
 /// Formats a number of seconds as whole minutes, at least one.
@@ -213,6 +252,8 @@ extension PlaybackController {
             return String(localized: "Buffering", bundle: #bundle)
         case .recovering:
             return String(localized: "Reconnecting", bundle: #bundle)
+        case .findingSongs:
+            return String(localized: "Finding more songs", bundle: #bundle)
         case .failed(let failure):
             return StatusMessage(failure: failure).text
         }

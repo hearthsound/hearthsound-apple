@@ -37,6 +37,7 @@ struct PlayerControls: View {
             toggleLabel("shuffle", isActive: isShuffled)
         }
         .buttonStyle(.plain)
+        .disabled(!session.playback.allowsShuffle)
         .accessibilityLabel(Text("Shuffle", bundle: #bundle))
         .accessibilityValue(Text(isShuffled ? "On" : "Off", bundle: #bundle))
         .accessibilityIdentifier("player.shuffle")
@@ -47,13 +48,7 @@ struct PlayerControls: View {
         let mode = session.playback.repeatMode
         let symbol = mode == .one ? "repeat.1" : "repeat"
         return Button {
-            let next: RepeatMode
-            switch mode {
-            case .off: next = .all
-            case .all: next = .one
-            case .one: next = .off
-            }
-            session.playback.setRepeatMode(next)
+            session.playback.cycleRepeatMode()
         } label: {
             toggleLabel(symbol, isActive: mode != .off)
         }

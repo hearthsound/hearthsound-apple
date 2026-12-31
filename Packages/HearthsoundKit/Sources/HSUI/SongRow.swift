@@ -130,8 +130,8 @@ struct SongRow: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(song.title)
                             .lineLimit(1)
-                        if let failure = session.actions.failures[song.id] {
-                            Text(failure.message)
+                        if let failure = session.failureText(for: song.id) {
+                            Text(verbatim: failure)
                                 .font(.subheadline)
                                 .foregroundStyle(.red)
                                 .lineLimit(1)

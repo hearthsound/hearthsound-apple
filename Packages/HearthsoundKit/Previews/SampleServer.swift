@@ -203,6 +203,45 @@ enum SampleServer {
     "failureReason":"no-candidates","failureDetail":"Nothing found"}
     """
 
+    /// One sample song as a radio queue item, always stored.
+    ///
+    /// - Parameter number: The sample song's number.
+    /// - Returns: The JSON object.
+    static func radioItem(_ number: Int) -> String {
+        "{\"id\":\"tr_\(number)\",\"title\":\"Sample Song \(number)\",\"artist\":\"Sample Artist\","
+            + "\"artistId\":\"ar_1\",\"album\":\"Sample Album \(number)\",\"albumId\":\"al_\(number)\","
+            + "\"duration\":186,\"coverArt\":\"al_\(number)\",\"availability\":\"local\","
+            + "\"liked\":false,\"disliked\":false}"
+    }
+
+    /// A radio start answer with the given sample songs.
+    ///
+    /// - Parameters:
+    ///   - kind: The seed kind.
+    ///   - title: The station title.
+    ///   - seedID: The seed's client id.
+    ///   - numbers: The sample song numbers in the first batch.
+    /// - Returns: The stub answer.
+    static func radioStart(
+        kind: String = "track",
+        title: String = "Sample Song 1 Radio",
+        seedID: String = "tr_1",
+        numbers: [Int]
+    ) -> StubResponse {
+        let items = numbers.map(radioItem).joined(separator: ",")
+        let body = "{\"id\":\"rs_preview\",\"kind\":\"\(kind)\",\"title\":\"\(title)\","
+            + "\"seedId\":\"\(seedID)\",\"genre\":null,\"items\":[\(items)]}"
+        return json(body)
+    }
+
+    /// A radio next-batch answer built directly from the item objects.
+    ///
+    /// - Parameter numbers: The sample song numbers, empty when the station ran out.
+    /// - Returns: The stub answer.
+    static func radioBatchItems(_ numbers: [Int]) -> StubResponse {
+        json("{\"items\":[\(numbers.map(radioItem).joined(separator: ","))]}")
+    }
+
     /// A server answering the remote sample song's lookup without a stored file and its `hsAcquire` with the given
     /// acquisition row, and everything else like the default sample server.
     ///
@@ -248,7 +287,12 @@ enum SampleServer {
             return json(systemInfoJSON())
         case "/api/v1/events":
             return eventsAnswer
+        case "/api/v1/radio":
+            return radioStart(numbers: [1, 2, 4, 5, 6])
         default:
+            if request.path.hasPrefix("/api/v1/radio/"), request.path.hasSuffix("/tracks") {
+                return radioBatchItems(Array(7...12))
+            }
             return envelope("")
         }
     }

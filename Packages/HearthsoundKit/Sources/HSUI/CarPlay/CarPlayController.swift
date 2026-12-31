@@ -280,13 +280,7 @@ public final class CarPlayController: NSObject {
         })
         let repeatChoice = CPNowPlayingRepeatButton(handler: { [weak self] _ in
             guard let self, let session = self.currentSession else { return }
-            let next: RepeatMode
-            switch session.playback.repeatMode {
-            case .off: next = .all
-            case .all: next = .one
-            case .one: next = .off
-            }
-            session.playback.setRepeatMode(next)
+            session.playback.cycleRepeatMode()
         })
         nowPlaying.updateNowPlayingButtons([shuffle, repeatChoice])
     }

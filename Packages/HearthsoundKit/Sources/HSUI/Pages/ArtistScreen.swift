@@ -232,7 +232,7 @@ private struct ArtistContent: View {
 
     /// The message under the buttons: a failed change first, then a failed play.
     private var message: String? {
-        session.actions.failures[detail.id]?.message ?? playFailureText(playError)
+        session.failureText(for: detail.id) ?? playFailureText(playError)
     }
 
     /// Starts or shuffles the artist's songs.

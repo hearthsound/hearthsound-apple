@@ -113,7 +113,7 @@ struct PlayerScrubber: View {
     /// - Returns: True when the slider is enabled.
     private func isInteractive(_ playback: PlaybackController) -> Bool {
         switch playback.phase {
-        case .resolving, .waiting, .failed:
+        case .resolving, .waiting, .findingSongs, .failed:
             return false
         default:
             return true
