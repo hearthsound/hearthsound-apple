@@ -127,7 +127,6 @@ struct SearchScreen: View {
                                     title: labels.titles[album.id] ?? album.title,
                                     subtitle: labels.subtitles[album.id] ?? album.artistLine,
                                     loader: session.artwork,
-                                    width: 160,
                                     showsLibraryMark: true
                                 )
                             }
@@ -148,7 +147,6 @@ struct SearchScreen: View {
                                 ArtistCard(
                                     artist: artist,
                                     loader: session.artwork,
-                                    width: 120,
                                     showsLibraryMark: true
                                 )
                             }

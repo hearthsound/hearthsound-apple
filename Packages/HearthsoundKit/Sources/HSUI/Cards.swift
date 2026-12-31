@@ -5,6 +5,36 @@ import HSModel
 import HSScreens
 import SwiftUI
 
+/// The sizes shared by the cards in a shelf.
+enum CardLayout {
+    /// The width of a card in a shelf.
+    static let shelfWidth: CGFloat = 160
+}
+
+/// The text under a card. Hidden sample lines set the height, so all cards of
+/// a shelf are equally tall.
+struct CardText<Content: View>: View {
+    /// Whether the card has a second line under its title.
+    let hasSubtitle: Bool
+    /// Where the content sits in the text block.
+    let alignment: Alignment
+    /// The title and subtitle of the card.
+    @ViewBuilder let content: Content
+
+    /// The hidden sample lines with the content on top.
+    var body: some View {
+        VStack(spacing: 2) {
+            Text(verbatim: "Ag").font(.subheadline)
+            if hasSubtitle {
+                Text(verbatim: "Ag").font(.caption)
+            }
+        }
+        .hidden()
+        .frame(maxWidth: .infinity)
+        .overlay(alignment: alignment) { content }
+    }
+}
+
 /// An album card: cover, title and the line under it.
 ///
 /// The card fills the proposed width when `width` is nil, for grids, and has
@@ -19,9 +49,11 @@ struct AlbumCard: View {
     /// The artwork loader.
     let loader: ArtworkLoader
     /// The card width, or nil to fill the proposed width.
-    var width: CGFloat? = 160
+    var width: CGFloat? = CardLayout.shelfWidth
     /// Whether an album in the library shows the check mark on its cover.
     var showsLibraryMark = false
+    /// The failure message shown in place of the subtitle, when any.
+    var failure: String? = nil
 
     /// The card.
     var body: some View {
@@ -38,15 +70,22 @@ struct AlbumCard: View {
                     LibraryMarkBadge()
                 }
             }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.subheadline)
-                    .lineLimit(1)
-                if !subtitle.isEmpty {
-                    Text(subtitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+            CardText(hasSubtitle: true, alignment: .topLeading) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.subheadline)
                         .lineLimit(1)
+                    if let failure {
+                        Text(failure)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                            .lineLimit(1)
+                    } else if !subtitle.isEmpty {
+                        Text(subtitle)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
                 }
             }
         }
@@ -78,9 +117,14 @@ struct ArtistCard: View {
     /// The artwork loader.
     let loader: ArtworkLoader
     /// The card width, or nil to fill the proposed width.
-    var width: CGFloat? = 120
+    var width: CGFloat? = CardLayout.shelfWidth
     /// Whether an artist in the library shows the check mark on the portrait.
     var showsLibraryMark = false
+    /// Whether the card keeps the space for a subtitle under the name empty,
+    /// for a shelf that mixes artist and album cards.
+    var reservesSubtitle = false
+    /// The failure message shown in place of the name, when any.
+    var failure: String? = nil
 
     /// The card.
     var body: some View {
@@ -98,10 +142,20 @@ struct ArtistCard: View {
                     LibraryMarkBadge()
                 }
             }
-            Text(artist.name)
-                .font(.subheadline)
-                .multilineTextAlignment(.center)
-                .lineLimit(1)
+            CardText(hasSubtitle: reservesSubtitle, alignment: .top) {
+                if let failure {
+                    Text(failure)
+                        .font(.subheadline)
+                        .foregroundStyle(.red)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(1)
+                } else {
+                    Text(artist.name)
+                        .font(.subheadline)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(1)
+                }
+            }
         }
         .frame(width: width)
         .accessibilityElement(children: .combine)
@@ -125,22 +179,33 @@ struct PlaylistCard: View {
     /// The artwork loader.
     let loader: ArtworkLoader
     /// The card width, or nil to fill the proposed width.
-    var width: CGFloat? = 160
+    var width: CGFloat? = CardLayout.shelfWidth
     /// Whether a generated playlist shows a note under its song count.
     var showsGeneratedNote = true
+    /// The failure message shown in place of the song count, when any.
+    var failure: String? = nil
 
     /// The card.
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             MosaicView(covers: playlist.covers, loader: loader, pixelSize: 600, side: width)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(playlist.name)
-                    .font(.subheadline)
-                    .lineLimit(1)
-                Text(verbatim: songCountText)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+            CardText(hasSubtitle: true, alignment: .topLeading) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(playlist.name)
+                        .font(.subheadline)
+                        .lineLimit(1)
+                    if let failure {
+                        Text(failure)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                            .lineLimit(1)
+                    } else {
+                        Text(verbatim: songCountText)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
             }
         }
         .frame(width: width, alignment: .leading)

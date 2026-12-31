@@ -104,8 +104,7 @@ struct LikedScreen: View {
                                     album: album,
                                     title: labels.titles[album.id] ?? album.title,
                                     subtitle: labels.subtitles[album.id] ?? album.artistLine,
-                                    loader: session.artwork,
-                                    width: 160
+                                    loader: session.artwork
                                 )
                             }
                         }
@@ -122,7 +121,7 @@ struct LikedScreen: View {
                     ) {
                         ForEach(page.artists) { artist in
                             CardLink(to: Route.artist(artist.id)) {
-                                ArtistCard(artist: artist, loader: session.artwork, width: 120)
+                                ArtistCard(artist: artist, loader: session.artwork)
                             }
                         }
                     }

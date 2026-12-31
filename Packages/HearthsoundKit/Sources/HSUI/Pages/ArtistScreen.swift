@@ -223,7 +223,6 @@ private struct ArtistContent: View {
                                 ArtistCard(
                                     artist: artist,
                                     loader: session.artwork,
-                                    width: 120,
                                     showsLibraryMark: true
                                 )
                             }

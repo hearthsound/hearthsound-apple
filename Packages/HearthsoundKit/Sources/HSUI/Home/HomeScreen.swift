@@ -170,18 +170,31 @@ private struct ShelfCards: View {
                         album: album,
                         title: labels.titles[album.id] ?? album.title,
                         subtitle: labels.subtitles[album.id] ?? album.artistLine,
-                        loader: session.artwork,
-                        width: 160
+                        loader: session.artwork
                     )
                 }
             case .artist(let artist):
                 CardLink(to: Route.artist(artist.id)) {
-                    ArtistCard(artist: artist, loader: session.artwork, width: 120)
+                    ArtistCard(
+                        artist: artist,
+                        loader: session.artwork,
+                        reservesSubtitle: mixesKinds
+                    )
                 }
             case .playlist(let playlist):
                 CardLink(to: Route.playlist(playlist.id)) {
-                    PlaylistCard(playlist: playlist, loader: session.artwork, width: 160)
+                    PlaylistCard(playlist: playlist, loader: session.artwork)
                 }
+            }
+        }
+    }
+
+    /// Whether the shelf holds an album or playlist card next to an artist card.
+    private var mixesKinds: Bool {
+        items.contains { item in
+            switch item {
+            case .album, .playlist: return true
+            case .artist: return false
             }
         }
     }
@@ -212,9 +225,12 @@ private struct HomeShelfPlaceholder: View {
                 ScrollView(.horizontal) {
                     HStack(alignment: .top, spacing: 12) {
                         ForEach(0..<4, id: \.self) { _ in
-                            RoundedRectangle(cornerRadius: ArtworkView.cornerRadius(side: cardWidth))
-                                .fill(.quaternary)
-                                .frame(width: cardWidth, height: cardHeight)
+                            VStack(spacing: 6) {
+                                placeholderShape
+                                CardText(hasSubtitle: section.kind != .artist, alignment: .topLeading) {
+                                    EmptyView()
+                                }
+                            }
                         }
                     }
                     .padding(.horizontal)
@@ -225,14 +241,18 @@ private struct HomeShelfPlaceholder: View {
         }
     }
 
-    /// The placeholder card width.
-    private var cardWidth: CGFloat {
-        section.kind == .artist ? 120 : 160
-    }
-
-    /// The placeholder card height.
-    private var cardHeight: CGFloat {
-        section.kind == .artist ? 150 : 190
+    /// The placeholder artwork: a circle for artist sections, a rounded square otherwise.
+    @ViewBuilder
+    private var placeholderShape: some View {
+        if section.kind == .artist {
+            Circle()
+                .fill(.quaternary)
+                .frame(width: CardLayout.shelfWidth, height: CardLayout.shelfWidth)
+        } else {
+            RoundedRectangle(cornerRadius: ArtworkView.cornerRadius(side: CardLayout.shelfWidth))
+                .fill(.quaternary)
+                .frame(width: CardLayout.shelfWidth, height: CardLayout.shelfWidth)
+        }
     }
 }
 

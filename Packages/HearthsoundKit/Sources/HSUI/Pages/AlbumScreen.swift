@@ -158,7 +158,6 @@ private struct AlbumContent: View {
                                     title: album.title,
                                     subtitle: album.artistLine,
                                     loader: session.artwork,
-                                    width: 160,
                                     showsLibraryMark: true
                                 )
                             }
