@@ -182,7 +182,7 @@ private struct AlbumsOrderView: View {
             }
             .padding(.horizontal)
             .padding(.top, 8)
-            .padding(.bottom, 16)
         }
+        .pageBottomSpace()
     }
 }

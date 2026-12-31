@@ -71,6 +71,7 @@ struct FetchesScreen: View {
             footer(fetches)
         }
         .listStyle(.plain)
+        .pageBottomSpace(endsWithListRow: true)
         .refreshable {
             await fetches.refresh()
         }
@@ -120,6 +121,7 @@ struct FetchesScreen: View {
             .listSectionSeparator(.hidden)
         }
         .listStyle(.plain)
+        .pageBottomSpace(endsWithListRow: true)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }

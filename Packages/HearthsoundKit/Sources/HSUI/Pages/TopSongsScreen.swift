@@ -64,6 +64,7 @@ struct TopSongsScreen: View {
                     .listSectionSeparator(.hidden)
                 }
                 .listStyle(.plain)
+                .pageBottomSpace(endsWithListRow: true)
             }
         }
         .navigationTitle(Text(verbatim: titleText))

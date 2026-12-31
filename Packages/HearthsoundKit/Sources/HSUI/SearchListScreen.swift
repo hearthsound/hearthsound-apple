@@ -91,6 +91,7 @@ struct SearchListScreen: View {
             .listSectionSeparator(.hidden)
         }
         .listStyle(.plain)
+        .pageBottomSpace(endsWithListRow: true)
     }
 
     /// The grid of matching albums.
@@ -122,8 +123,9 @@ struct SearchListScreen: View {
             .padding(.top, 8)
             pagingFooter
                 .padding(.horizontal)
-                .padding(.vertical, 12)
+                .padding(.top, 12)
         }
+        .pageBottomSpace()
     }
 
     /// The grid of matching artists.
@@ -153,8 +155,9 @@ struct SearchListScreen: View {
             .padding(.top, 8)
             pagingFooter
                 .padding(.horizontal)
-                .padding(.vertical, 12)
+                .padding(.top, 12)
         }
+        .pageBottomSpace()
     }
 
     /// The footer: a spinner while loading, Try Again after a failure, or the

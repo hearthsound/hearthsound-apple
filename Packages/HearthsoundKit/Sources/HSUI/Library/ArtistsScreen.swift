@@ -119,6 +119,7 @@ private struct ArtistsOrderView: View {
             }
         }
         .listStyle(.plain)
+        .pageBottomSpace(endsWithListRow: true)
     }
 
     /// The list of another order, without sections.
@@ -131,6 +132,7 @@ private struct ArtistsOrderView: View {
             }
             .listSectionSeparator(.hidden)
         }
+        .pageBottomSpace(endsWithListRow: true)
     }
 
     /// One artist row with a round portrait.

@@ -171,6 +171,7 @@ private struct AlbumContent: View {
         }
         .listSectionSpacing(16)
         .listStyle(.plain)
+        .pageBottomSpace(endsWithListRow: more.isEmpty)
         .task(id: detail.id) {
             for await list in session.library.songStream(in: .album(detail.id)) {
                 songs = list ?? []

@@ -195,5 +195,6 @@ private struct SongsOrderView: View {
         }
         .listSectionSpacing(0)
         .listStyle(.plain)
+        .pageBottomSpace(endsWithListRow: true)
     }
 }

@@ -61,6 +61,7 @@ struct PlaylistsScreen: View {
                     .listSectionSeparator(.hidden)
                 }
                 .listStyle(.plain)
+                .pageBottomSpace(endsWithListRow: true)
             }
         }
         .navigationTitle(Text("Playlists", bundle: #bundle))

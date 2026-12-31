@@ -79,8 +79,8 @@ struct HomeScreen: View {
                 }
             }
             .padding(.top, 12)
-            .padding(.bottom, 24)
         }
+        .pageBottomSpace()
         .refreshable {
             await session.home.refresh(includingRandom: true)
         }
@@ -229,6 +229,7 @@ private struct HomeShelfPlaceholder: View {
                     }
                     .padding(.horizontal)
                 }
+                .contentMargins(.vertical, 0, for: .scrollContent)
                 .scrollDisabled(true)
                 .scrollIndicators(.hidden)
             }

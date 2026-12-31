@@ -174,6 +174,9 @@ struct SearchScreen: View {
         }
         .listSectionSpacing(12)
         .listStyle(.plain)
+        .pageBottomSpace(
+            endsWithListRow: session.search.incomplete || (albums.isEmpty && artists.isEmpty)
+        )
     }
 
     /// Restarts the search with the current query.

@@ -227,6 +227,7 @@ private struct ArtistContent: View {
         }
         .listSectionSpacing(16)
         .listStyle(.plain)
+        .pageBottomSpace(endsWithListRow: similar.isEmpty)
         .task(id: detail.id) {
             for await list in session.library.songStream(in: .artistPreview(detail.id)) {
                 topSongs = list ?? []

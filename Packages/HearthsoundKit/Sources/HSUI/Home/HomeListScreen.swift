@@ -139,6 +139,7 @@ private struct RecentList: View {
                     .listSectionSeparator(.hidden)
                 }
                 .listStyle(.plain)
+                .pageBottomSpace(endsWithListRow: true)
             }
         }
         .navigationTitle(Text(verbatim: HomeText.title(.recentlyPlayed)))
@@ -254,6 +255,7 @@ private struct GeneratedPlaylistsList: View {
                     .listSectionSeparator(.hidden)
                 }
                 .listStyle(.plain)
+                .pageBottomSpace(endsWithListRow: true)
             }
         }
         .navigationTitle(Text(verbatim: HomeText.title(.generatedPlaylists)))
@@ -334,6 +336,7 @@ private struct HomeSongList: View {
                     }
                 }
                 .listStyle(.plain)
+                .pageBottomSpace(endsWithListRow: true)
             }
         }
         .navigationTitle(Text(verbatim: title))

@@ -70,6 +70,7 @@ struct LibraryScreen: View {
             .listSectionSeparator(.hidden)
         }
         .listStyle(.plain)
+        .pageBottomSpace(endsWithListRow: true)
         .tabRootTitle(Text("Library", bundle: #bundle), session: session)
         .sessionChrome(session)
     }

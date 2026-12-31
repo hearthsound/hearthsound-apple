@@ -126,6 +126,7 @@ private struct PlaylistContent: View {
         }
         .listSectionSpacing(16)
         .listStyle(.plain)
+        .pageBottomSpace(endsWithListRow: true)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {

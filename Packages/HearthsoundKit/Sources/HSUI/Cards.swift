@@ -342,6 +342,7 @@ struct Shelf<Content: View>: View {
                 .scrollTargetLayout()
             }
             .contentMargins(.horizontal, 16, for: .scrollContent)
+            .contentMargins(.vertical, 0, for: .scrollContent)
             .scrollTargetBehavior(.viewAligned)
             .scrollIndicators(.hidden)
         }

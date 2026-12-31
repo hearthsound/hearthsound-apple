@@ -83,6 +83,7 @@ struct QueueList: View {
                 .listSectionSeparator(.hidden)
             }
             .listStyle(.plain)
+            .pageBottomSpace(endsWithListRow: true)
             .scrollContentBackground(.hidden)
             .onScrollPhaseChange { _, phase, _ in
                 switch phase {

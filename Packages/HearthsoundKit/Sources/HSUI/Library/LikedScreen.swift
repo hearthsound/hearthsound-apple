@@ -145,6 +145,7 @@ struct LikedScreen: View {
         }
         .listSectionSpacing(24)
         .listStyle(.plain)
+        .pageBottomSpace(endsWithListRow: !page.songs.isEmpty)
     }
 }
 
@@ -270,8 +271,8 @@ struct AlbumGrid: View {
             )
             .padding(.horizontal)
             .padding(.top, 8)
-            .padding(.bottom, 16)
         }
+        .pageBottomSpace()
     }
 }
 
@@ -338,7 +339,7 @@ struct ArtistGrid: View {
             }
             .padding(.horizontal)
             .padding(.top, 8)
-            .padding(.bottom, 16)
         }
+        .pageBottomSpace()
     }
 }
