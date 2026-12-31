@@ -38,7 +38,7 @@ struct AlbumCardLink: View {
             }
         } label: {
             AlbumCard(
-                album: album,
+                album: shownAlbum,
                 title: title,
                 subtitle: subtitle,
                 loader: session.artwork,
@@ -46,6 +46,7 @@ struct AlbumCardLink: View {
                 showsLibraryMark: showsLibraryMark,
                 failure: failureText
             )
+            .contentShape(Rectangle())
         } primaryAction: {
             router.open(.album(album.id))
         }
@@ -57,6 +58,14 @@ struct AlbumCardLink: View {
             guard !Task.isCancelled else { return }
             playError = nil
         }
+    }
+
+    /// The album with its newest library membership, which the check mark shows.
+    private var shownAlbum: Album {
+        guard showsLibraryMark, let inLibrary = session.entityStatuses[album.id]?.inLibrary else {
+            return album
+        }
+        return album.withInLibrary(inLibrary)
     }
 
     /// The failure message shown on the card, when any.
@@ -96,13 +105,14 @@ struct ArtistCardLink: View {
             }
         } label: {
             ArtistCard(
-                artist: artist,
+                artist: shownArtist,
                 loader: session.artwork,
                 width: width,
                 showsLibraryMark: showsLibraryMark,
                 reservesSubtitle: reservesSubtitle,
                 failure: failureText
             )
+            .contentShape(Rectangle())
         } primaryAction: {
             router.open(.artist(artist.id))
         }
@@ -114,6 +124,14 @@ struct ArtistCardLink: View {
             guard !Task.isCancelled else { return }
             playError = nil
         }
+    }
+
+    /// The artist with its newest library membership, which the check mark shows.
+    private var shownArtist: Artist {
+        guard showsLibraryMark, let inLibrary = session.entityStatuses[artist.id]?.inLibrary else {
+            return artist
+        }
+        return artist.withInLibrary(inLibrary)
     }
 
     /// The failure message shown on the card, when any.
@@ -149,6 +167,7 @@ struct PlaylistCardLink: View {
                 loader: session.artwork,
                 failure: failureText
             )
+            .contentShape(Rectangle())
         } primaryAction: {
             router.open(.playlist(playlist.id))
         }
@@ -170,8 +189,8 @@ struct PlaylistCardLink: View {
 
 /// The long-press menu of an album or artist card.
 ///
-/// The opinion and library membership are read when the menu opens, because
-/// an open long-press menu keeps the values it was built with.
+/// The menu reads the opinion and library membership itself, so a change
+/// redraws only the menu and not the cards.
 private struct CardMenu: View {
     /// The signed-in session.
     let session: SessionModel

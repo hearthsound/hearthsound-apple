@@ -106,6 +106,9 @@ struct AlbumCard: View {
         if showsLibraryMark, album.inLibrary {
             text += ", " + String(localized: "In your library", bundle: #bundle)
         }
+        if let failure {
+            text += ", " + failure
+        }
         return text
     }
 }
@@ -171,6 +174,9 @@ struct ArtistCard: View {
         if showsLibraryMark, artist.inLibrary {
             text += ", " + String(localized: "In your library", bundle: #bundle)
         }
+        if let failure {
+            text += ", " + failure
+        }
         return text
     }
 }
@@ -213,7 +219,16 @@ struct PlaylistCard: View {
         }
         .frame(width: width, alignment: .leading)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(Text(verbatim: "\(playlist.name), \(songCountText)"))
+        .accessibilityLabel(Text(verbatim: accessibilityText))
+    }
+
+    /// The text VoiceOver reads.
+    private var accessibilityText: String {
+        var text = playlist.name + ", " + songCountText
+        if let failure {
+            text += ", " + failure
+        }
+        return text
     }
 
     /// The song count line.
