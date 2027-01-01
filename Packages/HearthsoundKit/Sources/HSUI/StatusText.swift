@@ -153,14 +153,14 @@ func deliveryProblemText(_ problem: DeliveryProblem, service: String, isWaiting:
         if isWaiting {
             return String(
                 format: String(
-                    localized: "%@ did not answer the last time plays were sent. The server will try again.",
+                    localized: "%@ did not answer when plays were sent. The server will try again.",
                     bundle: #bundle
                 ),
                 service
             )
         }
         return String(
-            format: String(localized: "%@ did not answer the last time plays were sent.", bundle: #bundle),
+            format: String(localized: "%@ did not answer when plays were sent.", bundle: #bundle),
             service
         )
     case .signInRefused:
@@ -179,7 +179,7 @@ func deliveryProblemText(_ problem: DeliveryProblem, service: String, isWaiting:
     case .badSettings:
         return String(
             format: String(
-                localized: "The settings for %@ are not valid. Check them and save again.",
+                localized: "Some plays were not sent because the settings for %@ were not valid.",
                 bundle: #bundle
             ),
             service

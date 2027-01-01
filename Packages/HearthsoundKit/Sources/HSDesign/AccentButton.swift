@@ -37,6 +37,7 @@ public struct AccentButton: View {
         .buttonStyle(.borderedProminent)
         .tint(Color.hsRunning)
         .accessibilityLabel(title)
+        .accessibilityValue(isBusy ? Text("In progress", bundle: #bundle) : Text(verbatim: ""))
     }
 }
 

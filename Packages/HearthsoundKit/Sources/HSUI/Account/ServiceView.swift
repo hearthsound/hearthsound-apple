@@ -402,6 +402,7 @@ struct ServiceView: View {
             .tint(.red)
             .disabled(isDisconnecting || isOffline)
             .accessibilityLabel(Text("Disconnect", bundle: #bundle))
+            .accessibilityValue(isDisconnecting ? Text("In progress", bundle: #bundle) : Text(verbatim: ""))
             .accessibilityIdentifier("service.disconnect")
         }
     }

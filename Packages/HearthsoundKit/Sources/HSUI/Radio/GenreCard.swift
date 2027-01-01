@@ -193,45 +193,50 @@ private struct GenreTitle: View {
         .accessibilityHidden(true)
     }
 
-    /// One size candidate: the longest word sets the width and the whole title
-    /// is drawn over it.
+    /// One size candidate: every piece of the title sets the width and the
+    /// whole title is drawn over them.
     ///
     /// - Parameter font: The font to try.
     /// - Returns: The candidate.
     private func candidate(_ font: Font) -> some View {
-        Text(verbatim: longestWord)
-            .font(font)
-            .fontWeight(.bold)
-            .lineLimit(1)
-            .hidden()
-            .frame(maxWidth: .infinity)
-            .overlay {
-                Text(verbatim: title)
+        ZStack {
+            ForEach(pieces.indices, id: \.self) { index in
+                Text(verbatim: pieces[index])
                     .font(font)
                     .fontWeight(.bold)
-                    .lineLimit(3)
-                    .multilineTextAlignment(.center)
-                    .foregroundStyle(.white)
-                    .shadow(color: .black.opacity(0.18), radius: 5, y: 1)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(1)
             }
+        }
+        .hidden()
+        .frame(maxWidth: .infinity)
+        .overlay {
+            Text(verbatim: title)
+                .font(font)
+                .fontWeight(.bold)
+                .lineLimit(3)
+                .minimumScaleFactor(0.7)
+                .multilineTextAlignment(.center)
+                .foregroundStyle(.white)
+                .shadow(color: .black.opacity(0.18), radius: 5, y: 1)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
-    /// The longest piece of the title that cannot break across lines: words
-    /// split at spaces, with a hyphen or slash ending the piece before it.
-    private var longestWord: String {
-        var pieces: [String] = [""]
+    /// The pieces of the title that cannot break across lines: words split at
+    /// spaces, with a hyphen or slash ending the piece before it.
+    private var pieces: [String] {
+        var result: [String] = [""]
         for character in title {
             if character == " " {
-                pieces.append("")
+                result.append("")
             } else {
-                pieces[pieces.count - 1].append(character)
+                result[result.count - 1].append(character)
                 if character == "-" || character == "/" {
-                    pieces.append("")
+                    result.append("")
                 }
             }
         }
-        return pieces.max { $0.count < $1.count } ?? title
+        return result.filter { !$0.isEmpty }
     }
 }
 

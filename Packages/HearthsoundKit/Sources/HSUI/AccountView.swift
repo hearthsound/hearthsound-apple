@@ -170,6 +170,11 @@ struct AccountView: View {
                 .tint(.red)
                 .disabled(session.isSigningOut || preparingSignOut)
                 .accessibilityLabel(Text("Sign Out", bundle: #bundle))
+                .accessibilityValue(
+                    session.isSigningOut || preparingSignOut
+                        ? Text("In progress", bundle: #bundle)
+                        : Text(verbatim: "")
+                )
                 .accessibilityIdentifier("account.signOut")
             }
             .navigationTitle(Text("Settings", bundle: #bundle))

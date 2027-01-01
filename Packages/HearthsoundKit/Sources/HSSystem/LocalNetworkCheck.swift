@@ -52,6 +52,8 @@ public struct LocalNetworkCheck: Sendable {
             switch state {
             case .ready, .failed:
                 continuation.yield(.connectable)
+            case .preparing:
+                continuation.yield(.checkPath)
             case .waiting:
                 let denied = connection.currentPath?.unsatisfiedReason == .localNetworkDenied
                 continuation.yield(denied ? .blocked : .connectable)
@@ -82,6 +84,10 @@ public struct LocalNetworkCheck: Sendable {
                 return wasBlocked ? .granted : .notBlocked
             case .blocked:
                 wasBlocked = true
+            case .checkPath:
+                if wasBlocked, !isPathDenied(connection) {
+                    return .granted
+                }
             case .tick:
                 let now = clock.now
                 if !wasBlocked, now - start >= .seconds(3) {
@@ -92,7 +98,8 @@ public struct LocalNetworkCheck: Sendable {
                     let since = activeSince ?? now
                     activeSince = since
                     if now - since >= .seconds(2) {
-                        return .denied
+                        // The path reports the privacy block only while access is still off.
+                        return isPathDenied(connection) ? .denied : .granted
                     }
                 } else {
                     activeSince = nil
@@ -100,6 +107,14 @@ public struct LocalNetworkCheck: Sendable {
             }
         }
         return .notBlocked
+    }
+
+    /// Whether the connection is blocked by local network privacy right now.
+    ///
+    /// - Parameter connection: The connection being checked.
+    /// - Returns: True when its path reports `localNetworkDenied`.
+    private func isPathDenied(_ connection: NWConnection) -> Bool {
+        connection.currentPath?.unsatisfiedReason == .localNetworkDenied
     }
 }
 
@@ -109,6 +124,8 @@ private enum Event: Sendable {
     case connectable
     /// The connection waits because local network access is not allowed.
     case blocked
+    /// The connection is preparing again, as after the privacy answer.
+    case checkPath
     /// A quarter of a second passed.
     case tick
 }

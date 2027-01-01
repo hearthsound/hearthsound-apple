@@ -72,6 +72,7 @@ private struct PlaylistContent: View {
     @State private var actionRunning = false
     @State private var editModel: PlaylistEditModel?
     @State private var confirmingGenerated: GeneratedAction?
+    @State private var lastGeneratedAction: GeneratedAction = .edit
 
     /// What touching a generated playlist would do after the listener agrees.
     private enum GeneratedAction {
@@ -165,7 +166,7 @@ private struct PlaylistContent: View {
             Text(verbatim: deleteMessage(playlist))
         }
         .alert(
-            Text(generatedQuestionTitle(confirmingGenerated ?? .edit), bundle: #bundle),
+            Text(generatedQuestionTitle(confirmingGenerated ?? lastGeneratedAction), bundle: #bundle),
             isPresented: confirmingGeneratedPresented,
             presenting: confirmingGenerated
         ) { action in
@@ -442,10 +443,18 @@ private struct PlaylistContent: View {
     ///   - songs: Its songs, in order.
     private func requestEdit(playlist: Playlist, songs: [Song]) {
         if playlist.generatedBy != nil {
-            confirmingGenerated = .edit
+            askGenerated(.edit)
         } else {
             openEdit(playlist: playlist, songs: songs)
         }
+    }
+
+    /// Puts up the generated-playlist question for one action.
+    ///
+    /// - Parameter action: The action the listener asked for.
+    private func askGenerated(_ action: GeneratedAction) {
+        lastGeneratedAction = action
+        confirmingGenerated = action
     }
 
     /// Opens the edit sheet over the current songs.
@@ -466,7 +475,7 @@ private struct PlaylistContent: View {
     ///   - playlist: The playlist.
     private func requestRemove(at index: Int, songs: [Song], playlist: Playlist) {
         if playlist.generatedBy != nil {
-            confirmingGenerated = .remove(index, songs: songs)
+            askGenerated(.remove(index, songs: songs))
         } else {
             Task { await remove(at: index, songs: songs, playlist: playlist) }
         }
@@ -521,7 +530,7 @@ private struct PlaylistContent: View {
     /// - Parameter playlist: The playlist.
     private func requestShare(_ playlist: Playlist) {
         if playlist.generatedBy != nil {
-            confirmingGenerated = .share
+            askGenerated(.share)
         } else {
             Task { await share(playlist) }
         }

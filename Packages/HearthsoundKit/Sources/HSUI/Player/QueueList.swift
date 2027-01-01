@@ -425,10 +425,17 @@ private struct QueueRow: View {
                     .font(.body)
                     .fontWeight(position == .current ? .semibold : .regular)
                     .lineLimit(1)
-                Text(song.artistLine)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                if let failure = failureText {
+                    Text(verbatim: failure)
+                        .font(.subheadline)
+                        .foregroundStyle(.red)
+                        .lineLimit(1)
+                } else {
+                    Text(song.artistLine)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
             }
             Spacer(minLength: 8)
             SongStateMark(state: state)
@@ -442,5 +449,14 @@ private struct QueueRow: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityValue(Text(state.accessibilityText))
+    }
+
+    /// The failure text shown in place of the artist line, when a download or
+    /// an action from the row's menu failed.
+    private var failureText: String? {
+        if let item = session.downloads.items[entry.song.id], case .failed(let failure) = item.state {
+            return failure.text
+        }
+        return session.failureText(for: entry.song.id)
     }
 }

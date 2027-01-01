@@ -183,6 +183,7 @@ struct PageHeader<Cover: View>: View {
         .buttonStyle(.bordered)
         .disabled(radio.isStarting || !radio.isEnabled)
         .accessibilityLabel(Text("Start Radio", bundle: #bundle))
+        .accessibilityValue(radio.isStarting ? Text("In progress", bundle: #bundle) : Text(verbatim: ""))
         .accessibilityIdentifier("page.radio")
         if iconOnly {
             button.labelStyle(.iconOnly)
