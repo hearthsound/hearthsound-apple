@@ -61,6 +61,7 @@ struct SongMenu: View {
                         Image(systemName: "minus.circle")
                     }
                 }
+                .tint(.red)
                 .disabled(isRemoveDisabled)
             }
             Divider()
@@ -74,7 +75,7 @@ struct SongMenu: View {
                 Image(systemName: feedback.isLiked ? "heart.slash" : "heart")
             }
         }
-        Button {
+        Button(role: feedback.isDisliked ? nil : .destructive) {
             session.actions.toggleDislike(id: id, feedback: feedback)
         } label: {
             Label {
@@ -83,12 +84,13 @@ struct SongMenu: View {
                 Image(systemName: "hand.thumbsdown")
             }
         }
+        .tint(feedback.isDisliked ? nil : Color.red)
         Divider()
         RatingMenu(rating: feedback.rating) { star in
             session.actions.rate(star, id: id, feedback: feedback)
         }
         Divider()
-        Button {
+        Button(role: inLibrary ? .destructive : nil) {
             session.actions.setInLibrary(!inLibrary, id: id, current: inLibrary)
         } label: {
             Label {
@@ -97,6 +99,7 @@ struct SongMenu: View {
                 Image(systemName: inLibrary ? "minus.circle" : "plus.circle")
             }
         }
+        .tint(inLibrary ? Color.red : nil)
         if hasAlbum || hasArtist {
             Divider()
         }
@@ -196,6 +199,7 @@ struct SongMenu: View {
                 Image(systemName: "trash")
             }
         }
+        .tint(.red)
         .disabled(!canRemove)
         .accessibilityIdentifier("song.download")
     }

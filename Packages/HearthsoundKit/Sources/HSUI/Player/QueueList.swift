@@ -94,6 +94,7 @@ struct QueueList: View {
                                     } label: {
                                         Text("Remove", bundle: #bundle)
                                     }
+                                    .tint(.red)
                                 }
                                 .accessibilityActions {
                                     accessibilityActions(entry, in: upcoming)
@@ -177,7 +178,7 @@ struct QueueList: View {
             Text("Playing Next", bundle: #bundle)
             Spacer()
             if !upcoming.isEmpty {
-                Button {
+                Button(role: .destructive) {
                     session.playback.clearUpcoming()
                 } label: {
                     Text("Clear", bundle: #bundle)
@@ -185,6 +186,7 @@ struct QueueList: View {
                         .frame(minWidth: 44, minHeight: 44)
                         .contentShape(Rectangle())
                 }
+                .tint(.red)
                 .accessibilityIdentifier("queue.clear")
             }
         }

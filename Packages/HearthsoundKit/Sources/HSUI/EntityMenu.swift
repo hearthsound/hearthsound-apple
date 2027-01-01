@@ -116,7 +116,7 @@ struct EntityMenu: View {
             session.actions.rate(star, id: id, feedback: feedback)
         }
         Divider()
-        Button {
+        Button(role: inLibrary ? .destructive : nil) {
             session.actions.setInLibrary(!inLibrary, id: id, current: inLibrary)
         } label: {
             Label {
@@ -125,5 +125,6 @@ struct EntityMenu: View {
                 Image(systemName: inLibrary ? "minus.circle" : "plus.circle")
             }
         }
+        .tint(inLibrary ? Color.red : nil)
     }
 }

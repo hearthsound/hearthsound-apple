@@ -259,6 +259,7 @@ private struct PlaylistContent: View {
                                 Image(systemName: "trash")
                             }
                         }
+                        .tint(.red)
                         .disabled(isDeleting || actionRunning || !session.isServerReachable)
                     }
                 } label: {

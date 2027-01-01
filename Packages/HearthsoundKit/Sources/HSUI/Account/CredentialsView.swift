@@ -159,6 +159,7 @@ struct CredentialsView: View {
                             Image(systemName: "trash")
                         }
                     }
+                    .tint(.red)
                 }
             }
     }

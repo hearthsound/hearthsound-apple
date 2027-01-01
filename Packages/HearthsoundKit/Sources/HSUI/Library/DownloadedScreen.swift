@@ -219,6 +219,7 @@ private struct DownloadedSourceRow<Cover: View>: View {
                         Image(systemName: "trash")
                     }
                 }
+                .tint(.red)
             } label: {
                 Image(systemName: "ellipsis")
                     .foregroundStyle(.secondary)

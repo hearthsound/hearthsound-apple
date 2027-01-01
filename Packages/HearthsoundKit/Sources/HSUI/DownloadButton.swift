@@ -109,6 +109,7 @@ struct DownloadButton: View {
                 Image(systemName: "trash")
             }
         }
+        .tint(.red)
     }
 
     /// The songs to want when Download is tapped.
