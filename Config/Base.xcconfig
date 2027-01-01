@@ -5,4 +5,7 @@
 HS_TEST_URL = http:/$()/127.0.0.1:4399
 HS_TEST_PROXY_URL = https:/$()/127.0.0.1:4443
 
+// Xcode manages signing unless Local.xcconfig says otherwise.
+CODE_SIGN_STYLE = Automatic
+
 #include? "Local.xcconfig"
