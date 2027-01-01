@@ -50,7 +50,8 @@ struct ServiceView: View {
                             .accessibilityIdentifier("service.saveFailure")
                     }
                 }
-            } else {
+            }
+            if showsBrowserSection {
                 browserSection
             }
             if let schedule = service.schedule {
@@ -171,6 +172,10 @@ struct ServiceView: View {
 
     /// One field of the form: the control its kind calls for, its description and an unsupported note.
     ///
+    /// Text, secret, number and list fields show their label above the control, because a control that
+    /// holds a value or the "Saved" prompt does not show its placeholder. A switch and a picker show it
+    /// inline.
+    ///
     /// - Parameters:
     ///   - field: The field to show.
     ///   - draft: The form being edited, read for the field's value.
@@ -180,43 +185,69 @@ struct ServiceView: View {
         let state = draft
         switch field.kind {
         case .text:
-            TextField(field.label, text: textBinding(field))
+            labeled(field) {
+                TextField(text: textBinding(field)) {
+                    Text(verbatim: field.label)
+                }
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
                 .accessibilityIdentifier("service.field.\(field.key)")
+            }
         case .url:
-            TextField(field.label, text: textBinding(field))
+            labeled(field) {
+                TextField(text: textBinding(field)) {
+                    Text(verbatim: field.label)
+                }
                 .keyboardType(.URL)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .accessibilityIdentifier("service.field.\(field.key)")
-        case .secret:
-            SecureField(
-                text: textBinding(field),
-                prompt: Text(verbatim: state.hasStoredValue(field)
-                    ? String(localized: "Saved", bundle: #bundle)
-                    : field.label)
-            ) {
-                Text(verbatim: field.label)
             }
-            .accessibilityIdentifier("service.field.\(field.key)")
+        case .secret:
+            labeled(field) {
+                SecureField(
+                    text: textBinding(field),
+                    prompt: state.hasStoredValue(field) ? Text("Saved", bundle: #bundle) : nil
+                ) {
+                    Text(verbatim: field.label)
+                }
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .accessibilityIdentifier("service.field.\(field.key)")
+            }
         case .enumeration(let options):
             Picker(field.label, selection: choiceBinding(field)) {
                 Text("Not Set", bundle: #bundle).tag(JSONValue?.none)
-                ForEach(Array(options.enumerated()), id: \.offset) { _, option in
+                ForEach(Array(listedChoices(options, stored: state.choice(for: field)).enumerated()), id: \.offset) { _, option in
                     Text(verbatim: option.text ?? "").tag(JSONValue?.some(option))
                 }
             }
+            .disabled(isSaving)
             .accessibilityIdentifier("service.field.\(field.key)")
         case .integer, .number:
-            TextField(field.label, text: textBinding(field))
+            labeled(field) {
+                TextField(text: textBinding(field)) {
+                    Text(verbatim: field.label)
+                }
                 .keyboardType(.numbersAndPunctuation)
                 .accessibilityIdentifier("service.field.\(field.key)")
+            }
         case .toggle:
-            Toggle(field.label, isOn: flagBinding(field))
-                .accessibilityIdentifier("service.field.\(field.key)")
+            Toggle(isOn: flagBinding(field)) {
+                Text(verbatim: field.label)
+            }
+            .disabled(isSaving)
+            .accessibilityIdentifier("service.field.\(field.key)")
         case .stringList:
-            TextField(field.label, text: textBinding(field), axis: .vertical)
+            labeled(field) {
+                TextField(text: textBinding(field), axis: .vertical) {
+                    Text(verbatim: field.label)
+                }
                 .lineLimit(3...8)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
                 .accessibilityIdentifier("service.field.\(field.key)")
+            }
         case .unsupported:
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: field.label)
@@ -230,6 +261,45 @@ struct ServiceView: View {
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         }
+    }
+
+    /// A field with its label above its control, disabled while a save runs.
+    ///
+    /// - Parameters:
+    ///   - field: The field, for its label.
+    ///   - control: Draws the control.
+    /// - Returns: The labelled control.
+    private func labeled<Control: View>(
+        _ field: ServiceForm.Field,
+        @ViewBuilder control: () -> Control
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(verbatim: field.label)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            control()
+        }
+        .disabled(isSaving)
+    }
+
+    /// The choices of a list field, with a stored value the schema no longer lists first.
+    ///
+    /// - Parameters:
+    ///   - options: The values the schema allows.
+    ///   - stored: The stored choice, when there is one.
+    /// - Returns: The choices to show.
+    private func listedChoices(_ options: [JSONValue], stored: JSONValue?) -> [JSONValue] {
+        guard let stored, !options.contains(stored) else { return options }
+        return [stored] + options
+    }
+
+    /// Whether the web client section shows: a service that links there and is not linked, or one
+    /// whose form cannot be shown.
+    private var showsBrowserSection: Bool {
+        if service.linksInBrowser {
+            return !service.isLinked
+        }
+        return service.form == nil
     }
 
     /// The note and the button for a service that links in the web client, or has no usable form.
@@ -263,25 +333,27 @@ struct ServiceView: View {
     @ViewBuilder
     private func scheduleSection(_ schedule: PlaylistSchedule) -> some View {
         Section {
-            Picker("Frequency", selection: frequencyBinding(schedule)) {
+            Picker(selection: frequencyBinding(schedule)) {
                 ForEach(schedule.allowed, id: \.self) { frequency in
                     Text(frequencyText(frequency), bundle: #bundle).tag(frequency)
                 }
+            } label: {
+                Text("Frequency", bundle: #bundle)
             }
             .accessibilityIdentifier("service.frequency")
             if schedule.frequency != .hourly {
                 if schedule.picksMinute {
-                    DatePicker(
-                        "Time",
-                        selection: timeBinding(schedule),
-                        displayedComponents: .hourAndMinute
-                    )
+                    DatePicker(selection: timeBinding(schedule), displayedComponents: .hourAndMinute) {
+                        Text("Time", bundle: #bundle)
+                    }
                     .accessibilityIdentifier("service.time")
                 } else {
-                    Picker("Hour", selection: hourBinding(schedule)) {
+                    Picker(selection: hourBinding(schedule)) {
                         ForEach(0..<24, id: \.self) { hour in
                             Text(verbatim: hourText(hour)).tag(hour)
                         }
+                    } label: {
+                        Text("Hour", bundle: #bundle)
                     }
                     .accessibilityIdentifier("service.hour")
                 }
@@ -289,11 +361,13 @@ struct ServiceView: View {
         } header: {
             Text("Playlist Updates", bundle: #bundle)
         } footer: {
-            VStack(alignment: .leading, spacing: 4) {
-                if schedule.frequency != .hourly && !schedule.picksMinute {
-                    Text("Runs at a random minute within this hour.", bundle: #bundle)
+            if schedule.frequency != .hourly {
+                VStack(alignment: .leading, spacing: 4) {
+                    if !schedule.picksMinute {
+                        Text("Runs at a random minute within this hour.", bundle: #bundle)
+                    }
+                    Text("Times are in the server's time zone.", bundle: #bundle)
                 }
-                Text("Times are in the server's time zone.", bundle: #bundle)
             }
         }
     }
@@ -504,10 +578,13 @@ struct ServiceScreen: View {
                         Task { await disconnect() }
                     }
                 )
-                .task(id: "\(slug)|\(service.isLinked)|\(resetCount)") {
+                .task(id: "\(slug)|\(service.isLinked)|\(service.linksInBrowser)|\(service.form == nil)|\(resetCount)") {
                     draft = service.form.map { form in
                         ServiceDraft(form: form, config: service.config, isLinked: service.isLinked)
                     }
+                }
+                .onChange(of: draft) { _, _ in
+                    saveFailure = nil
                 }
             } else {
                 ProgressView()
@@ -523,6 +600,9 @@ struct ServiceScreen: View {
                 goBack()
             }
         }
+        .onDisappear {
+            session.services.clearScheduleFailure(slug: slug)
+        }
         .sheet(item: $browserPage, onDismiss: {
             Task { await session.services.load() }
         }) { page in
@@ -536,6 +616,7 @@ struct ServiceScreen: View {
         guard let draft, !isSaving else { return }
         isSaving = true
         saveFailure = nil
+        disconnectFailure = nil
         let result = await session.services.save(slug: slug, config: draft.config)
         isSaving = false
         switch result {
@@ -554,6 +635,7 @@ struct ServiceScreen: View {
     private func disconnect() async {
         guard !isDisconnecting else { return }
         isDisconnecting = true
+        saveFailure = nil
         disconnectFailure = nil
         let error = await session.services.disconnect(slug: slug)
         isDisconnecting = false

@@ -1228,6 +1228,17 @@
         }
       }
     },
+    "Not Set": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not Set"
+          }
+        }
+      }
+    },
     "Other music apps sign in with an app password instead of your account password.": {
       "extractionState": "manual",
       "localizations": {

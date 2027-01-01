@@ -120,6 +120,17 @@ enum SampleServices {
         isLinked: false
     )
 
+    /// A service linked through its own site.
+    static let browserLinked = ConnectedService(
+        slug: "lastfm",
+        name: "Last.fm",
+        layers: ["scrobble"],
+        linksInBrowser: true,
+        form: nil,
+        isLinked: true,
+        accountName: "browser-user"
+    )
+
     /// A service whose plays could not be delivered.
     static let failing = ConnectedService(
         slug: "fixfail",
@@ -190,6 +201,8 @@ enum ServiceScene: String, PreviewScene {
     case refused = "Refused"
     /// A service that links through its own site.
     case browser = "Browser"
+    /// A service linked through its own site.
+    case browserConnected = "Browser Connected"
     /// A linked service with plays that wait and failed.
     case deliveryError = "Delivery Error"
     /// An hourly schedule.
@@ -210,6 +223,8 @@ enum ServiceScene: String, PreviewScene {
             return SampleServices.linked
         case .browser:
             return SampleServices.browser
+        case .browserConnected:
+            return SampleServices.browserLinked
         case .deliveryError:
             return SampleServices.failing
         case .hourly:
@@ -225,7 +240,16 @@ enum ServiceScene: String, PreviewScene {
                 layers: ["scrobble"],
                 linksInBrowser: false,
                 form: SampleServices.everyKindForm,
-                isLinked: false
+                isLinked: true,
+                accountName: "fixture-user",
+                config: [
+                    "host": .string("music.example.com"),
+                    "secret": .string("[sealed]"),
+                    "homepage": .string("https://music.example.com"),
+                    "mode": .string("fast"),
+                    "port": .number(8080),
+                    "enabled": .bool(true),
+                ]
             )
         }
     }
