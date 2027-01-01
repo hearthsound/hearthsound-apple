@@ -176,8 +176,10 @@ public final class AppModel {
         let accounts = await accountStore.load()
         clientName = await accountStore.clientName
         for account in accounts {
-            if let pin = account.pinnedKeySHA256 {
-                trustPolicy.setPin(pin, for: account.address)
+            for endpoint in account.addresses {
+                if let pin = endpoint.pinnedKeySHA256 {
+                    trustPolicy.setPin(pin, for: endpoint.address)
+                }
             }
         }
         #if DEBUG

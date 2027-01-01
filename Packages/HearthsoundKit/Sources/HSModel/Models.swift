@@ -566,31 +566,61 @@ public struct Acquisition: Codable, Hashable, Sendable, Identifiable {
 }
 
 /// A signed-in server account, as stored on the device.
+/// One address a server answers at, with its pinned certificate key.
+public struct ServerEndpoint: Codable, Hashable, Sendable {
+    /// The server base address.
+    public var address: URL
+    /// The SHA-256 of the pinned server public key, when the certificate was trusted.
+    public var pinnedKeySHA256: String?
+
+    /// Creates an endpoint.
+    ///
+    /// - Parameters:
+    ///   - address: The server base address.
+    ///   - pinnedKeySHA256: The pinned public key hash, when the certificate was trusted.
+    public init(address: URL, pinnedKeySHA256: String? = nil) {
+        self.address = address
+        self.pinnedKeySHA256 = pinnedKeySHA256
+    }
+}
+
 public struct Account: Codable, Hashable, Sendable, Identifiable {
     /// The account's id: a lowercase UUID.
     public let id: String
     /// The server address in use.
-    public let address: URL
+    public var address: URL
     /// The server user's id.
-    public let userID: String
+    public var userID: String
     /// The username used to sign in.
-    public let username: String
+    public var username: String
     /// The user's display name.
-    public let displayName: String
+    public var displayName: String
     /// The id of this device's API key, when known.
-    public let keyID: String?
+    public var keyID: String?
     /// Whether the account is an administrator.
-    public let isAdmin: Bool
+    public var isAdmin: Bool
     /// Whether the account may acquire new songs.
-    public let canAcquire: Bool
+    public var canAcquire: Bool
     /// Whether the account may download songs.
-    public let canDownload: Bool
+    public var canDownload: Bool
     /// Whether the account may upload songs.
-    public let canUpload: Bool
-    /// The SHA-256 of the pinned server public key, when the certificate was trusted.
-    public let pinnedKeySHA256: String?
+    public var canUpload: Bool
     /// The server version last seen.
-    public let serverVersion: ServerVersion
+    public var serverVersion: ServerVersion
+    /// Every address of this server, in the order the app tries them.
+    public var addresses: [ServerEndpoint]
+
+    /// The SHA-256 of the pinned server public key of the address in use, when the certificate was trusted.
+    public var pinnedKeySHA256: String? {
+        get { addresses.first { $0.address == address }?.pinnedKeySHA256 }
+        set {
+            if let index = addresses.firstIndex(where: { $0.address == address }) {
+                addresses[index].pinnedKeySHA256 = newValue
+            } else if let newValue {
+                addresses.append(ServerEndpoint(address: address, pinnedKeySHA256: newValue))
+            }
+        }
+    }
 
     /// Creates an account description.
     public init(
@@ -605,7 +635,8 @@ public struct Account: Codable, Hashable, Sendable, Identifiable {
         canDownload: Bool,
         canUpload: Bool,
         pinnedKeySHA256: String? = nil,
-        serverVersion: ServerVersion
+        serverVersion: ServerVersion,
+        addresses: [ServerEndpoint]? = nil
     ) {
         self.id = id
         self.address = address
@@ -617,8 +648,56 @@ public struct Account: Codable, Hashable, Sendable, Identifiable {
         self.canAcquire = canAcquire
         self.canDownload = canDownload
         self.canUpload = canUpload
-        self.pinnedKeySHA256 = pinnedKeySHA256
         self.serverVersion = serverVersion
+        self.addresses = addresses
+            ?? [ServerEndpoint(address: address, pinnedKeySHA256: pinnedKeySHA256)]
+    }
+
+    /// Decodes an account, adding the address list an older account file lacks.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        address = try container.decode(URL.self, forKey: .address)
+        userID = try container.decode(String.self, forKey: .userID)
+        username = try container.decode(String.self, forKey: .username)
+        displayName = try container.decode(String.self, forKey: .displayName)
+        keyID = try container.decodeIfPresent(String.self, forKey: .keyID)
+        isAdmin = try container.decode(Bool.self, forKey: .isAdmin)
+        canAcquire = try container.decode(Bool.self, forKey: .canAcquire)
+        canDownload = try container.decode(Bool.self, forKey: .canDownload)
+        canUpload = try container.decode(Bool.self, forKey: .canUpload)
+        serverVersion = try container.decode(ServerVersion.self, forKey: .serverVersion)
+        let oldPin = try container.decodeIfPresent(String.self, forKey: .pinnedKeySHA256)
+        let stored = try container.decodeIfPresent([ServerEndpoint].self, forKey: .addresses)
+        if let stored, !stored.isEmpty {
+            addresses = stored
+        } else {
+            addresses = [ServerEndpoint(address: address, pinnedKeySHA256: oldPin)]
+        }
+    }
+
+    /// Writes the account, including its address list and the pin of the address in use.
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(address, forKey: .address)
+        try container.encode(userID, forKey: .userID)
+        try container.encode(username, forKey: .username)
+        try container.encode(displayName, forKey: .displayName)
+        try container.encodeIfPresent(keyID, forKey: .keyID)
+        try container.encode(isAdmin, forKey: .isAdmin)
+        try container.encode(canAcquire, forKey: .canAcquire)
+        try container.encode(canDownload, forKey: .canDownload)
+        try container.encode(canUpload, forKey: .canUpload)
+        try container.encodeIfPresent(pinnedKeySHA256, forKey: .pinnedKeySHA256)
+        try container.encode(serverVersion, forKey: .serverVersion)
+        try container.encode(addresses, forKey: .addresses)
+    }
+
+    /// The stored keys of an account.
+    private enum CodingKeys: String, CodingKey {
+        case id, address, userID, username, displayName, keyID, isAdmin, canAcquire, canDownload, canUpload
+        case pinnedKeySHA256, serverVersion, addresses
     }
 }
 

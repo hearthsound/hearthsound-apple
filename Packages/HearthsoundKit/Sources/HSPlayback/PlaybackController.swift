@@ -262,6 +262,17 @@ public final class PlaybackController: MediaCommandHandling {
     package var onUnauthorized: (() -> Void)?
     /// Called when a lookup finds the server unreachable while playback moved on by itself.
     package var onServerLost: (() -> Void)?
+    /// Whether the connection is being replaced to another address. A recovery error is kept
+    /// without counting an attempt and runs when this turns false.
+    package var isConnectionChanging = false {
+        didSet {
+            if oldValue && !isConnectionChanging {
+                runStoredRecovery()
+            }
+        }
+    }
+    /// A recovery error stored while the connection was being replaced.
+    private var storedRecovery: (error: HSError, token: Int, target: RecoveryTarget)?
     /// The rules for what can play now, with a plain default until the session sets them.
     package var playability = Playability(
         canPlay: { song in song.availability.isStored || AcquisitionService.isAvailable },
@@ -3209,6 +3220,11 @@ public final class PlaybackController: MediaCommandHandling {
     /// Enters `recovering` and schedules the next load or lookup.
     private func scheduleRecovery(error: HSError, token expected: Int, target: RecoveryTarget) {
         guard isCurrent(expected), let song = currentSong else { return }
+        if isConnectionChanging {
+            // The connection is moving to another address: keep the place and try again after.
+            storedRecovery = (error, expected, target)
+            return
+        }
         if streamRetryAttempts >= 2 {
             finalFailure(token: expected, .playback(error))
             return
@@ -3236,6 +3252,14 @@ public final class PlaybackController: MediaCommandHandling {
                 await self.resolve(song: song, token: expected)
             }
         }
+    }
+
+    /// Runs a recovery error kept while the connection was replaced.
+    private func runStoredRecovery() {
+        guard let stored = storedRecovery else { return }
+        storedRecovery = nil
+        guard isCurrent(stored.token) else { return }
+        scheduleRecovery(error: stored.error, token: stored.token, target: stored.target)
     }
 
     /// Reloads the current source at the current position.

@@ -105,12 +105,33 @@ package actor AccountStore {
         if let index = current.accounts.firstIndex(where: { $0.id == account.id }) {
             current.accounts[index] = account
             saved = account
-        } else if let index = current.accounts.firstIndex(where: {
-            $0.address == account.address && $0.userID == account.userID
+        } else if let index = current.accounts.firstIndex(where: { existing in
+            existing.userID == account.userID && existing.addresses.contains { endpoint in
+                endpoint.address == account.address
+                    || account.addresses.contains { $0.address == endpoint.address }
+            }
         }) {
-            let reused = Self.copy(account, id: current.accounts[index].id)
-            current.accounts[index] = reused
-            saved = reused
+            var kept = current.accounts[index].addresses
+            for endpoint in account.addresses where !kept.contains(where: { $0.address == endpoint.address }) {
+                kept.append(endpoint)
+            }
+            let merged = Account(
+                id: current.accounts[index].id,
+                address: account.address,
+                userID: account.userID,
+                username: account.username,
+                displayName: account.displayName,
+                keyID: account.keyID,
+                isAdmin: account.isAdmin,
+                canAcquire: account.canAcquire,
+                canDownload: account.canDownload,
+                canUpload: account.canUpload,
+                pinnedKeySHA256: account.pinnedKeySHA256,
+                serverVersion: account.serverVersion,
+                addresses: kept
+            )
+            current.accounts[index] = merged
+            saved = merged
         } else {
             current.accounts.append(account)
             saved = account
@@ -189,23 +210,5 @@ package actor AccountStore {
     private static func makeInstallID() -> String {
         let value = UInt32.random(in: UInt32.min...UInt32.max)
         return String(format: "%08x", value)
-    }
-
-    /// Copies an account with a different id.
-    private static func copy(_ account: Account, id: String) -> Account {
-        Account(
-            id: id,
-            address: account.address,
-            userID: account.userID,
-            username: account.username,
-            displayName: account.displayName,
-            keyID: account.keyID,
-            isAdmin: account.isAdmin,
-            canAcquire: account.canAcquire,
-            canDownload: account.canDownload,
-            canUpload: account.canUpload,
-            pinnedKeySHA256: account.pinnedKeySHA256,
-            serverVersion: account.serverVersion
-        )
     }
 }

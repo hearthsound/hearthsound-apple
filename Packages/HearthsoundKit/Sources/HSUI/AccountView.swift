@@ -25,11 +25,16 @@ struct AccountView: View {
                     } label: {
                         Text("User", bundle: #bundle)
                     }
-                    LabeledContent {
-                        Text(session.account.address.absoluteString)
+                    NavigationLink {
+                        AddressesView(session: session)
                     } label: {
-                        Text("Server", bundle: #bundle)
+                        LabeledContent {
+                            Text(verbatim: session.account.address.absoluteString)
+                        } label: {
+                            Text("Server", bundle: #bundle)
+                        }
                     }
+                    .accessibilityIdentifier("account.addresses")
                     LabeledContent {
                         Text(session.account.serverVersion.description)
                     } label: {

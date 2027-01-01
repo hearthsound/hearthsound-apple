@@ -111,6 +111,7 @@ package final class SessionModel {
     private let coversDirectory: URL
     private let clientName: String
     private let keyName: String
+    private var apiKey: String
     private let clock: any HSTiming
     private let log: HSLog
     private var native: NativeAPI
@@ -171,6 +172,7 @@ package final class SessionModel {
         self.dependencies = dependencies
         self.http = http
         self.trustPolicy = trustPolicy
+        self.apiKey = key
         self.accountStore = accountStore
         self.clientName = clientName
         self.keyName = dependencies.keyName
@@ -865,6 +867,131 @@ package final class SessionModel {
         }
     }
 
+    /// Every address of this server, in the order the app tries them.
+    package var addresses: [ServerEndpoint] {
+        account.addresses
+    }
+
+    /// The HTTP client, for the add-address sheet's probe.
+    package var httpClient: HTTPClient {
+        http
+    }
+
+    /// The certificate trust policy, for the add-address sheet.
+    package var certificateTrust: TrustPolicy {
+        trustPolicy
+    }
+
+    /// Whether the local network permission is denied, for the add-address sheet.
+    package var localNetworkDenied: @Sendable (String, Int) async -> Bool {
+        dependencies.isLocalNetworkDenied
+    }
+
+    /// The Subsonic client name for this install.
+    package var probeClientName: String {
+        clientName
+    }
+
+    /// Whether an address answers with this account's user id.
+    ///
+    /// - Parameter address: The server address to ask.
+    /// - Returns: True when the session endpoint answers with the account's user id.
+    package func verifyUser(at address: URL) async -> Bool {
+        let connection = ServerConnection(address: address, apiKey: apiKey, clientName: clientName)
+        let native = NativeAPI(connection: connection, http: http)
+        guard let user = try? await native.session() else { return false }
+        return user.id == account.userID
+    }
+
+    /// Adds one address after checking that the same user answers there, then switches to the
+    /// first address that answers.
+    ///
+    /// - Parameters:
+    ///   - address: The new server address.
+    ///   - pinnedKey: The pinned public key hash for it, when its certificate was trusted.
+    /// - Returns: Why the address was not added, or nil when it was.
+    package func addAddress(_ address: URL, pinnedKey: String?) async -> AddressAddError? {
+        guard !account.addresses.contains(where: { $0.address == address }) else {
+            return .duplicate
+        }
+        guard await verifyUser(at: address) else {
+            return .differentServer
+        }
+        var updated = account
+        updated.addresses.append(ServerEndpoint(address: address, pinnedKeySHA256: pinnedKey))
+        await saveAccount(updated)
+        await chooseActiveAddress()
+        return nil
+    }
+
+    /// Reorders the addresses, then switches to the first address that answers.
+    ///
+    /// - Parameters:
+    ///   - source: The moved rows.
+    ///   - destination: Where they land.
+    package func moveAddresses(fromOffsets source: IndexSet, toOffset destination: Int) async {
+        var updated = account
+        updated.addresses.move(fromOffsets: source, toOffset: destination)
+        await saveAccount(updated)
+        await chooseActiveAddress()
+    }
+
+    /// Deletes one address, keeping at least one, then switches to the first address that answers.
+    ///
+    /// - Parameter offsets: The removed row.
+    package func deleteAddresses(at offsets: IndexSet) async {
+        var updated = account
+        let remaining = updated.addresses.enumerated().filter { !offsets.contains($0.offset) }.map(\.element)
+        guard !remaining.isEmpty else { return }
+        updated.addresses = remaining
+        await saveAccount(updated)
+        await chooseActiveAddress()
+    }
+
+    /// Saves an updated account.
+    ///
+    /// - Parameter updated: The account to store.
+    private func saveAccount(_ updated: Account) async {
+        account = updated
+        if let saved = try? await accountStore.save(updated), !isSigningOut {
+            account = saved
+        }
+    }
+
+    /// Picks the first address that answers and switches the connection to it.
+    private func chooseActiveAddress() async {
+        guard let chosen = await AddressChooser.choose(
+            account.addresses,
+            userID: account.userID,
+            key: apiKey,
+            http: http,
+            clientName: clientName
+        ) else {
+            connectionStatus = .unreachable
+            return
+        }
+        if chosen.address != account.address {
+            await switchAddress(to: chosen.address)
+        }
+        connectionEpoch += 1
+        connectionStatus = .online
+    }
+
+    /// Makes one of the account's addresses the active one and replaces the connection.
+    ///
+    /// - Parameter address: The address to use.
+    private func switchAddress(to address: URL) async {
+        var updated = account
+        updated.address = address
+        await saveAccount(updated)
+        await replaceConnection(address: address, key: apiKey)
+        if reauthentication != nil {
+            reauthentication?.cancel()
+            reauthentication = nil
+            openReauthentication()
+        }
+    }
+
     /// How many offline changes and counted plays have not reached the server.
     package func unsentCount() -> Int {
         let changes = (try? library.pendingChanges())?.filter { !$0.isSent }.count ?? 0
@@ -941,18 +1068,35 @@ package final class SessionModel {
         let epoch = connectionEpoch
         let address = account.address
         let http = self.http
+        let addresses = account.addresses
+        let apiKey = self.apiKey
+        let userID = account.userID
+        let clientName = self.clientName
+        var chosen: ServerEndpoint?
         let outcome: ConnectionStatus
-        do {
-            let identified = try await RestClient.identifyDetailed(address: address, http: http, timeout: 5)
-            outcome = identified.type == "hearthsound" ? .online : .unreachable
-        } catch let error as HSError {
-            if error == .cancelled {
-                isCheckingConnection = false
-                return
+        if addresses.count > 1 {
+            let picked = await AddressChooser.choose(
+                addresses,
+                userID: userID,
+                key: apiKey,
+                http: http,
+                clientName: clientName
+            )
+            chosen = picked
+            outcome = picked == nil ? .unreachable : .online
+        } else {
+            do {
+                let identified = try await RestClient.identifyDetailed(address: address, http: http, timeout: 5)
+                outcome = identified.type == "hearthsound" ? .online : .unreachable
+            } catch let error as HSError {
+                if error == .cancelled {
+                    isCheckingConnection = false
+                    return
+                }
+                outcome = error == .offline ? .offline : .unreachable
+            } catch {
+                outcome = .unreachable
             }
-            outcome = error == .offline ? .offline : .unreachable
-        } catch {
-            outcome = .unreachable
         }
         isCheckingConnection = false
         guard !isSigningOut, !requiresUpdate else { return }
@@ -962,6 +1106,10 @@ package final class SessionModel {
                 checkConnection()
             }
             return
+        }
+        if let chosen, chosen.address != account.address {
+            await switchAddress(to: chosen.address)
+            guard !isSigningOut, !requiresUpdate else { return }
         }
         let wasOnline = connectionStatus == .online
         connectionStatus = outcome
@@ -1085,8 +1233,7 @@ package final class SessionModel {
         await events.stop()
 
         let accountID = account.id
-        let host = account.address.host ?? ""
-        let port = TrustPolicy.port(of: account.address)
+        let endpoints = account.addresses
         let keyID = account.keyID
         try? dependencies.secrets.removeSecret(for: accountID)
         try? await accountStore.remove(id: accountID)
@@ -1110,11 +1257,17 @@ package final class SessionModel {
             }
         }
         let savedAccounts = await accountStore.accounts
-        let shared = savedAccounts.contains { other in
-            other.address.host == host && TrustPolicy.port(of: other.address) == port
-        }
-        if !shared {
-            trustPolicy.removePin(host: host, port: port)
+        for endpoint in endpoints {
+            let host = endpoint.address.host ?? ""
+            let port = TrustPolicy.port(of: endpoint.address)
+            let shared = savedAccounts.contains { other in
+                other.addresses.contains {
+                    $0.address.host == host && TrustPolicy.port(of: $0.address) == port
+                }
+            }
+            if !shared {
+                trustPolicy.removePin(host: host, port: port)
+            }
         }
         playback.shutdown()
         onSignedOut?(notice)
@@ -1270,7 +1423,8 @@ package final class SessionModel {
             let info = try await native.systemInfo()
             guard !isSigningOut else { return }
             if info.version != account.serverVersion {
-                let updated = account.withServerVersion(info.version)
+                var updated = account
+                updated.setServerVersion(info.version)
                 account = updated
                 if let saved = try? await accountStore.save(updated) {
                     guard !isSigningOut else { return }
@@ -1296,7 +1450,8 @@ package final class SessionModel {
 
     /// Applies refreshed permissions and profile fields from the session endpoint.
     private func apply(user: SignedInUser) async {
-        let updated = account.applying(user: user)
+        var updated = account
+        updated.apply(user: user)
         account = updated
         search.canAcquire = user.canAcquire
         playback.canAcquire = user.canAcquire
@@ -1360,8 +1515,11 @@ package final class SessionModel {
             sheet?.fail(.keyNotSaved)
             return
         }
-        let updated = account.applying(user: user).replacingKeyID(keyID)
+        var updated = account
+        updated.apply(user: user)
+        updated.replaceKeyID(keyID)
         account = updated
+        apiKey = key
         search.canAcquire = user.canAcquire
         playback.canAcquire = user.canAcquire
         if let saved = try? await accountStore.save(updated) {
@@ -1380,7 +1538,19 @@ package final class SessionModel {
 
         downloads.canAcquire = user.canAcquire
         downloads.canDownload = user.canDownload
-        let newConnection = ServerConnection(address: account.address, apiKey: key, clientName: clientName)
+        await replaceConnection(address: account.address, key: key)
+    }
+
+    /// Replaces the REST, native, playback and event-stream connection for an address and key.
+    ///
+    /// - Parameters:
+    ///   - address: The server address to use.
+    ///   - key: The account's API key.
+    private func replaceConnection(address: URL, key: String) async {
+        let previous = playback.isConnectionChanging
+        playback.isConnectionChanging = true
+        defer { playback.isConnectionChanging = previous }
+        let newConnection = ServerConnection(address: address, apiKey: key, clientName: clientName)
         let newNative = NativeAPI(connection: newConnection, http: http)
         native = newNative
         let newRest = Self.makeRest(connection: newConnection, http: http, library: library)
@@ -1393,23 +1563,15 @@ package final class SessionModel {
         radioPreferences.update(native: newNative)
         playlists.update(native: newNative, rest: newRest)
         playback.updateConnection(newConnection)
-        search.update(native: newNative, canAcquire: user.canAcquire)
-        artwork = ArtworkLoader(
-            fetch: { id, size in
-                try await newNative.image(id: id, size: size)
-            },
-            directory: imagesDirectory,
-            downloads: coversDirectory
-        )
-
+        search.update(native: newNative, canAcquire: account.canAcquire)
+        await artwork.update(fetch: { id, size in
+            try await newNative.image(id: id, size: size)
+        })
         consumerTask?.cancel()
         isConnected = false
         await events.finishSignals()
         await events.stop()
-        guard !isSigningOut else {
-            sheet?.discard(key: key, keyID: keyID)
-            return
-        }
+        guard !isSigningOut else { return }
         let newEvents = EventStream(connection: newConnection, http: http, clock: clock, log: log)
         events = newEvents
         await startEventConsumer()
@@ -1418,57 +1580,30 @@ package final class SessionModel {
 }
 
 private extension Account {
-    /// Returns a copy with refreshed profile fields and permissions.
-    func applying(user: SignedInUser) -> Account {
-        Account(
-            id: id,
-            address: address,
-            userID: user.id,
-            username: user.username,
-            displayName: user.displayName,
-            keyID: keyID,
-            isAdmin: user.isAdmin,
-            canAcquire: user.canAcquire,
-            canDownload: user.canDownload,
-            canUpload: user.canUpload,
-            pinnedKeySHA256: pinnedKeySHA256,
-            serverVersion: serverVersion
-        )
+    /// Applies refreshed profile fields and permissions.
+    ///
+    /// - Parameter user: The signed-in user from the session endpoint.
+    mutating func apply(user: SignedInUser) {
+        userID = user.id
+        username = user.username
+        displayName = user.displayName
+        isAdmin = user.isAdmin
+        canAcquire = user.canAcquire
+        canDownload = user.canDownload
+        canUpload = user.canUpload
     }
 
-    /// Returns a copy with a replaced key id, which may be nil for a pasted key.
-    func replacingKeyID(_ newKeyID: String?) -> Account {
-        Account(
-            id: id,
-            address: address,
-            userID: userID,
-            username: username,
-            displayName: displayName,
-            keyID: newKeyID,
-            isAdmin: isAdmin,
-            canAcquire: canAcquire,
-            canDownload: canDownload,
-            canUpload: canUpload,
-            pinnedKeySHA256: pinnedKeySHA256,
-            serverVersion: serverVersion
-        )
+    /// Replaces the key id, which may be nil for a pasted key.
+    ///
+    /// - Parameter newKeyID: The new key id.
+    mutating func replaceKeyID(_ newKeyID: String?) {
+        keyID = newKeyID
     }
 
-    /// Returns a copy with another server version.
-    func withServerVersion(_ version: ServerVersion) -> Account {
-        Account(
-            id: id,
-            address: address,
-            userID: userID,
-            username: username,
-            displayName: displayName,
-            keyID: keyID,
-            isAdmin: isAdmin,
-            canAcquire: canAcquire,
-            canDownload: canDownload,
-            canUpload: canUpload,
-            pinnedKeySHA256: pinnedKeySHA256,
-            serverVersion: version
-        )
+    /// Sets another server version.
+    ///
+    /// - Parameter version: The server version.
+    mutating func setServerVersion(_ version: ServerVersion) {
+        serverVersion = version
     }
 }

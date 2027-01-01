@@ -172,6 +172,58 @@ struct HSStoreTests {
         #expect(FileManager.default.fileExists(atPath: first.path))
         #expect(FileManager.default.fileExists(atPath: second.path))
     }
+
+    /// An account file written before address lists decodes to one endpoint at its address.
+    @Test func oldAccountFileDecodesOneEndpoint() throws {
+        let json = """
+        {
+          "id": "account-1",
+          "address": "https://music.example.test",
+          "userID": "us_1",
+          "username": "admin",
+          "displayName": "Admin",
+          "keyID": "ak_1",
+          "isAdmin": true,
+          "canAcquire": true,
+          "canDownload": true,
+          "canUpload": false,
+          "pinnedKeySHA256": "pin123",
+          "serverVersion": {"major": 0, "minor": 7, "patch": 2}
+        }
+        """
+        let account = try JSONDecoder().decode(Account.self, from: Data(json.utf8))
+        #expect(account.addresses == [
+            ServerEndpoint(address: URL(string: "https://music.example.test")!, pinnedKeySHA256: "pin123"),
+        ])
+        #expect(account.pinnedKeySHA256 == "pin123")
+    }
+
+    /// Signing in again at another address of the same server keeps the stored address list.
+    @Test func resignInKeepsAddressList() async throws {
+        let directory = try makeTemporaryDirectory()
+        let store = AccountStore(directory: directory, log: HSLog { _, _ in })
+        let first = try sampleAccount()
+        _ = try await store.save(first)
+        let secondAddress = URL(string: "https://away.example.test")!
+        let again = Account(
+            id: "account-new",
+            address: secondAddress,
+            userID: first.userID,
+            username: first.username,
+            displayName: first.displayName,
+            keyID: first.keyID,
+            isAdmin: true,
+            canAcquire: true,
+            canDownload: true,
+            canUpload: false,
+            serverVersion: .minimum
+        )
+        let saved = try await store.save(again)
+        #expect(saved.id == first.id)
+        #expect(saved.address == secondAddress)
+        #expect(saved.addresses.map(\.address) == [first.address, secondAddress])
+        #expect(await store.accounts.count == 1)
+    }
 }
 
 /// A minimal JSON value used to inspect the account file.

@@ -42,7 +42,7 @@ package actor ArtworkLoader {
         let size: Int
     }
 
-    private let fetch: @Sendable (String, Int) async throws -> Data?
+    private var fetch: @Sendable (String, Int) async throws -> Data?
     private let directory: URL?
     private let downloads: URL?
     private let now: @Sendable () -> Date
@@ -72,6 +72,13 @@ package actor ArtworkLoader {
         self.directory = directory
         self.downloads = downloads
         self.now = now
+    }
+
+    /// Replaces the fetch used for images after the connection changes.
+    ///
+    /// - Parameter fetch: The new fetch function.
+    package func update(fetch: @escaping @Sendable (String, Int) async throws -> Data?) {
+        self.fetch = fetch
     }
 
     /// Returns the image bytes, from memory, the disk cache, the in-flight
