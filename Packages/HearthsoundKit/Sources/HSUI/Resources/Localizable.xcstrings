@@ -663,6 +663,26 @@
         }
       }
     },
+    "Could not download": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not download"
+          }
+        }
+      }
+    },
+    "Could not download this song.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not download this song."
+          }
+        }
+      }
+    },
     "Could not find more songs.": {
       "localizations": {
         "en": {
@@ -833,6 +853,16 @@
         }
       }
     },
+    "Daily quota used up": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Daily quota used up"
+          }
+        }
+      }
+    },
     "Delete Playlist": {
       "localizations": {
         "en": {
@@ -895,6 +925,56 @@
         }
       }
     },
+    "Download": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Download"
+          }
+        }
+      }
+    },
+    "Download limit reached": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Download limit reached"
+          }
+        }
+      }
+    },
+    "Downloaded": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Downloaded"
+          }
+        }
+      }
+    },
+    "Downloaded Songs": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Downloaded Songs"
+          }
+        }
+      }
+    },
+    "Downloaded with %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Downloaded with %@"
+          }
+        }
+      }
+    },
     "Downloading": {
       "localizations": {
         "en": {
@@ -911,6 +991,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Downloading %lld%%"
+          }
+        }
+      }
+    },
+    "Downloading to this iPhone": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Downloading to this iPhone"
           }
         }
       }
@@ -1554,12 +1644,32 @@
         }
       }
     },
+    "Not enough space on this iPhone": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not enough space on this iPhone"
+          }
+        }
+      }
+    },
     "Not on server": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
             "value": "Not on server"
+          }
+        }
+      }
+    },
+    "Not on the server.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not on the server."
           }
         }
       }
@@ -2037,6 +2147,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Remove Dislike"
+          }
+        }
+      }
+    },
+    "Remove Download": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove Download"
           }
         }
       }
@@ -2939,6 +3059,26 @@
         }
       }
     },
+    "Waiting for Wi-Fi": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Waiting for Wi-Fi"
+          }
+        }
+      }
+    },
+    "Waiting for a connection": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Waiting for a connection"
+          }
+        }
+      }
+    },
     "Waiting for a download source": {
       "localizations": {
         "en": {
@@ -2955,6 +3095,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Waiting for the download source to answer"
+          }
+        }
+      }
+    },
+    "Waiting for the server": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Waiting for the server"
+          }
+        }
+      }
+    },
+    "Waiting to download": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Waiting to download"
           }
         }
       }

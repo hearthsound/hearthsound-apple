@@ -203,9 +203,14 @@ final class PreviewWorld {
 
     /// A signed-in session for the preview account, with its fake audio engine.
     ///
+    /// - Parameter transfers: The fake transfers to give the session's download manager, when a preview sets download state.
     /// - Returns: The session and the fake engine it was given.
-    func session() -> (SessionModel, FakeEngine) {
+    func session(transfers: FakeTransfers? = nil) -> (SessionModel, FakeEngine) {
         let engine = FakeEngine()
+        var sessionDependencies = dependencies(engine: engine)
+        if let transfers {
+            sessionDependencies.makeTransfers = { _, _, _ in transfers }
+        }
         let session = SessionModel(
             account: Account(
                 id: "preview",
@@ -223,7 +228,7 @@ final class PreviewWorld {
             ),
             key: "preview",
             clientName: "hearthsound-preview",
-            dependencies: dependencies(engine: engine),
+            dependencies: sessionDependencies,
             http: http,
             trustPolicy: trustPolicy,
             accountStore: accountStore,
@@ -246,6 +251,7 @@ struct PreviewSession<Content: View>: View {
     private let starts: Bool
     private let fill: @MainActor (LibraryStore) async -> Void
     private let prepare: @MainActor (SessionModel, FakeEngine) async -> Void
+    private let prepareDownloads: @MainActor (SessionModel, FakeTransfers) async -> Void
     private let content: (SessionModel) -> Content
 
     @State private var session: SessionModel?
@@ -260,6 +266,7 @@ struct PreviewSession<Content: View>: View {
     ///   - starts: Whether the session refreshes itself as after a real sign-in.
     ///   - fill: Stores the content the screen shows.
     ///   - prepare: Starts a queue or reports engine events once the content is stored.
+    ///   - prepareDownloads: Sets up download states with the session's fake transfers.
     ///   - content: The screen.
     init(
         chrome: PreviewChrome = .stack,
@@ -267,6 +274,7 @@ struct PreviewSession<Content: View>: View {
         starts: Bool = false,
         fill: @escaping @MainActor (LibraryStore) async -> Void = { _ in },
         prepare: @escaping @MainActor (SessionModel, FakeEngine) async -> Void = { _, _ in },
+        prepareDownloads: @escaping @MainActor (SessionModel, FakeTransfers) async -> Void = { _, _ in },
         @ViewBuilder content: @escaping (SessionModel) -> Content
     ) {
         self.chrome = chrome
@@ -274,6 +282,7 @@ struct PreviewSession<Content: View>: View {
         self.starts = starts
         self.fill = fill
         self.prepare = prepare
+        self.prepareDownloads = prepareDownloads
         self.content = content
     }
 
@@ -295,9 +304,11 @@ struct PreviewSession<Content: View>: View {
             guard session == nil else { return }
             let created = PreviewWorld(server: server)
             world = created
-            let (made, engine) = created.session()
+            let transfers = FakeTransfers()
+            let (made, engine) = created.session(transfers: transfers)
             await fill(made.library)
             await prepare(made, engine)
+            await prepareDownloads(made, transfers)
             if starts { made.start() }
             session = made
         }

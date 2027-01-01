@@ -2,6 +2,7 @@
 // SongRow: one song row with its lead, title, detail, state marks and menu.
 import Foundation
 import HSModel
+import HSPlayback
 import HSScreens
 import SwiftUI
 
@@ -127,6 +128,8 @@ struct SongRow: View {
             song: song,
             acquisition: session.acquisitions.acquisitions[song.id]
         )
+        let item = session.downloads.items[song.id]
+        let isDone = session.downloads.done.contains(song.id)
         HStack(spacing: 8) {
             Button(action: onPlay) {
                 HStack(spacing: 12) {
@@ -134,7 +137,7 @@ struct SongRow: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(song.title)
                             .lineLimit(1)
-                        if let failure = session.failureText(for: song.id) {
+                        if let failure = downloadFailureText(item) ?? session.failureText(for: song.id) {
                             Text(verbatim: failure)
                                 .font(.subheadline)
                                 .foregroundStyle(.red)
@@ -148,6 +151,7 @@ struct SongRow: View {
                     }
                     Spacer(minLength: 8)
                     SongStateMark(state: state)
+                    progressMark(item: item)
                     marks
                 }
                 .contentShape(Rectangle())
@@ -156,8 +160,15 @@ struct SongRow: View {
             .disabled(!session.isPlayable(song))
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text(verbatim: "\(song.title), \(song.artistLine)"))
-            .accessibilityValue(Text(state.accessibilityText))
+            .accessibilityValue(Text(verbatim: accessibilityValue(state: state, item: item, isDone: isDone)))
             .accessibilityIdentifier("song.row.\(song.id)")
+
+            if isDone {
+                Image(systemName: "arrow.down.circle.fill")
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel(Text("Downloaded", bundle: #bundle))
+                    .accessibilityIdentifier("song.downloaded.\(song.id)")
+            }
 
             Menu {
                 menu
@@ -191,6 +202,73 @@ struct SongRow: View {
             onRemove: onRemove,
             isRemoveDisabled: isRemoveDisabled
         )
+    }
+
+    /// The failure line of a song whose download failed, when one failed.
+    ///
+    /// - Parameter item: The song's download item, when it has one.
+    /// - Returns: The localized failure text, or nil.
+    private func downloadFailureText(_ item: DownloadItem?) -> String? {
+        guard let item, case .failed(let failure) = item.state else { return nil }
+        return failure.text
+    }
+
+    /// The phone mark after the server fetch mark while a download is unfinished:
+    /// progress while downloading, a dotted arrow while waiting and an exclamation
+    /// mark when failed.
+    ///
+    /// - Parameter item: The song's unfinished download item, when it has one.
+    /// - Returns: The mark, when there is one.
+    @ViewBuilder
+    private func progressMark(item: DownloadItem?) -> some View {
+        if let item {
+            switch item.state {
+            case .downloading(let fraction):
+                if let fraction {
+                    FetchProgressRing(percent: Int((fraction * 100).rounded()))
+                } else {
+                    ProgressView()
+                        .controlSize(.small)
+                }
+            case .fetching(let percent):
+                if let percent {
+                    FetchProgressRing(percent: percent)
+                } else {
+                    ProgressView()
+                        .controlSize(.small)
+                }
+            case .waiting:
+                Image(systemName: "arrow.down.circle.dotted")
+                    .foregroundStyle(.secondary)
+            case .failed:
+                Image(systemName: "exclamationmark.circle")
+                    .foregroundStyle(.red)
+            }
+        }
+    }
+
+    /// The words VoiceOver reads: the row state, and where the download is.
+    ///
+    /// - Parameters:
+    ///   - state: The row's fetch state.
+    ///   - item: The song's unfinished download item, when it has one.
+    ///   - isDone: Whether the song's download is finished.
+    /// - Returns: The accessibility value.
+    private func accessibilityValue(state: SongRowState, item: DownloadItem?, isDone: Bool) -> String {
+        var parts = [state.accessibilityText]
+        if let item {
+            switch item.state {
+            case .downloading, .fetching:
+                parts.append(String(localized: "Downloading to this iPhone", bundle: #bundle))
+            case .waiting:
+                parts.append(String(localized: "Waiting to download", bundle: #bundle))
+            case .failed:
+                parts.append(String(localized: "Could not download", bundle: #bundle))
+            }
+        } else if isDone {
+            parts.append(String(localized: "Downloaded", bundle: #bundle))
+        }
+        return parts.joined(separator: ", ")
     }
 
     /// The text of the second line.

@@ -46,6 +46,9 @@ struct SongMenu: View {
                     Image(systemName: "text.badge.plus")
                 }
             }
+            if session.account.canDownload {
+                downloadButton(song: song)
+            }
             if let onRemove {
                 Button(role: .destructive) {
                     onRemove()
@@ -116,6 +119,77 @@ struct SongMenu: View {
                     Image(systemName: "music.mic")
                 }
             }
+        }
+    }
+
+    /// The Download or Remove Download entry of one song.
+    ///
+    /// A download held only by albums or playlists can only be removed there, so
+    /// the entry is disabled and names the first holder.
+    ///
+    /// - Parameter song: The song the menu belongs to.
+    /// - Returns: The menu button.
+    @ViewBuilder
+    private func downloadButton(song: Song) -> some View {
+        let holders = session.downloads.holders(of: song.id)
+        let isDone = session.downloads.done.contains(song.id)
+        if isDone {
+            let canRemove = holders.isEmpty || holders.contains(.songs)
+            Button(role: .destructive) {
+                session.downloads.remove(songID: song.id)
+            } label: {
+                Label {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Remove Download", bundle: #bundle)
+                        if let holder = holders.first, !canRemove {
+                            Text(verbatim: String(
+                                format: String(localized: "Downloaded with %@", bundle: #bundle),
+                                holderName(holder, song: song)
+                            ))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        }
+                    }
+                } icon: {
+                    Image(systemName: "trash")
+                }
+            }
+            .disabled(!canRemove)
+            .accessibilityIdentifier("song.download")
+        } else {
+            Button {
+                session.downloads.add(song: song)
+            } label: {
+                Label {
+                    Text("Download", bundle: #bundle)
+                } icon: {
+                    Image(systemName: "arrow.down.circle")
+                }
+            }
+            .accessibilityIdentifier("song.download")
+        }
+    }
+
+    /// The name a download source shows for itself.
+    ///
+    /// - Parameters:
+    ///   - source: The source holding the song.
+    ///   - song: The song, for its album title.
+    /// - Returns: The localized name.
+    private func holderName(_ source: DownloadSource, song: Song) -> String {
+        switch source {
+        case .album(let id):
+            if id == song.albumID, let title = song.albumTitle, !title.isEmpty {
+                return title
+            }
+            return String(localized: "Album", bundle: #bundle)
+        case .playlist(let id):
+            return session.library.storedPlaylists()?.first { $0.id == id }?.name
+                ?? String(localized: "Playlist", bundle: #bundle)
+        case .liked:
+            return String(localized: "Liked Songs", bundle: #bundle)
+        case .songs:
+            return String(localized: "Downloaded Songs", bundle: #bundle)
         }
     }
 
