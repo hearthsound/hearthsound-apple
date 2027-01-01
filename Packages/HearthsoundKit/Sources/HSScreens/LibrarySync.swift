@@ -195,13 +195,61 @@ package final class LibrarySync {
 
     /// The key of the playlist list among the ordered reads.
     private static let playlistsReadKey = "playlists"
+    /// The reads that have started and not ended yet.
+    private var activeReads: Set<Int> = []
+    /// Actions waiting for the reads that ran when they were registered to end.
+    private var readWaiters: [ReadWaiter] = []
+
+    /// An action waiting for a set of reads to end.
+    private struct ReadWaiter {
+        let reads: Set<Int>
+        let action: @MainActor () async -> Void
+        let continuation: CheckedContinuation<Void, Never>
+    }
 
     /// Numbers a read that is about to start.
     ///
     /// - Returns: The read's number, larger than that of every earlier read.
     private func beginRead() -> Int {
         startedReads += 1
+        activeReads.insert(startedReads)
         return startedReads
+    }
+
+    /// Marks one read as ended and runs the actions that waited for it.
+    ///
+    /// - Parameter read: The number from `beginRead()`.
+    private func endRead(_ read: Int) {
+        activeReads.remove(read)
+        var waiting = readWaiters
+        readWaiters = []
+        for waiter in waiting {
+            if waiter.reads.isDisjoint(with: activeReads) {
+                let action = waiter.action
+                let continuation = waiter.continuation
+                Task { @MainActor in
+                    await action()
+                    continuation.resume()
+                }
+            } else {
+                readWaiters.append(waiter)
+            }
+        }
+        _ = waiting
+    }
+
+    /// Runs an action once every read running now has ended.
+    ///
+    /// - Parameter action: What to do when the reads are done, such as removing a sent pending row.
+    package func whenReadsFinish(_ action: @escaping @MainActor () async -> Void) async {
+        let reads = activeReads
+        if reads.isEmpty {
+            await action()
+            return
+        }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            readWaiters.append(ReadWaiter(reads: reads, action: action, continuation: continuation))
+        }
     }
 
     /// Whether a finished read may be stored: no read that started later was stored before it.
@@ -465,6 +513,7 @@ package final class LibrarySync {
     private func refreshAlbumPage(_ id: String) async -> HSError? {
         guard !isStopped else { return nil }
         let read = beginRead()
+        defer { endRead(read) }
         do {
             let page = try await native.albumPage(id: id)
             await save([
@@ -849,6 +898,7 @@ package final class LibrarySync {
     private func refreshPlaylists() async -> Result<[Playlist], HSError> {
         guard !isStopped else { return .success([]) }
         let read = beginRead()
+        defer { endRead(read) }
         do {
             let playlists = try await rest.playlists()
             if claimStore(read, of: Self.playlistsReadKey) {
@@ -876,6 +926,7 @@ package final class LibrarySync {
     private func refreshSongs(_ collection: SongCollection, revision: String?) async -> HSError? {
         guard !isStopped else { return nil }
         let read = beginRead()
+        defer { endRead(read) }
         do {
             let songs: [Song]
             let keepsDetails: Bool

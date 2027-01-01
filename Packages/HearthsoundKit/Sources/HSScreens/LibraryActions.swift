@@ -3,6 +3,7 @@
 import Foundation
 import HSModel
 import HSRestAPI
+import HSStore
 import HSTransport
 import Observation
 
@@ -107,20 +108,69 @@ package final class LibraryActions {
         }
     }
 
+    /// Called after the server confirmed a change, to mark it sent and remove the row when
+    /// running reads have ended.
+    package var markConfirmed: ((String, String, Int64) async -> Void)?
+    /// Called when a change is refused for good, to remove its pending row.
+    package var discardPending: ((String, String, Int64) async -> Void)?
+
     private var rest: RestClient
+    private let store: LibraryStore?
     private let clock: any HSTiming
     private var states: [String: EntityState] = [:]
     private var failureTasks: [String: Task<Void, Never>] = [:]
     private var finishedAt: [String: TimeInterval] = [:]
 
-    /// Creates the actions over a REST client and clock.
+    /// Creates the actions over a REST client, a store and a clock.
+    ///
+    /// Pending rows saved before a restart restore the shown values and keep `isSettled` false.
     ///
     /// - Parameters:
     ///   - rest: The REST client sending the writes.
+    ///   - store: The library store holding pending offline changes, when there is one.
     ///   - clock: The clock spacing the five-second failure messages.
-    package init(rest: RestClient, clock: any HSTiming = SystemTiming()) {
+    package init(rest: RestClient, store: LibraryStore? = nil, clock: any HSTiming = SystemTiming()) {
         self.rest = rest
+        self.store = store
         self.clock = clock
+        restorePending()
+    }
+
+    /// Restores the shown states from the pending rows saved before a restart.
+    private func restorePending() {
+        guard let store, let rows = try? store.pendingChanges() else { return }
+        for row in rows where !row.isSent {
+            var state = states[row.entityID] ?? EntityState()
+            switch row.aspect {
+            case "like":
+                if state.confirmedFeedback == nil {
+                    state.confirmedFeedback = Feedback()
+                }
+                if let previous = row.previous {
+                    state.confirmedFeedback = state.confirmedFeedback?.with(
+                        liked: previous == "like",
+                        disliked: previous == "dislike"
+                    )
+                }
+                state.desiredLike = Self.likeChoice(row.value)
+            case "rating":
+                if state.confirmedFeedback == nil {
+                    state.confirmedFeedback = Feedback()
+                }
+                if let previous = row.previous, let rating = Int(previous) {
+                    state.confirmedFeedback = state.confirmedFeedback?.with(rating: rating)
+                }
+                state.desiredRating = Int(row.value)
+            case "library":
+                if state.confirmedLibrary == nil {
+                    state.confirmedLibrary = row.previous == "1"
+                }
+                state.desiredLibrary = row.value == "1"
+            default:
+                continue
+            }
+            states[row.entityID] = state
+        }
     }
 
     /// Replaces the REST client after a key change.
@@ -193,15 +243,38 @@ package final class LibraryActions {
         state.desiredLike = target
         state.likeToken += 1
         let token = state.likeToken
+        let changedAt = Self.milliseconds(Date())
+        let previousValue = Self.likeString(LikeChoice(state.confirmedFeedback ?? base))
         let previous = state.tail
         state.tail = Task { @MainActor [weak self] in
             _ = await previous?.value
             guard let self, !Task.isCancelled else { return }
+            await self.savePending(
+                id: id,
+                aspect: "like",
+                value: target.value.rawValue,
+                previous: previousValue,
+                changedAt: changedAt
+            )
             do {
                 try await self.rest.setFeedback(id: id, value: target.value)
-                self.finish(id: id, token: token, failure: .like, like: target)
+                await self.finish(
+                    id: id,
+                    token: token,
+                    failure: .like,
+                    aspect: "like",
+                    changedAt: changedAt,
+                    like: target
+                )
             } catch {
-                self.fail(id: id, token: token, error: error, failure: .like, aspect: .like)
+                await self.fail(
+                    id: id,
+                    token: token,
+                    error: error,
+                    failure: .like,
+                    aspect: .like,
+                    changedAt: changedAt
+                )
             }
         }
         states[id] = state
@@ -229,15 +302,38 @@ package final class LibraryActions {
         state.desiredLike = target
         state.likeToken += 1
         let token = state.likeToken
+        let changedAt = Self.milliseconds(Date())
+        let previousValue = Self.likeString(LikeChoice(state.confirmedFeedback ?? base))
         let previous = state.tail
         state.tail = Task { @MainActor [weak self] in
             _ = await previous?.value
             guard let self, !Task.isCancelled else { return }
+            await self.savePending(
+                id: id,
+                aspect: "like",
+                value: target.value.rawValue,
+                previous: previousValue,
+                changedAt: changedAt
+            )
             do {
                 try await self.rest.setFeedback(id: id, value: target.value)
-                self.finish(id: id, token: token, failure: .like, like: target)
+                await self.finish(
+                    id: id,
+                    token: token,
+                    failure: .like,
+                    aspect: "like",
+                    changedAt: changedAt,
+                    like: target
+                )
             } catch {
-                self.fail(id: id, token: token, error: error, failure: .like, aspect: .like)
+                await self.fail(
+                    id: id,
+                    token: token,
+                    error: error,
+                    failure: .like,
+                    aspect: .like,
+                    changedAt: changedAt
+                )
             }
         }
         states[id] = state
@@ -262,15 +358,38 @@ package final class LibraryActions {
         state.desiredRating = bounded
         state.ratingToken += 1
         let token = state.ratingToken
+        let changedAt = Self.milliseconds(Date())
+        let previousValue = String(state.confirmedFeedback?.rating ?? base.rating)
         let previous = state.tail
         state.tail = Task { @MainActor [weak self] in
             _ = await previous?.value
             guard let self, !Task.isCancelled else { return }
+            await self.savePending(
+                id: id,
+                aspect: "rating",
+                value: String(bounded),
+                previous: previousValue,
+                changedAt: changedAt
+            )
             do {
                 try await self.rest.setRating(bounded, id: id)
-                self.finish(id: id, token: token, failure: .rating, rating: bounded)
+                await self.finish(
+                    id: id,
+                    token: token,
+                    failure: .rating,
+                    aspect: "rating",
+                    changedAt: changedAt,
+                    rating: bounded
+                )
             } catch {
-                self.fail(id: id, token: token, error: error, failure: .rating, aspect: .rating)
+                await self.fail(
+                    id: id,
+                    token: token,
+                    error: error,
+                    failure: .rating,
+                    aspect: .rating,
+                    changedAt: changedAt
+                )
             }
         }
         states[id] = state
@@ -303,15 +422,38 @@ package final class LibraryActions {
         state.desiredLibrary = inLibrary
         state.libraryToken += 1
         let token = state.libraryToken
+        let changedAt = Self.milliseconds(Date())
+        let previousValue: String? = state.confirmedLibrary.map { $0 ? "1" : "0" }
         let previous = state.tail
         state.tail = Task { @MainActor [weak self] in
             _ = await previous?.value
             guard let self, !Task.isCancelled else { return }
+            await self.savePending(
+                id: id,
+                aspect: "library",
+                value: inLibrary ? "1" : "0",
+                previous: previousValue,
+                changedAt: changedAt
+            )
             do {
                 try await self.rest.setInLibrary(inLibrary, id: id)
-                self.finish(id: id, token: token, failure: .library, library: inLibrary)
+                await self.finish(
+                    id: id,
+                    token: token,
+                    failure: .library,
+                    aspect: "library",
+                    changedAt: changedAt,
+                    library: inLibrary
+                )
             } catch {
-                self.fail(id: id, token: token, error: error, failure: .library, aspect: .library)
+                await self.fail(
+                    id: id,
+                    token: token,
+                    error: error,
+                    failure: .library,
+                    aspect: .library,
+                    changedAt: changedAt
+                )
             }
         }
         states[id] = state
@@ -332,10 +474,12 @@ package final class LibraryActions {
         id: String,
         token: Int,
         failure: Failure,
+        aspect: String,
+        changedAt: Int64,
         like: LikeChoice? = nil,
         rating: Int? = nil,
         library: Bool? = nil
-    ) {
+    ) async {
         guard var state = states[id] else { return }
         if let like {
             state.confirmedFeedback = Self.confirmedFeedback(state).with(
@@ -365,6 +509,7 @@ package final class LibraryActions {
             failureTasks[id]?.cancel()
             failureTasks[id] = nil
         }
+        await markConfirmed?(id, aspect, changedAt)
     }
 
     /// Records a failed write: the newest write for its kind restores the last
@@ -382,11 +527,17 @@ package final class LibraryActions {
         token: Int,
         error: any Error,
         failure: Failure,
-        aspect: Aspect
-    ) {
+        aspect: Aspect,
+        changedAt: Int64
+    ) async {
         if (error as? HSError) == .unauthorized {
             onUnauthorized?()
         }
+        if let hsError = error as? HSError, Self.keepable(hsError) {
+            // The row and the shown value wait for the next connection.
+            return
+        }
+        await discardPending?(id, Self.aspectName(aspect), changedAt)
         guard var state = states[id] else { return }
         switch aspect {
         case .like:
@@ -450,4 +601,214 @@ package final class LibraryActions {
     private static func confirmedFeedback(_ state: EntityState) -> Feedback {
         state.confirmedFeedback ?? Feedback()
     }
+    /// The stored word of one aspect.
+    ///
+    /// - Parameter aspect: The aspect.
+    /// - Returns: `like`, `rating` or `library`.
+    private static func aspectName(_ aspect: Aspect) -> String {
+        switch aspect {
+        case .like: return "like"
+        case .rating: return "rating"
+        case .library: return "library"
+        }
+    }
+
+    /// Whether a failed write keeps its pending row and shown value for a later try.
+    ///
+    /// - Parameter error: The error the write threw.
+    /// - Returns: True for offline and similar temporary answers.
+    private static func keepable(_ error: HSError) -> Bool {
+        switch error {
+        case .offline, .unreachable, .unavailable, .rateLimited, .unauthorized:
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// The words a like choice is stored in.
+    ///
+    /// - Parameter choice: The chosen like or dislike.
+    /// - Returns: `like`, `dislike` or `none`.
+    private static func likeString(_ choice: LikeChoice) -> String {
+        switch choice {
+        case .liked: return "like"
+        case .disliked: return "dislike"
+        case .none: return "none"
+        }
+    }
+
+    /// The like choice stored in words.
+    ///
+    /// - Parameter raw: The stored word.
+    /// - Returns: The choice.
+    private static func likeChoice(_ raw: String) -> LikeChoice {
+        switch raw {
+        case "like": return .liked
+        case "dislike": return .disliked
+        default: return .none
+        }
+    }
+
+    /// The current time in unix milliseconds.
+    private static func milliseconds(_ date: Date) -> Int64 {
+        Int64((date.timeIntervalSince1970 * 1000).rounded())
+    }
+
+    /// Saves one pending change before its request is sent.
+    ///
+    /// - Parameters:
+    ///   - id: The entity's client id.
+    ///   - aspect: The changed aspect.
+    ///   - value: The wanted value.
+    ///   - previous: The confirmed value before the change.
+    ///   - changedAt: When the change was made, in unix milliseconds.
+    private func savePending(
+        id: String,
+        aspect: String,
+        value: String,
+        previous: String?,
+        changedAt: Int64
+    ) async {
+        guard let store else { return }
+        try? await store.savePending(PendingChange(
+            entityID: id,
+            aspect: aspect,
+            value: value,
+            previous: previous,
+            changedAt: changedAt
+        ))
+    }
+
+    /// Sends every waiting change oldest first, one at a time.
+    ///
+    /// Stops at a keepable error; a definite refusal drops the row and restores the shown value.
+    ///
+    /// - Parameter timeout: How long to try before stopping, in seconds; nil tries to the end.
+    package func sendPending(timeout: TimeInterval? = nil) async {
+        guard let timeout else {
+            await runPending()
+            return
+        }
+        let work = Task { @MainActor [weak self] in await self?.runPending() }
+        let timer = Task { [clock] in
+            try? await clock.sleep(for: timeout)
+        }
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { await work.value }
+            group.addTask { await timer.value }
+            await group.next()
+            work.cancel()
+            timer.cancel()
+            group.cancelAll()
+        }
+    }
+
+    /// Sends the pending rows one by one.
+    private func runPending() async {
+        guard let store, let rows = try? store.pendingChanges() else { return }
+        for row in rows where !Task.isCancelled {
+            guard let current = (try? store.pendingChanges())?.first(where: {
+                $0.entityID == row.entityID && $0.aspect == row.aspect
+            }), !current.isSent else { continue }
+            do {
+                switch current.aspect {
+                case "like":
+                    try await rest.setFeedback(
+                        id: current.entityID,
+                        value: FeedbackValue(rawValue: current.value) ?? .none
+                    )
+                case "rating":
+                    try await rest.setRating(Int(current.value) ?? 0, id: current.entityID)
+                case "library":
+                    try await rest.setInLibrary(current.value == "1", id: current.entityID)
+                default:
+                    continue
+                }
+                confirm(current)
+                await markConfirmed?(current.entityID, current.aspect, current.changedAt)
+            } catch let error as HSError {
+                if Self.keepable(error) { return }
+                await discard(current)
+            } catch {
+                await discard(current)
+            }
+        }
+    }
+
+    /// Records that a pending row reached the server and updates the entity's state.
+    ///
+    /// - Parameter row: The sent row.
+    private func confirm(_ row: PendingChange) {
+        guard var state = states[row.entityID] else { return }
+        switch row.aspect {
+        case "like":
+            let choice = Self.likeChoice(row.value)
+            state.confirmedFeedback = Self.confirmedFeedback(state).with(
+                liked: choice.isLiked,
+                disliked: choice.isDisliked
+            )
+            if state.desiredLike == choice { state.desiredLike = nil }
+        case "rating":
+            let rating = Int(row.value) ?? 0
+            state.confirmedFeedback = Self.confirmedFeedback(state).with(rating: rating)
+            if state.desiredRating == rating { state.desiredRating = nil }
+        case "library":
+            let flag = row.value == "1"
+            state.confirmedLibrary = flag
+            if state.desiredLibrary == flag { state.desiredLibrary = nil }
+        default:
+            return
+        }
+        states[row.entityID] = state.hasPending ? state : nil
+    }
+
+    /// Drops a refused row and restores the last confirmed value on screen.
+    ///
+    /// - Parameter row: The refused row.
+    private func discard(_ row: PendingChange) async {
+        await discardPending?(row.entityID, row.aspect, row.changedAt)
+        guard var state = states[row.entityID] else { return }
+        switch row.aspect {
+        case "like":
+            if let desired = state.desiredLike, Self.likeString(desired) == row.value {
+                state.desiredLike = nil
+            }
+        case "rating":
+            if state.desiredRating == Int(row.value) {
+                state.desiredRating = nil
+            }
+        case "library":
+            if state.desiredLibrary == (row.value == "1") {
+                state.desiredLibrary = nil
+            }
+        default:
+            break
+        }
+        states[row.entityID] = state.hasPending ? state : nil
+        switch row.aspect {
+        case "like", "rating":
+            if let shown = Self.shownFeedback(state) {
+                onChange?(EntityChange(id: row.entityID, feedback: shown))
+            }
+        case "library":
+            if let library = state.confirmedLibrary {
+                onChange?(EntityChange(id: row.entityID, inLibrary: library))
+            }
+        default:
+            break
+        }
+    }
+
+    /// The shown value of every entity with a pending change, for search answers.
+    package var waitingChanges: [EntityChange] {
+        states.keys.compactMap { id in
+            guard let state = states[id], state.hasPending else { return nil }
+            let feedback: Feedback? = state.desiredLike != nil || state.desiredRating != nil
+                ? Self.shownFeedback(state)
+                : nil
+            return EntityChange(id: id, feedback: feedback, inLibrary: state.desiredLibrary)
+        }
+    }
+
 }

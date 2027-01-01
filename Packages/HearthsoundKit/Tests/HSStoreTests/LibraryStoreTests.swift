@@ -296,4 +296,67 @@ struct LibraryStoreTests {
         await store.removePlay(id: "play-1")
         #expect(store.pendingPlays() == [newer])
     }
+    /// Pending likes change the stored Liked Songs list when a list is stored or replaced.
+    @Test func pendingLikeChangesStoredLikedList() async throws {
+        let directory = try makeSupportDirectory()
+        let store = LibraryStore(accountID: "acct-1", supportDirectory: directory, log: quietLog())
+        defer { store.erase() }
+        let song1 = Song(
+            id: "tr_1",
+            title: "One",
+            artists: [],
+            duration: 120,
+            availability: .local,
+            inLibrary: true,
+            hasImage: true
+        )
+        let song2 = Song(
+            id: "tr_2",
+            title: "Two",
+            artists: [],
+            duration: 120,
+            availability: .local,
+            inLibrary: true,
+            hasImage: true
+        )
+        await store.replaceSongs([song1], in: .liked, revision: nil, keepsDetails: true)
+        await store.replaceSongs([song2], in: .album("al_1"), revision: nil, keepsDetails: true)
+        try await store.savePending(PendingChange(
+            entityID: "tr_2",
+            aspect: "like",
+            value: "like",
+            previous: "none",
+            changedAt: 1
+        ))
+        await store.replaceSongs([song1], in: .liked, revision: nil, keepsDetails: true)
+        #expect(store.songs(in: .liked)?.map(\.id) == ["tr_2", "tr_1"])
+
+        try await store.removePending(entityID: "tr_2", aspect: "like", changedAt: 1)
+        try await store.savePending(PendingChange(
+            entityID: "tr_2",
+            aspect: "like",
+            value: "none",
+            previous: "like",
+            changedAt: 2
+        ))
+        await store.replaceSongs([song2, song1], in: .liked, revision: nil, keepsDetails: true)
+        #expect(store.songs(in: .liked)?.map(\.id) == ["tr_1"])
+    }
+
+    /// Pending picks keep their order and only the newest twenty stay.
+    @Test func pendingPicksKeepNewestTwenty() async throws {
+        let directory = try makeSupportDirectory()
+        let store = LibraryStore(accountID: "acct-1", supportDirectory: directory, log: quietLog())
+        defer { store.erase() }
+        for index in 1...22 {
+            try await store.savePendingPick(source: "album:al_\(index)")
+        }
+        let picks = try store.pendingPicks()
+        #expect(picks.count == 20)
+        #expect(picks.first?.source == "album:al_3")
+        #expect(picks.last?.source == "album:al_22")
+        try await store.removePendingPick(id: picks[0].id)
+        #expect((try store.pendingPicks()).first?.source == "album:al_4")
+    }
+
 }

@@ -271,7 +271,7 @@ package final class SessionModel {
         )
         self.search = search
         self.acquisitions = AcquisitionTracker()
-        let actions = LibraryActions(rest: rest, clock: clock)
+        let actions = LibraryActions(rest: rest, store: library, clock: clock)
         self.actions = actions
         let sync = LibrarySync(native: native, rest: rest, store: library, clock: clock)
         self.sync = sync
@@ -383,6 +383,19 @@ package final class SessionModel {
             self?.checkConnection()
         }
         search.canPlay = { [weak self] song in self?.canPlayNow(song) ?? false }
+        search.waitingChanges = { [weak actions] in actions?.waitingChanges ?? [] }
+        actions.markConfirmed = { [weak self] id, aspect, changedAt in
+            guard let self else { return }
+            try? await self.library.markSent(entityID: id, aspect: aspect, changedAt: changedAt)
+            let library = self.library
+            let sync = self.sync
+            await sync.whenReadsFinish {
+                try? await library.removePending(entityID: id, aspect: aspect, changedAt: changedAt)
+            }
+        }
+        actions.discardPending = { [weak self] id, aspect, changedAt in
+            try? await self?.library.removePending(entityID: id, aspect: aspect, changedAt: changedAt)
+        }
         downloads.onFinished = { [weak self] songID in
             self?.saveDownloadExtras(songID: songID)
             Task { [weak self] in await self?.refreshDownloadUsage() }
@@ -754,6 +767,7 @@ package final class SessionModel {
                 throw error
             }
         }
+        model.waitingChanges = { [weak actions] in actions?.waitingChanges ?? [] }
         searchLists.removeAll { $0.value == nil }
         searchLists.append(WeakSearchList(model))
         return model
@@ -778,11 +792,87 @@ package final class SessionModel {
 
     /// Records a picked source in Recently Played and refreshes that list.
     private func recordPicked(_ source: PlaySource) {
+        let encoded = Self.pickString(source)
         Task { [weak self] in
             guard let self else { return }
-            _ = try? await self.native.recordRecent(source)
-            _ = await self.sync.refresh(.recent)
+            try? await self.library.savePendingPick(source: encoded)
+            await self.sendPendingPicks()
         }
+    }
+
+    /// Sends the stored picks oldest first, keeping the ones that must wait for the server.
+    private func sendPendingPicks() async {
+        guard let picks = try? library.pendingPicks() else { return }
+        for pick in picks {
+            guard let source = Self.pick(from: pick.source) else {
+                try? await library.removePendingPick(id: pick.id)
+                continue
+            }
+            do {
+                try await native.recordRecent(source)
+                try? await library.removePendingPick(id: pick.id)
+            } catch let error as HSError {
+                switch error {
+                case .unauthorized:
+                    openReauthentication()
+                    return
+                case .offline, .unreachable, .unavailable, .rateLimited:
+                    return
+                default:
+                    try? await library.removePendingPick(id: pick.id)
+                }
+            } catch {
+                return
+            }
+        }
+        _ = await sync.refresh(.recent)
+    }
+
+    /// The stored words of one picked source.
+    ///
+    /// - Parameter source: The source.
+    /// - Returns: The source's stored word.
+    private static func pickString(_ source: PlaySource) -> String {
+        switch source {
+        case .playlist(let id): return "playlist:\(id)"
+        case .album(let id): return "album:\(id)"
+        case .artist(let id): return "artist:\(id)"
+        case .track(let id): return "track:\(id)"
+        case .station(let seed): return "station:\(seed.key)"
+        }
+    }
+
+    /// The picked source of one stored word.
+    ///
+    /// - Parameter raw: The stored word.
+    /// - Returns: The source, or nil when the word is not one this version knows.
+    private static func pick(from raw: String) -> PlaySource? {
+        guard let colon = raw.firstIndex(of: ":") else { return nil }
+        let kind = String(raw[..<colon])
+        let value = String(raw[raw.index(after: colon)...])
+        switch kind {
+        case "playlist": return .playlist(value)
+        case "album": return .album(value)
+        case "artist": return .artist(value)
+        case "track": return .track(value)
+        case "station":
+            guard let seed = StationSeed(key: value) else { return nil }
+            return .station(seed)
+        default:
+            return nil
+        }
+    }
+
+    /// How many offline changes and counted plays have not reached the server.
+    package func unsentCount() -> Int {
+        let changes = (try? library.pendingChanges())?.filter { !$0.isSent }.count ?? 0
+        return changes + library.pendingPlays().count
+    }
+
+    /// Tries to send waiting changes and plays for at most five seconds before sign-out.
+    package func prepareSignOut() async {
+        await actions.sendPending(timeout: 5)
+        await playback.drainPendingPlaysAndWait(timeout: 5)
     }
 
     /// The scene became active: start the events, check the connection and reconnect at once.
@@ -961,6 +1051,8 @@ package final class SessionModel {
     package func signOut() async {
         guard !isSigningOut else { return }
         isSigningOut = true
+        await actions.sendPending(timeout: 5)
+        await playback.drainPendingPlaysAndWait(timeout: 5)
         startTask?.cancel()
         startTask = nil
         waitingRead?.cancel()
@@ -1092,9 +1184,11 @@ package final class SessionModel {
             connectionStatus = .online
             isConnected = true
             startRefresh()
-            readContentNow()
             downloads.connected()
+            await actions.sendPending(timeout: 5)
+            await sendPendingPicks()
             retryPendingExtras()
+            readContentNow()
             playback.drainPendingPlays()
             lyrics.reconnected()
             playback.resumeStation()

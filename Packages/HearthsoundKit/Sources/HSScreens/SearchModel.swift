@@ -87,6 +87,8 @@ package final class SearchModel {
     package var canAcquire: Bool
     /// Whether a song may start playing now, by the session's rule. Nil keeps the plain rule.
     package var canPlay: ((Song) -> Bool)?
+    /// The waiting offline changes to show over every new answer.
+    package var waitingChanges: (() -> [EntityChange])?
     /// Called when a request is rejected as unauthorized.
     package var onUnauthorized: (() -> Void)?
 
@@ -242,6 +244,14 @@ package final class SearchModel {
         }
     }
 
+    /// Shows the waiting offline changes over the current answer.
+    private func applyWaitingChanges() {
+        guard case .results = state, let waitingChanges else { return }
+        for change in waitingChanges() {
+            apply(change)
+        }
+    }
+
     /// Updates rows from an event.
     ///
     /// - Parameter event: The event to apply.
@@ -297,6 +307,7 @@ package final class SearchModel {
                 guard expected == self.generation, case .results = self.state else { return }
                 self.incomplete = page.incomplete
                 self.state = Self.resultsState(from: page) ?? .empty
+                self.applyWaitingChanges()
             } catch let error as HSError {
                 guard expected == self.generation else { return }
                 if error == .unauthorized {
@@ -343,6 +354,7 @@ package final class SearchModel {
             guard expected == generation else { return }
             incomplete = page.incomplete
             state = Self.resultsState(from: page) ?? .empty
+            applyWaitingChanges()
         } catch let error as HSError {
             guard expected == generation else { return }
             if error == .unauthorized { onUnauthorized?() }

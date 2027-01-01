@@ -196,6 +196,28 @@ package final class PlayReporter {
         }
     }
 
+    /// Sends stored pending plays and waits for the drain to end or the timeout to pass.
+    ///
+    /// - Parameter timeout: How long to wait, in seconds; nil waits for the drain to end.
+    package func drainAndWait(timeout: TimeInterval? = nil) async {
+        drain()
+        guard let task = drainTask else { return }
+        guard let timeout else {
+            await task.value
+            return
+        }
+        let timer = Task { [clock] in
+            try? await clock.sleep(for: timeout)
+        }
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { await task.value }
+            group.addTask { await timer.value }
+            await group.next()
+            timer.cancel()
+            group.cancelAll()
+        }
+    }
+
     /// Whether a position reached the counting threshold of a song.
     ///
     /// - Parameters:

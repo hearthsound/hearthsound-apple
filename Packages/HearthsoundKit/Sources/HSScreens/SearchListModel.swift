@@ -35,6 +35,9 @@ package final class SearchListModel {
     /// Whether the catalog sources did not answer in time.
     package private(set) var incompleteSources = false
 
+    /// The waiting offline changes to show over every new page.
+    package var waitingChanges: (() -> [EntityChange])?
+
     private let loadPage: @MainActor (String?) async throws -> SearchPage
     private var cursor: String?
     private var seen = Set<String>()
@@ -165,6 +168,9 @@ package final class SearchListModel {
                 for artist in page.artists where seen.insert(artist.id).inserted {
                     artists.append(artist)
                 }
+            }
+            for change in waitingChanges?() ?? [] {
+                apply(change)
             }
             failed = false
             if let next = page.nextCursor, !next.isEmpty {

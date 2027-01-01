@@ -1383,6 +1383,13 @@ public final class PlaybackController: MediaCommandHandling {
         reporter.drain()
     }
 
+    /// Sends counted plays and waits for the drain to end or a timeout to pass.
+    ///
+    /// - Parameter timeout: How long to wait, in seconds.
+    package func drainPendingPlaysAndWait(timeout: TimeInterval? = nil) async {
+        await reporter.drainAndWait(timeout: timeout)
+    }
+
     /// Stops playback for good when the account signs out.
     package func shutdown() {
         queueKeeper.stop()

@@ -317,6 +317,7 @@ package final class LibraryStore: Sendable {
                     )
                 }
                 try Self.markRead(db, key: ListKey.albums, revision: nil)
+                try Self.applyPending(db)
             }
         } catch {
             log.error("Library albums could not be stored")
@@ -362,6 +363,7 @@ package final class LibraryStore: Sendable {
                     )
                 }
                 try Self.markRead(db, key: ListKey.artists, revision: nil)
+                try Self.applyPending(db)
             }
         } catch {
             log.error("Library artists could not be stored")
@@ -444,6 +446,7 @@ package final class LibraryStore: Sendable {
                     try insert.execute(arguments: [key, position, song.id])
                 }
                 try Self.deleteOrphanSongs(db)
+                try Self.applyPending(db)
             }
         } catch {
             log.error("Library songs could not be stored")
@@ -475,6 +478,7 @@ package final class LibraryStore: Sendable {
                 if key.rawValue.hasPrefix("album:") || key.rawValue.hasPrefix("artist:") {
                     try Self.pruneEntityPages(db)
                 }
+                try Self.applyPending(db)
             }
         } catch {
             log.error("A library page could not be stored")
@@ -488,53 +492,286 @@ package final class LibraryStore: Sendable {
         guard !lifecycle.isClosed else { return }
         do {
             try await writer.write { db in
-                if change.id.hasPrefix("tr_") {
-                    if let feedback = change.feedback, let inLibrary = change.inLibrary {
-                        try db.execute(
-                            sql: """
-                                UPDATE song SET liked = ?, disliked = ?, rating = ?, inLibrary = ?
-                                WHERE id = ?
-                                """,
-                            arguments: [feedback.isLiked, feedback.isDisliked, feedback.rating, inLibrary, change.id]
-                        )
-                    } else if let feedback = change.feedback {
-                        try db.execute(
-                            sql: "UPDATE song SET liked = ?, disliked = ?, rating = ? WHERE id = ?",
-                            arguments: [feedback.isLiked, feedback.isDisliked, feedback.rating, change.id]
-                        )
-                    } else if let inLibrary = change.inLibrary {
-                        try db.execute(
-                            sql: "UPDATE song SET inLibrary = ? WHERE id = ?",
-                            arguments: [inLibrary, change.id]
-                        )
-                    }
-                } else if change.id.hasPrefix("al_") {
-                    try Self.applyEntityStatus(db, change: change)
-                    let key = PageKey.album(change.id).rawValue
-                    guard let raw = try String.fetchOne(
-                        db,
-                        sql: "SELECT value FROM page WHERE key = ?",
-                        arguments: [key]
-                    ), let detail = try? JSONDecoder().decode(AlbumDetail.self, from: Data(raw.utf8)) else {
-                        return
-                    }
-                    try Self.updatePage(db, key: key, value: detail.applying(change))
-                } else if change.id.hasPrefix("ar_") {
-                    try Self.applyEntityStatus(db, change: change)
-                    let key = PageKey.artist(change.id).rawValue
-                    guard let raw = try String.fetchOne(
-                        db,
-                        sql: "SELECT value FROM page WHERE key = ?",
-                        arguments: [key]
-                    ), let detail = try? JSONDecoder().decode(ArtistDetail.self, from: Data(raw.utf8)) else {
-                        return
-                    }
-                    try Self.updatePage(db, key: key, value: detail.applying(change))
-                }
+                try Self.applyChange(db, change)
             }
         } catch {
             log.error("A library change could not be stored")
         }
+    }
+
+    /// Applies one change to the database, including the stored Liked Songs list for a like.
+    ///
+    /// - Parameters:
+    ///   - db: The database.
+    ///   - change: The change to apply.
+    /// - Throws: A database error.
+    static func applyChange(_ db: Database, _ change: EntityChange) throws {
+        if change.id.hasPrefix("tr_") {
+            if let feedback = change.feedback, let inLibrary = change.inLibrary {
+                try db.execute(
+                    sql: """
+                        UPDATE song SET liked = ?, disliked = ?, rating = ?, inLibrary = ?
+                        WHERE id = ?
+                        """,
+                    arguments: [feedback.isLiked, feedback.isDisliked, feedback.rating, inLibrary, change.id]
+                )
+            } else if let feedback = change.feedback {
+                try db.execute(
+                    sql: "UPDATE song SET liked = ?, disliked = ?, rating = ? WHERE id = ?",
+                    arguments: [feedback.isLiked, feedback.isDisliked, feedback.rating, change.id]
+                )
+            } else if let inLibrary = change.inLibrary {
+                try db.execute(
+                    sql: "UPDATE song SET inLibrary = ? WHERE id = ?",
+                    arguments: [inLibrary, change.id]
+                )
+            }
+            if let feedback = change.feedback {
+                try Self.updateLikedList(db, songID: change.id, isLiked: feedback.isLiked)
+            }
+        } else if change.id.hasPrefix("al_") {
+            try Self.applyEntityStatus(db, change: change)
+            let key = PageKey.album(change.id).rawValue
+            guard let raw = try String.fetchOne(
+                db,
+                sql: "SELECT value FROM page WHERE key = ?",
+                arguments: [key]
+            ), let detail = try? JSONDecoder().decode(AlbumDetail.self, from: Data(raw.utf8)) else {
+                return
+            }
+            try Self.updatePage(db, key: key, value: detail.applying(change))
+        } else if change.id.hasPrefix("ar_") {
+            try Self.applyEntityStatus(db, change: change)
+            let key = PageKey.artist(change.id).rawValue
+            guard let raw = try String.fetchOne(
+                db,
+                sql: "SELECT value FROM page WHERE key = ?",
+                arguments: [key]
+            ), let detail = try? JSONDecoder().decode(ArtistDetail.self, from: Data(raw.utf8)) else {
+                return
+            }
+            try Self.updatePage(db, key: key, value: detail.applying(change))
+        }
+    }
+
+    /// Adds a liked song to the stored Liked Songs list, or removes an unliked one.
+    ///
+    /// Nothing changes when the list was never stored.
+    ///
+    /// - Parameters:
+    ///   - db: The database.
+    ///   - songID: The song's client id.
+    ///   - isLiked: Whether the song is liked.
+    /// - Throws: A database error.
+    private static func updateLikedList(_ db: Database, songID: String, isLiked: Bool) throws {
+        let key = SongCollection.liked.key
+        guard try Self.hasCollection(db, key: key) else { return }
+        if isLiked {
+            let exists = try Int.fetchOne(
+                db,
+                sql: "SELECT COUNT(*) FROM collectionSong WHERE collectionKey = ? AND songID = ?",
+                arguments: [key, songID]
+            ) ?? 0
+            guard exists == 0 else { return }
+            let first = try Int.fetchOne(
+                db,
+                sql: "SELECT MIN(position) FROM collectionSong WHERE collectionKey = ?",
+                arguments: [key]
+            ) ?? 0
+            try db.execute(
+                sql: "INSERT INTO collectionSong (collectionKey, position, songID) VALUES (?, ?, ?)",
+                arguments: [key, first - 1, songID]
+            )
+            return
+        }
+        try db.execute(
+            sql: "DELETE FROM collectionSong WHERE collectionKey = ? AND songID = ?",
+            arguments: [key, songID]
+        )
+        let remaining = try String.fetchAll(
+            db,
+            sql: """
+                SELECT songID FROM collectionSong WHERE collectionKey = ?
+                ORDER BY position, rowid
+                """,
+            arguments: [key]
+        )
+        try db.execute(
+            sql: "DELETE FROM collectionSong WHERE collectionKey = ?",
+            arguments: [key]
+        )
+        let insert = try db.cachedStatement(sql: """
+            INSERT INTO collectionSong (collectionKey, position, songID) VALUES (?, ?, ?)
+            """)
+        for (position, id) in remaining.enumerated() {
+            try insert.execute(arguments: [key, position, id])
+        }
+    }
+
+    /// Applies every pending like, rating and library change to the database, oldest first.
+    ///
+    /// - Parameter db: The database.
+    /// - Throws: A database error.
+    static func applyPending(_ db: Database) throws {
+        let rows = try Row.fetchAll(
+            db,
+            sql: """
+                SELECT entityID, aspect, value FROM pendingChange
+                ORDER BY changedAt, entityID, aspect
+                """
+        )
+        let decoder = JSONDecoder()
+        var songs: [String: (liked: Bool, disliked: Bool, rating: Int, inLibrary: Bool)] = [:]
+        var statuses: [String: (liked: Bool, disliked: Bool, rating: Int, inLibrary: Bool?)] = [:]
+        for row in rows {
+            let id: String = row["entityID"]
+            let aspect: String = row["aspect"]
+            let value: String = row["value"]
+            switch aspect {
+            case "like", "rating":
+                var current: Feedback
+                if id.hasPrefix("tr_") {
+                    if let cached = songs[id] {
+                        current = Feedback(isLiked: cached.liked, isDisliked: cached.disliked, rating: cached.rating)
+                    } else {
+                        current = try Self.songFeedback(db, id: id) ?? Feedback()
+                    }
+                    if aspect == "like" {
+                        current = current.with(
+                            liked: value == "like",
+                            disliked: value == "dislike"
+                        )
+                    } else {
+                        current = current.with(rating: Int(value) ?? 0)
+                    }
+                    let inLibrary: Bool
+                    if let cached = songs[id] {
+                        inLibrary = cached.inLibrary
+                    } else {
+                        inLibrary = try Self.songInLibrary(db, id: id) ?? false
+                    }
+                    songs[id] = (current.isLiked, current.isDisliked, current.rating, inLibrary)
+                } else {
+                    if let cached = statuses[id] {
+                        current = Feedback(isLiked: cached.liked, isDisliked: cached.disliked, rating: cached.rating)
+                    } else {
+                        current = try Self.statusFeedback(db, id: id) ?? Feedback()
+                    }
+                    if aspect == "like" {
+                        current = current.with(
+                            liked: value == "like",
+                            disliked: value == "dislike"
+                        )
+                    } else {
+                        current = current.with(rating: Int(value) ?? 0)
+                    }
+                    let inLibrary: Bool?
+                    if let cached = statuses[id] {
+                        inLibrary = cached.inLibrary
+                    } else {
+                        inLibrary = try Self.statusInLibrary(db, id: id)
+                    }
+                    statuses[id] = (current.isLiked, current.isDisliked, current.rating, inLibrary)
+                }
+            case "library":
+                let flag = value == "1"
+                if id.hasPrefix("tr_") {
+                    if let cached = songs[id] {
+                        songs[id] = (cached.liked, cached.disliked, cached.rating, flag)
+                    } else {
+                        let feedback = try Self.songFeedback(db, id: id) ?? Feedback()
+                        songs[id] = (feedback.isLiked, feedback.isDisliked, feedback.rating, flag)
+                    }
+                } else {
+                    if let cached = statuses[id] {
+                        statuses[id] = (cached.liked, cached.disliked, cached.rating, flag)
+                    } else {
+                        let feedback = try Self.statusFeedback(db, id: id) ?? Feedback()
+                        statuses[id] = (feedback.isLiked, feedback.isDisliked, feedback.rating, flag)
+                    }
+                }
+            default:
+                break
+            }
+        }
+        _ = decoder
+        for (id, value) in songs {
+            try db.execute(
+                sql: """
+                    UPDATE song SET liked = ?, disliked = ?, rating = ?, inLibrary = ?
+                    WHERE id = ?
+                    """,
+                arguments: [value.liked, value.disliked, value.rating, value.inLibrary, id]
+            )
+            try Self.updateLikedList(db, songID: id, isLiked: value.liked)
+        }
+        for (id, value) in statuses {
+            let existing = try Self.fetchEntityStatuses(db)[id] ?? EntityStatus()
+            let merged = EntityStatus(
+                feedback: Feedback(isLiked: value.liked, isDisliked: value.disliked, rating: value.rating),
+                inLibrary: value.inLibrary ?? existing.inLibrary
+            )
+            try Self.writeEntityStatus(db, id: id, status: merged)
+            try Self.applyChange(db, EntityChange(
+                id: id,
+                feedback: merged.feedback,
+                inLibrary: merged.inLibrary
+            ))
+        }
+    }
+
+    /// One stored song's feedback.
+    ///
+    /// - Parameters:
+    ///   - db: The database.
+    ///   - id: The song's client id.
+    /// - Returns: The feedback, or nil when the song row is not stored.
+    /// - Throws: A database error.
+    private static func songFeedback(_ db: Database, id: String) throws -> Feedback? {
+        guard let row = try Row.fetchOne(
+            db,
+            sql: "SELECT liked, disliked, rating FROM song WHERE id = ?",
+            arguments: [id]
+        ) else { return nil }
+        return Feedback(
+            isLiked: row["liked"] as Bool,
+            isDisliked: row["disliked"] as Bool,
+            rating: row["rating"] as Int
+        )
+    }
+
+    /// Whether a stored song is in the library.
+    ///
+    /// - Parameters:
+    ///   - db: The database.
+    ///   - id: The song's client id.
+    /// - Returns: The stored membership, or nil when the song row is not stored.
+    /// - Throws: A database error.
+    private static func songInLibrary(_ db: Database, id: String) throws -> Bool? {
+        try Bool.fetchOne(db, sql: "SELECT inLibrary FROM song WHERE id = ?", arguments: [id])
+    }
+
+    /// One stored entity's feedback.
+    ///
+    /// - Parameters:
+    ///   - db: The database.
+    ///   - id: The entity's client id.
+    /// - Returns: The feedback, or nil when the entity status is not stored.
+    /// - Throws: A database error.
+    private static func statusFeedback(_ db: Database, id: String) throws -> Feedback? {
+        guard let status = try Self.fetchEntityStatuses(db)[id] else { return nil }
+        return status.feedback
+    }
+
+    /// One stored entity's library membership.
+    ///
+    /// - Parameters:
+    ///   - db: The database.
+    ///   - id: The entity's client id.
+    /// - Returns: The membership, or nil when it was never stored.
+    /// - Throws: A database error.
+    private static func statusInLibrary(_ db: Database, id: String) throws -> Bool? {
+        try Self.fetchEntityStatuses(db)[id]?.inLibrary
     }
 
     /// Saves the opinions and library memberships read from the server.
@@ -557,6 +794,7 @@ package final class LibraryStore: Sendable {
                     if stored[id] == merged { continue }
                     try Self.writeEntityStatus(db, id: id, status: merged)
                 }
+                try Self.applyPending(db)
             }
         } catch {
             log.error("Entity statuses could not be stored")
@@ -579,6 +817,7 @@ package final class LibraryStore: Sendable {
                         arguments: [id]
                     )
                 }
+                try Self.applyPending(db)
             }
         } catch {
             log.error("Entity likes could not be cleared")
@@ -1413,6 +1652,25 @@ package final class LibraryStore: Sendable {
                     isTranscode INTEGER NOT NULL,
                     attempts INTEGER NOT NULL DEFAULT 0,
                     failure TEXT
+                )
+                """)
+        }
+        migrator.registerMigration("v7") { db in
+            try db.execute(sql: """
+                CREATE TABLE pendingChange (
+                    entityID TEXT NOT NULL,
+                    aspect TEXT NOT NULL,
+                    value TEXT NOT NULL,
+                    previous TEXT,
+                    changedAt INTEGER NOT NULL,
+                    isSent INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (entityID, aspect)
+                )
+                """)
+            try db.execute(sql: """
+                CREATE TABLE pendingPick (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    source TEXT NOT NULL
                 )
                 """)
         }

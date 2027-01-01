@@ -12,6 +12,7 @@ struct AccountView: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var confirmingSignOut = false
+    @State private var unsentCount = 0
 
     /// The account form with a destructive Sign Out button.
     var body: some View {
@@ -109,7 +110,11 @@ struct AccountView: View {
             }
             .formActions {
                 Button(role: .destructive) {
-                    confirmingSignOut = true
+                    Task {
+                        await session.prepareSignOut()
+                        unsentCount = session.unsentCount()
+                        confirmingSignOut = true
+                    }
                 } label: {
                     HStack(spacing: 8) {
                         Text("Sign Out", bundle: #bundle)
@@ -173,13 +178,26 @@ struct AccountView: View {
     /// The sign-out confirmation message, naming the downloads that are deleted with the account.
     private var signOutMessage: String {
         let base = String(localized: "You will need to sign in again to play music.", bundle: #bundle)
+        var text = base
         let used = session.downloadBytes ?? 0
-        guard used > 0 else { return base }
-        let extra = String(
-            format: String(localized: "This also deletes %@ of downloads.", bundle: #bundle),
-            StorageView.sizeText(used)
-        )
-        return "\(base) \(extra)"
+        if used > 0 {
+            let extra = String(
+                format: String(localized: "This also deletes %@ of downloads.", bundle: #bundle),
+                StorageView.sizeText(used)
+            )
+            text += " \(extra)"
+        }
+        if session.connectionStatus != .online, unsentCount > 0 {
+            let warning = String(
+                format: String(
+                    localized: "%lld likes, ratings or plays have not reached the server and will be lost.",
+                    bundle: #bundle
+                ),
+                Int64(unsentCount)
+            )
+            text += " \(warning)"
+        }
+        return text
     }
 
     /// The app's short version string from its bundle.

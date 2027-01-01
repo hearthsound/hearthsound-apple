@@ -4,6 +4,7 @@ import Foundation
 import HSModel
 import HSRestAPI
 import HSScreens
+import HSStore
 import HSTestSupport
 import HSTransport
 import Testing
@@ -253,4 +254,94 @@ struct LibraryActionsTests {
             EntityChange(id: "al_1", inLibrary: false),
         ])
     }
+    /// A like then an unlike while offline keeps one row, and the next session sends only the last.
+    @MainActor
+    @Test func offlineLikeThenUnlikeSendsOnlyTheLast() async throws {
+        let harness = try ScreensHarness { _ in restEnvelope("") }
+        defer { harness.shutdown() }
+        let store = LibraryStore(
+            accountID: "account-1",
+            supportDirectory: harness.supportDirectory,
+            log: HSLog { _, _ in }
+        )
+        let offline = RestClient(
+            connection: ServerConnection(
+                address: URL(string: "http://127.0.0.1:9")!,
+                apiKey: "k",
+                clientName: "hearthsound-ios-test"
+            ),
+            http: harness.client
+        )
+        let actions = LibraryActions(rest: offline, store: store, clock: harness.clock)
+        actions.toggleLike(id: "tr_1", feedback: Feedback())
+        await poll {
+            (try? store.pendingChanges())?.first?.value == "like"
+        }
+        actions.toggleLike(id: "tr_1", feedback: Feedback(isLiked: true, isDisliked: false, rating: 0))
+        await poll {
+            (try? store.pendingChanges())?.first?.value == "none"
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        let rows = try store.pendingChanges()
+        #expect(rows.count == 1)
+        #expect(rows[0].value == "none")
+        #expect(rows[0].aspect == "like")
+        #expect(actions.failures.isEmpty)
+        #expect(!actions.isSettled("tr_1"))
+
+        // A new session restores the waiting row and sends only the last value.
+        let connection = ServerConnection(
+            address: harness.server.baseURL,
+            apiKey: "k",
+            clientName: "hearthsound-ios-test"
+        )
+        let restored = LibraryActions(
+            rest: RestClient(connection: connection, http: harness.client),
+            store: store,
+            clock: harness.clock
+        )
+        restored.markConfirmed = { id, aspect, changedAt in
+            try? await store.markSent(entityID: id, aspect: aspect, changedAt: changedAt)
+            try? await store.removePending(entityID: id, aspect: aspect, changedAt: changedAt)
+        }
+        #expect(restored.hasPendingWrite("tr_1"))
+        #expect(restored.waitingChanges.contains { $0.id == "tr_1" && $0.feedback?.isLiked == false })
+        await restored.sendPending()
+        await poll { feedbackValues(harness.server) == ["none"] }
+        await poll { (try? store.pendingChanges())?.isEmpty == true }
+        #expect(feedbackValues(harness.server) == ["none"])
+    }
+
+    /// A refused key keeps the pending like and shows no message.
+    @MainActor
+    @Test func unauthorizedKeepsPendingLike() async throws {
+        let harness = try ScreensHarness { _ in
+            json(#"{"subsonic-response":{"status":"failed","error":{"code":40,"message":"Wrong username or password"}}}"#)
+        }
+        defer { harness.shutdown() }
+        let store = LibraryStore(
+            accountID: "account-1",
+            supportDirectory: harness.supportDirectory,
+            log: HSLog { _, _ in }
+        )
+        let connection = ServerConnection(
+            address: harness.server.baseURL,
+            apiKey: "k",
+            clientName: "hearthsound-ios-test"
+        )
+        let actions = LibraryActions(
+            rest: RestClient(connection: connection, http: harness.client),
+            store: store,
+            clock: harness.clock
+        )
+        var unauthorized = 0
+        actions.onUnauthorized = { unauthorized += 1 }
+        actions.toggleLike(id: "tr_1", feedback: Feedback())
+        await poll { unauthorized == 1 }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(actions.failures.isEmpty)
+        #expect(actions.hasPendingWrite("tr_1"))
+        #expect((try? store.pendingChanges())?.first?.value == "like")
+    }
+
 }

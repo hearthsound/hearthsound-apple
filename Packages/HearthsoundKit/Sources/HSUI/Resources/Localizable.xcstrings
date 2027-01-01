@@ -21,6 +21,16 @@
         }
       }
     },
+    "%lld likes, ratings or plays have not reached the server and will be lost.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld likes, ratings or plays have not reached the server and will be lost."
+          }
+        }
+      }
+    },
     "%lld of %lld": {
       "localizations": {
         "en": {
