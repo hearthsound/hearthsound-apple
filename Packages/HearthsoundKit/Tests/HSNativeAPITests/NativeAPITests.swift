@@ -122,7 +122,6 @@ struct NativeAPITests {
         #expect(result.0.isAdmin)
         #expect(result.0.canAcquire)
         #expect(result.0.canDownload)
-        #expect(!result.0.canUpload)
         #expect(result.key == "hs_secret_value")
         #expect(result.keyID == "ak_1")
 
@@ -424,7 +423,6 @@ struct NativeAPITests {
         #expect(user.isAdmin)
         #expect(user.canAcquire)
         #expect(!user.canDownload)
-        #expect(user.canUpload)
     }
 
     /// Checks system info maps the version, API version and acquisition layer.

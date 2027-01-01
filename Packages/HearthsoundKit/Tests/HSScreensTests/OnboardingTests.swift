@@ -27,7 +27,6 @@ struct OnboardingTests {
             isAdmin: true,
             canAcquire: true,
             canDownload: true,
-            canUpload: false,
             pinnedKeySHA256: nil,
             serverVersion: .minimum
         )
@@ -61,7 +60,6 @@ struct OnboardingTests {
             isAdmin: true,
             canAcquire: true,
             canDownload: true,
-            canUpload: false,
             pinnedKeySHA256: nil,
             serverVersion: .minimum
         )

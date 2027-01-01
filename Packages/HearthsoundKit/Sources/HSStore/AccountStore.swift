@@ -125,7 +125,6 @@ package actor AccountStore {
                 isAdmin: account.isAdmin,
                 canAcquire: account.canAcquire,
                 canDownload: account.canDownload,
-                canUpload: account.canUpload,
                 pinnedKeySHA256: account.pinnedKeySHA256,
                 serverVersion: account.serverVersion,
                 addresses: kept

@@ -1615,7 +1615,6 @@ private extension Account {
         isAdmin = user.isAdmin
         canAcquire = user.canAcquire
         canDownload = user.canDownload
-        canUpload = user.canUpload
     }
 
     /// Replaces the key id, which may be nil for a pasted key.

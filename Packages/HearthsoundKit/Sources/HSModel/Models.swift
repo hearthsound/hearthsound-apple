@@ -603,8 +603,6 @@ public struct Account: Codable, Hashable, Sendable, Identifiable {
     public var canAcquire: Bool
     /// Whether the account may download songs.
     public var canDownload: Bool
-    /// Whether the account may upload songs.
-    public var canUpload: Bool
     /// The server version last seen.
     public var serverVersion: ServerVersion
     /// Every address of this server, in the order the app tries them.
@@ -633,7 +631,6 @@ public struct Account: Codable, Hashable, Sendable, Identifiable {
         isAdmin: Bool,
         canAcquire: Bool,
         canDownload: Bool,
-        canUpload: Bool,
         pinnedKeySHA256: String? = nil,
         serverVersion: ServerVersion,
         addresses: [ServerEndpoint]? = nil
@@ -647,7 +644,6 @@ public struct Account: Codable, Hashable, Sendable, Identifiable {
         self.isAdmin = isAdmin
         self.canAcquire = canAcquire
         self.canDownload = canDownload
-        self.canUpload = canUpload
         self.serverVersion = serverVersion
         self.addresses = addresses
             ?? [ServerEndpoint(address: address, pinnedKeySHA256: pinnedKeySHA256)]
@@ -665,7 +661,6 @@ public struct Account: Codable, Hashable, Sendable, Identifiable {
         isAdmin = try container.decode(Bool.self, forKey: .isAdmin)
         canAcquire = try container.decode(Bool.self, forKey: .canAcquire)
         canDownload = try container.decode(Bool.self, forKey: .canDownload)
-        canUpload = try container.decode(Bool.self, forKey: .canUpload)
         serverVersion = try container.decode(ServerVersion.self, forKey: .serverVersion)
         let oldPin = try container.decodeIfPresent(String.self, forKey: .pinnedKeySHA256)
         let stored = try container.decodeIfPresent([ServerEndpoint].self, forKey: .addresses)
@@ -688,7 +683,6 @@ public struct Account: Codable, Hashable, Sendable, Identifiable {
         try container.encode(isAdmin, forKey: .isAdmin)
         try container.encode(canAcquire, forKey: .canAcquire)
         try container.encode(canDownload, forKey: .canDownload)
-        try container.encode(canUpload, forKey: .canUpload)
         try container.encodeIfPresent(pinnedKeySHA256, forKey: .pinnedKeySHA256)
         try container.encode(serverVersion, forKey: .serverVersion)
         try container.encode(addresses, forKey: .addresses)
@@ -696,7 +690,7 @@ public struct Account: Codable, Hashable, Sendable, Identifiable {
 
     /// The stored keys of an account.
     private enum CodingKeys: String, CodingKey {
-        case id, address, userID, username, displayName, keyID, isAdmin, canAcquire, canDownload, canUpload
+        case id, address, userID, username, displayName, keyID, isAdmin, canAcquire, canDownload
         case pinnedKeySHA256, serverVersion, addresses
     }
 }

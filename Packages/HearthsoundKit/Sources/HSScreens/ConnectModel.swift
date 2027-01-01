@@ -223,7 +223,6 @@ package final class ConnectModel {
             isAdmin: user.isAdmin,
             canAcquire: user.canAcquire,
             canDownload: user.canDownload,
-            canUpload: user.canUpload,
             pinnedKeySHA256: pin,
             serverVersion: result.version
         )

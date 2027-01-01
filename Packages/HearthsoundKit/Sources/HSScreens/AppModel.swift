@@ -234,7 +234,6 @@ public final class AppModel {
                 isAdmin: user.isAdmin,
                 canAcquire: user.canAcquire,
                 canDownload: user.canDownload,
-                canUpload: user.canUpload,
                 pinnedKeySHA256: nil,
                 serverVersion: .minimum
             )

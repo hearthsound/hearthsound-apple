@@ -166,7 +166,6 @@ final class PlaybackHarness {
             isAdmin: true,
             canAcquire: true,
             canDownload: true,
-            canUpload: false,
             pinnedKeySHA256: nil,
             serverVersion: .minimum
         )

@@ -224,7 +224,6 @@ final class PreviewWorld {
                 isAdmin: true,
                 canAcquire: true,
                 canDownload: true,
-                canUpload: true,
                 pinnedKeySHA256: nil,
                 serverVersion: .minimum
             ),

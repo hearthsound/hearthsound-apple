@@ -32,7 +32,6 @@ private func sampleAccount(
         isAdmin: true,
         canAcquire: true,
         canDownload: true,
-        canUpload: false,
         pinnedKeySHA256: nil,
         serverVersion: ServerVersion.minimum
     )
@@ -215,7 +214,6 @@ struct HSStoreTests {
             isAdmin: true,
             canAcquire: true,
             canDownload: true,
-            canUpload: false,
             serverVersion: .minimum,
             addresses: [
                 first.addresses[0],

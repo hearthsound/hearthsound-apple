@@ -1021,7 +1021,6 @@ struct SessionTests {
             isAdmin: false,
             canAcquire: false,
             canDownload: false,
-            canUpload: false,
             pinnedKeySHA256: nil,
             serverVersion: .minimum
         )

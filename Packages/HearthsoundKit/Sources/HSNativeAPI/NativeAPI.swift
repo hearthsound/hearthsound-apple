@@ -21,8 +21,6 @@ package struct SignedInUser: Sendable, Hashable {
     package let canAcquire: Bool
     /// Whether the account may download files.
     package let canDownload: Bool
-    /// Whether the account may upload files.
-    package let canUpload: Bool
 
     /// Creates a signed-in user.
     package init(
@@ -31,8 +29,7 @@ package struct SignedInUser: Sendable, Hashable {
         displayName: String,
         isAdmin: Bool,
         canAcquire: Bool,
-        canDownload: Bool,
-        canUpload: Bool
+        canDownload: Bool
     ) {
         self.id = id
         self.username = username
@@ -40,7 +37,6 @@ package struct SignedInUser: Sendable, Hashable {
         self.isAdmin = isAdmin
         self.canAcquire = canAcquire
         self.canDownload = canDownload
-        self.canUpload = canUpload
     }
 }
 
@@ -1125,8 +1121,7 @@ package struct NativeAPI: Sendable {
             displayName: user.displayName,
             isAdmin: user.isAdmin,
             canAcquire: user.permissions.acquire,
-            canDownload: user.permissions.download,
-            canUpload: user.permissions.upload
+            canDownload: user.permissions.download
         )
     }
 

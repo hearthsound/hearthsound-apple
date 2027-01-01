@@ -156,7 +156,6 @@ func sampleAccount(
         isAdmin: true,
         canAcquire: canAcquire,
         canDownload: true,
-        canUpload: false,
         pinnedKeySHA256: nil,
         serverVersion: .minimum
     )

@@ -107,7 +107,6 @@ private struct ThrowingSecretStore: SecretStore {
                 isAdmin: true,
                 canAcquire: true,
                 canDownload: true,
-                canUpload: true,
                 pinnedKeySHA256: nil,
                 serverVersion: .minimum
             )

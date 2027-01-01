@@ -141,7 +141,7 @@ private struct SongsOrderView: View {
                     }
                 } description: {
                     Text(
-                        "Songs you like, save, add to a playlist or upload show up here.",
+                        "Songs you like, save or add to a playlist show up here.",
                         bundle: #bundle
                     )
                 }
