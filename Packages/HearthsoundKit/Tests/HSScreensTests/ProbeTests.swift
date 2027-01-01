@@ -58,7 +58,7 @@ struct ProbeTests {
         do {
             _ = try await ServerProbe.probe(
                 candidates: [https, plain],
-                isLocalNetworkDenied: { _, _ in false },
+                localNetworkAccess: { _, _ in .notBlocked },
                 identify: { url in
                     attempts.update { $0.append(url) }
                     throw HSError.untrustedCertificate(details, changed: false)
@@ -76,7 +76,7 @@ struct ProbeTests {
         do {
             _ = try await ServerProbe.probe(
                 candidates: [https],
-                isLocalNetworkDenied: { _, _ in false },
+                localNetworkAccess: { _, _ in .notBlocked },
                 identify: { _ in
                     throw HSError.untrustedCertificate(details, changed: true)
                 },
@@ -95,7 +95,7 @@ struct ProbeTests {
         let calls = Locked<[URL]>([])
         let result = try await ServerProbe.probe(
             candidates: [http],
-            isLocalNetworkDenied: { _, _ in false },
+            localNetworkAccess: { _, _ in .notBlocked },
             identify: { url in
                 calls.update { $0.append(url) }
                 if url.scheme == "http" {
@@ -159,10 +159,10 @@ struct ProbeTests {
         do {
             _ = try await ServerProbe.probe(
                 candidates: [https, plain],
-                isLocalNetworkDenied: { host, port in
+                localNetworkAccess: { host, port in
                     #expect(host == "192.168.1.5")
                     #expect(port == 4399)
-                    return true
+                    return .denied
                 },
                 identify: { _ in
                     calls.update { $0 += 1 }
@@ -184,10 +184,10 @@ struct ProbeTests {
         do {
             _ = try await ServerProbe.probe(
                 candidates: [https],
-                isLocalNetworkDenied: { host, port in
+                localNetworkAccess: { host, port in
                     #expect(host == "192.168.1.5")
                     #expect(port == 4399)
-                    return true
+                    return .denied
                 },
                 identify: { _ in throw HSError.offline },
                 setupRequired: { _ in false }
@@ -196,5 +196,69 @@ struct ProbeTests {
             caught = failure
         }
         #expect(caught == .error(.localNetworkDenied))
+    }
+
+    /// Checks an offline public host name is checked for local network access too.
+    @Test func offlinePublicHostDeniedBecomesDenied() async throws {
+        let address = try #require(URL(string: "https://music.example.com"))
+        var caught: ServerProbeFailure?
+        do {
+            _ = try await ServerProbe.probe(
+                candidates: [address],
+                localNetworkAccess: { host, port in
+                    #expect(host == "music.example.com")
+                    #expect(port == 443)
+                    return .denied
+                },
+                identify: { _ in throw HSError.offline },
+                setupRequired: { _ in false }
+            )
+        } catch let failure as ServerProbeFailure {
+            caught = failure
+        }
+        #expect(caught == .error(.localNetworkDenied))
+    }
+
+    /// Checks a blocked candidate is probed again once the permission is granted.
+    @Test func grantedAccessRetriesOnce() async throws {
+        let address = try #require(URL(string: "https://music.example.com"))
+        let calls = Locked(0)
+        let result = try await ServerProbe.probe(
+            candidates: [address],
+            localNetworkAccess: { _, _ in .granted },
+            identify: { _ in
+                let attempt = calls.update { count -> Int in
+                    count += 1
+                    return count
+                }
+                if attempt == 1 { throw HSError.offline }
+                return IdentifyOutcome(type: "hearthsound", version: "0.7.2", redirect: nil)
+            },
+            setupRequired: { _ in false }
+        )
+        #expect(result.address == address)
+        #expect(calls.get() == 2)
+    }
+
+    /// Checks a candidate that still fails after the grant is identified only twice.
+    @Test func grantedAccessRetriesAtMostOnce() async throws {
+        let address = try #require(URL(string: "https://music.example.com"))
+        let calls = Locked(0)
+        var caught: ServerProbeFailure?
+        do {
+            _ = try await ServerProbe.probe(
+                candidates: [address],
+                localNetworkAccess: { _, _ in .granted },
+                identify: { _ in
+                    calls.update { $0 += 1 }
+                    throw HSError.offline
+                },
+                setupRequired: { _ in false }
+            )
+        } catch let failure as ServerProbeFailure {
+            caught = failure
+        }
+        #expect(caught == .error(.offline))
+        #expect(calls.get() == 2)
     }
 }

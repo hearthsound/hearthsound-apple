@@ -45,7 +45,9 @@ final class AppRuntime {
 
         let monitor = NetworkMonitor()
         self.networkMonitor = monitor
-        let check = LocalNetworkCheck()
+        let check = LocalNetworkCheck(isAppActive: {
+            UIApplication.shared.applicationState == .active
+        })
         let keyName = UIDevice.current.userInterfaceIdiom == .pad
             ? "Hearthsound on iPad"
             : "Hearthsound on iPhone"
@@ -57,8 +59,8 @@ final class AppRuntime {
             supportDirectory: supportDirectory,
             cachesDirectory: cachesDirectory,
             keyName: keyName,
-            isLocalNetworkDenied: { host, port in
-                await check.isLocalNetworkDenied(host: host, port: port)
+            localNetworkAccess: { host, port in
+                await check.access(host: host, port: port)
             },
             networkChanges: monitor.changes,
             scheduleRefresh: {

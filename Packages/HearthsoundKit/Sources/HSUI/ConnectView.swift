@@ -60,7 +60,7 @@ struct ConnectView: View {
                 .onSubmit { connect() }
                 .accessibilityIdentifier("connect.address")
             } footer: {
-                Text("Enter your server's address on your local network.", bundle: #bundle)
+                Text("Enter the address of your Hearthsound server.", bundle: #bundle)
             }
             if !model.savedAccounts.isEmpty {
                 Section {

@@ -165,13 +165,13 @@ package final class ConnectModel {
         probeTask?.cancel()
         phase = .probing
         let http = self.http
-        let isDenied = dependencies.isLocalNetworkDenied
+        let localNetworkAccess = dependencies.localNetworkAccess
         probeTask = Task { [weak self] in
             do {
                 let result = try await ServerProbe.probe(
                     input: text,
                     http: http,
-                    isLocalNetworkDenied: isDenied
+                    localNetworkAccess: localNetworkAccess
                 )
                 guard !Task.isCancelled, let self else { return }
                 self.handleProbe(result)

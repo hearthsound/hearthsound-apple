@@ -110,13 +110,13 @@ package final class AddAddressModel {
         failure = nil
         phase = .probing
         let http = session.httpClient
-        let isDenied = session.localNetworkDenied
+        let localNetworkAccess = session.localNetworkAccess
         probeTask = Task { [weak self] in
             do {
                 let result = try await ServerProbe.probe(
                     input: text,
                     http: http,
-                    isLocalNetworkDenied: isDenied
+                    localNetworkAccess: localNetworkAccess
                 )
                 guard !Task.isCancelled, let self else { return }
                 self.handleProbe(result)

@@ -1,30 +1,45 @@
 // SPDX-License-Identifier: MPL-2.0
-// LocalNetworkCheck: detects whether local network access was denied by the user.
+// LocalNetworkCheck: reports how local network privacy affected a connection attempt.
 import Foundation
+import HSModel
 import Network
 
-/// Checks whether a local network connection fails because local network
-/// access is denied by system policy.
+/// Checks how local network privacy affects a TCP connection to a server.
+///
+/// The iOS question about local network access appears the first time the app
+/// reaches a local address. While it is open, a connection waits for the
+/// answer and the app is inactive. This check follows one connection and
+/// reports what the answer was.
 public struct LocalNetworkCheck: Sendable {
-    /// Creates a checker.
-    public init() {}
+    /// Reports whether the app is active right now.
+    private let isAppActive: @MainActor @Sendable () -> Bool
 
-    /// Tests a TCP connection to `host:port` and reports whether it is blocked
-    /// by local network denial.
+    /// Creates a checker.
     ///
-    /// Waits up to 3 seconds for the connection to leave the preparing state.
-    /// A connection that becomes ready, fails for another reason, or times out
-    /// returns false.
+    /// - Parameter isAppActive: Reports whether the app is active right now.
+    public init(isAppActive: @escaping @MainActor @Sendable () -> Bool) {
+        self.isAppActive = isAppActive
+    }
+
+    /// Tests a TCP connection to `host:port` and reports how local network
+    /// privacy affected it.
+    ///
+    /// A connection that is not blocked returns `notBlocked` after 3 seconds.
+    /// A blocked connection that becomes ready, fails, or waits for another
+    /// reason returns `granted`. A blocked connection whose app stays active
+    /// for 2 seconds without a break returns `denied`, because the iOS
+    /// question makes the app inactive while it is open. A cancelled task
+    /// returns `notBlocked`.
     ///
     /// - Parameters:
     ///   - host: The server host.
     ///   - port: The server port.
-    /// - Returns: True when the path reports `localNetworkDenied`.
-    public func isLocalNetworkDenied(host: String, port: Int) async -> Bool {
+    /// - Returns: How local network privacy affected the connection.
+    public func access(host: String, port: Int) async -> LocalNetworkAccess {
         guard !host.isEmpty, port > 0, port <= Int(UInt16.max),
               let endpointPort = NWEndpoint.Port(rawValue: UInt16(port))
         else {
-            return false
+            return .notBlocked
         }
         let connection = NWConnection(
             host: NWEndpoint.Host(host),
@@ -32,47 +47,68 @@ public struct LocalNetworkCheck: Sendable {
             using: .tcp
         )
         let queue = DispatchQueue(label: "app.hearthsound.LocalNetworkCheck")
-        let once = OnceFlag()
-        return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
-            let finish: @Sendable (Bool) -> Void = { result in
-                once.run {
-                    connection.cancel()
-                    continuation.resume(returning: result)
-                }
-            }
-            connection.stateUpdateHandler = { state in
-                switch state {
-                case .ready, .failed:
-                    finish(false)
-                case .waiting:
-                    let denied = connection.currentPath?.unsatisfiedReason == .localNetworkDenied
-                    finish(denied)
-                default:
-                    break
-                }
-            }
-            connection.start(queue: queue)
-            queue.asyncAfter(deadline: .now() + 3) {
-                finish(false)
+        let (events, continuation) = AsyncStream<Event>.makeStream()
+        connection.stateUpdateHandler = { state in
+            switch state {
+            case .ready, .failed:
+                continuation.yield(.connectable)
+            case .waiting:
+                let denied = connection.currentPath?.unsatisfiedReason == .localNetworkDenied
+                continuation.yield(denied ? .blocked : .connectable)
+            default:
+                break
             }
         }
+        let ticker = DispatchSource.makeTimerSource(queue: queue)
+        ticker.schedule(deadline: .now(), repeating: .milliseconds(250))
+        ticker.setEventHandler {
+            continuation.yield(.tick)
+        }
+        ticker.resume()
+        connection.start(queue: queue)
+        defer {
+            connection.cancel()
+            ticker.cancel()
+            continuation.finish()
+        }
+
+        let clock = ContinuousClock()
+        let start = clock.now
+        var wasBlocked = false
+        var activeSince: ContinuousClock.Instant?
+        for await event in events {
+            switch event {
+            case .connectable:
+                return wasBlocked ? .granted : .notBlocked
+            case .blocked:
+                wasBlocked = true
+            case .tick:
+                let now = clock.now
+                if !wasBlocked, now - start >= .seconds(3) {
+                    return .notBlocked
+                }
+                guard wasBlocked else { continue }
+                if await isAppActive() {
+                    let since = activeSince ?? now
+                    activeSince = since
+                    if now - since >= .seconds(2) {
+                        return .denied
+                    }
+                } else {
+                    activeSince = nil
+                }
+            }
+        }
+        return .notBlocked
     }
 }
 
-/// A lock-protected flag ensuring a continuation resumes only once.
-private final class OnceFlag: @unchecked Sendable {
-    private let lock = NSLock()
-    private var claimed = false
-
-    /// Runs `body` only for the first caller.
-    func run(_ body: () -> Void) {
-        lock.lock()
-        if claimed {
-            lock.unlock()
-            return
-        }
-        claimed = true
-        lock.unlock()
-        body()
-    }
+/// One event in the life of a checked connection.
+private enum Event: Sendable {
+    /// The connection became ready, failed, or waits for another reason.
+    case connectable
+    /// The connection waits because local network access is not allowed.
+    case blocked
+    /// A quarter of a second passed.
+    case tick
 }

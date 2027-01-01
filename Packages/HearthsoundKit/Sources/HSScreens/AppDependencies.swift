@@ -22,8 +22,8 @@ public struct AppDependencies {
     public let cachesDirectory: URL
     /// The name given to this device's API keys.
     public let keyName: String
-    /// Reports whether the local network permission was denied for a host and port.
-    public let isLocalNetworkDenied: @Sendable (String, Int) async -> Bool
+    /// Reports how local network privacy affected a host and port.
+    public let localNetworkAccess: @Sendable (String, Int) async -> LocalNetworkAccess
     /// Emits whenever the network path changes.
     public let networkChanges: AsyncStream<NetworkPath>
     /// Submits the next background app refresh. The app passes the system scheduler; tests leave it empty.
@@ -50,7 +50,7 @@ public struct AppDependencies {
     ///   - supportDirectory: The support directory holding `accounts.json`.
     ///   - cachesDirectory: The caches directory holding fetched files.
     ///   - keyName: The name given to this device's API keys.
-    ///   - isLocalNetworkDenied: Reports whether the local network permission was denied.
+    ///   - localNetworkAccess: Reports how local network privacy affected a host and port.
     ///   - networkChanges: A stream that emits when the network path changes.
     ///   - scheduleRefresh: Submits the next background app refresh.
     public init(
@@ -61,7 +61,7 @@ public struct AppDependencies {
         supportDirectory: URL,
         cachesDirectory: URL,
         keyName: String,
-        isLocalNetworkDenied: @escaping @Sendable (String, Int) async -> Bool,
+        localNetworkAccess: @escaping @Sendable (String, Int) async -> LocalNetworkAccess,
         networkChanges: AsyncStream<NetworkPath>,
         scheduleRefresh: @escaping @MainActor () -> Void = {}
     ) {
@@ -72,7 +72,7 @@ public struct AppDependencies {
         self.supportDirectory = supportDirectory
         self.cachesDirectory = cachesDirectory
         self.keyName = keyName
-        self.isLocalNetworkDenied = isLocalNetworkDenied
+        self.localNetworkAccess = localNetworkAccess
         self.networkChanges = networkChanges
         self.scheduleRefresh = scheduleRefresh
     }

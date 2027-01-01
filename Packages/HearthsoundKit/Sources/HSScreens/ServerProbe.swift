@@ -41,12 +41,12 @@ package enum ServerProbe {
     /// - Parameters:
     ///   - input: The text the user typed.
     ///   - http: The HTTP client to use.
-    ///   - isLocalNetworkDenied: Reports whether the local network permission was denied.
+    ///   - localNetworkAccess: Reports how local network privacy affected a host and port.
     /// - Returns: The first usable server.
     package static func probe(
         input: String,
         http: HTTPClient,
-        isLocalNetworkDenied: @escaping @Sendable (String, Int) async -> Bool = { _, _ in false }
+        localNetworkAccess: @escaping @Sendable (String, Int) async -> LocalNetworkAccess = { _, _ in .notBlocked }
     ) async throws -> ProbeResult {
         let candidates = ServerAddress.candidates(for: input)
         guard !candidates.isEmpty else {
@@ -55,7 +55,7 @@ package enum ServerProbe {
         return try await probe(
             candidates: candidates,
             http: http,
-            isLocalNetworkDenied: isLocalNetworkDenied
+            localNetworkAccess: localNetworkAccess
         )
     }
 
@@ -70,16 +70,16 @@ package enum ServerProbe {
     /// - Parameters:
     ///   - candidates: The base URLs to try, in order.
     ///   - http: The HTTP client to use.
-    ///   - isLocalNetworkDenied: Reports whether the local network permission was denied.
+    ///   - localNetworkAccess: Reports how local network privacy affected a host and port.
     /// - Returns: The first usable server.
     package static func probe(
         candidates initial: [URL],
         http: HTTPClient,
-        isLocalNetworkDenied: @escaping @Sendable (String, Int) async -> Bool = { _, _ in false }
+        localNetworkAccess: @escaping @Sendable (String, Int) async -> LocalNetworkAccess = { _, _ in .notBlocked }
     ) async throws -> ProbeResult {
         try await probe(
             candidates: initial,
-            isLocalNetworkDenied: isLocalNetworkDenied,
+            localNetworkAccess: localNetworkAccess,
             identify: { url in
                 try await RestClient.identifyDetailed(address: url, http: http)
             },
@@ -98,19 +98,20 @@ package enum ServerProbe {
     ///
     /// - Parameters:
     ///   - initial: The base URLs to try, in order.
-    ///   - isLocalNetworkDenied: Reports whether the local network permission was denied.
+    ///   - localNetworkAccess: Reports how local network privacy affected a host and port.
     ///   - identify: Identifies one candidate.
     ///   - setupRequired: Reads whether a candidate needs setup.
     /// - Returns: The first usable server.
     package static func probe(
         candidates initial: [URL],
-        isLocalNetworkDenied: @escaping @Sendable (String, Int) async -> Bool = { _, _ in false },
+        localNetworkAccess: @escaping @Sendable (String, Int) async -> LocalNetworkAccess = { _, _ in .notBlocked },
         identify: @escaping @Sendable (URL) async throws -> IdentifyOutcome,
         setupRequired: @escaping @Sendable (URL) async throws -> Bool
     ) async throws -> ProbeResult {
         var candidates = initial
         var index = 0
         var restarted: Set<URL> = []
+        var retriedAfterGrant: Set<URL> = []
         var lastError: HSError = .unreachable
 
         while index < candidates.count {
@@ -165,12 +166,20 @@ package enum ServerProbe {
                         changed: changed
                     )
                 case .unreachable, .offline:
-                    if let host = candidate.host, ServerAddress.isLocal(host: host) {
-                        let port = candidate.port
-                            ?? (candidate.scheme?.lowercased() == "https" ? 443 : 80)
-                        if await isLocalNetworkDenied(host, port) {
-                            throw ServerProbeFailure.error(.localNetworkDenied)
+                    let host = candidate.host ?? ""
+                    let port = candidate.port
+                        ?? (candidate.scheme?.lowercased() == "https" ? 443 : 80)
+                    switch await localNetworkAccess(host, port) {
+                    case .denied:
+                        throw ServerProbeFailure.error(.localNetworkDenied)
+                    case .granted:
+                        if !retriedAfterGrant.contains(candidate) {
+                            retriedAfterGrant.insert(candidate)
+                            candidates.insert(candidate, at: index)
+                            continue
                         }
+                    case .notBlocked:
+                        break
                     }
                     if error == .offline {
                         throw ServerProbeFailure.error(.offline)

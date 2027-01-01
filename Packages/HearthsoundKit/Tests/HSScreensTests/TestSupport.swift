@@ -209,8 +209,8 @@ final class ScreensHarness {
             supportDirectory: supportDirectory,
             cachesDirectory: cachesDirectory,
             keyName: "Hearthsound on iPhone",
-            isLocalNetworkDenied: { host, port in
-                denied.get().contains("\(host):\(port)")
+            localNetworkAccess: { host, port in
+                denied.get().contains("\(host):\(port)") ? .denied : .notBlocked
             },
             networkChanges: networkStream
         )

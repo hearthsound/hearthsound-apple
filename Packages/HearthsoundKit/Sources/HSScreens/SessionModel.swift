@@ -893,9 +893,9 @@ package final class SessionModel {
         trustPolicy
     }
 
-    /// Whether the local network permission is denied, for the add-address sheet.
-    package var localNetworkDenied: @Sendable (String, Int) async -> Bool {
-        dependencies.isLocalNetworkDenied
+    /// How local network privacy affected a host and port, for the add-address sheet.
+    package var localNetworkAccess: @Sendable (String, Int) async -> LocalNetworkAccess {
+        dependencies.localNetworkAccess
     }
 
     /// The Subsonic client name for this install.

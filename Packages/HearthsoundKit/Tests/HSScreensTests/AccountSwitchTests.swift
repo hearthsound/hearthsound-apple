@@ -236,7 +236,7 @@ struct AccountSwitchTests {
             supportDirectory: harness.supportDirectory,
             cachesDirectory: harness.cachesDirectory,
             keyName: "Hearthsound on iPhone",
-            isLocalNetworkDenied: { _, _ in false },
+            localNetworkAccess: { _, _ in .notBlocked },
             networkChanges: harness.dependencies.networkChanges,
             scheduleRefresh: { scheduled.update { $0 += 1 } }
         )
