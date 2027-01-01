@@ -131,6 +131,7 @@ package final class DownloadManager {
     private var needsRecovery = false
     private var hasRecovered = false
     private var isRecovering = false
+    private var recoveryAgain = false
     private var isRefreshingSources = false
     private var isCheckingFetches = false
     private var acquireRequests: [String: Int] = [:]
@@ -983,11 +984,22 @@ package final class DownloadManager {
     }
 
     /// Runs the recovery once, leaving it for the next connect when the server cannot be reached.
+    ///
+    /// A connect during a recovery that fails runs it again, so a recovery asked for while another
+    /// pass runs is never lost.
     private func recoverOnce() async {
-        guard !isRecovering else { return }
+        guard !isRecovering else {
+            recoveryAgain = true
+            return
+        }
         isRecovering = true
         await recoverDownloads()
         isRecovering = false
+        guard recoveryAgain else { return }
+        recoveryAgain = false
+        if needsRecovery && !hasRecovered && !isStopped {
+            await recoverOnce()
+        }
     }
 
     /// Applies a change of the network path.
