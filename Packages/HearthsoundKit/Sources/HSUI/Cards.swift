@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // Cards: album, artist and playlist cards for grids and shelves, and the Shelf.
 import Foundation
+import HSDesign
 import HSModel
 import HSScreens
 import SwiftUI
@@ -70,7 +71,7 @@ struct AlbumCard: View {
             )
             .overlay(alignment: .topTrailing) {
                 if showsLibraryMark, album.inLibrary {
-                    LibraryMarkBadge()
+                    CoverBadge(systemImage: "checkmark")
                 }
             }
             CardText(hasSubtitle: true, alignment: .topLeading) {
@@ -145,7 +146,7 @@ struct ArtistCard: View {
             )
             .overlay(alignment: .topTrailing) {
                 if showsLibraryMark, artist.inLibrary {
-                    LibraryMarkBadge()
+                    CoverBadge(systemImage: "checkmark")
                 }
             }
             CardText(hasSubtitle: reservesSubtitle, alignment: .top) {
@@ -237,15 +238,19 @@ struct PlaylistCard: View {
     }
 }
 
-/// The small check mark drawn on a cover for an item in the library.
-private struct LibraryMarkBadge: View {
+/// A round badge drawn on a cover: a yellow circle with a contrasting symbol.
+struct CoverBadge: View {
+    /// The SF Symbol drawn in the badge.
+    let systemImage: String
+
     /// The badge.
     var body: some View {
-        Image(systemName: "checkmark.circle.fill")
-            .font(.title3)
-            .symbolRenderingMode(.palette)
-            .foregroundStyle(Color.white, Color.black)
-            .padding(6)
+        Image(systemName: systemImage)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(Color.hsOnAccent)
+            .frame(width: 28, height: 28)
+            .background(Circle().fill(Color.hsRunning))
+            .padding(8)
             .accessibilityHidden(true)
     }
 }

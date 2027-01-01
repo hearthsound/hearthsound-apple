@@ -24,7 +24,9 @@ struct StationCard: View {
         } label: {
             VStack(alignment: .leading, spacing: 6) {
                 MosaicView(covers: station.covers, loader: session.artwork, pixelSize: 600, side: width)
-                    .overlay(alignment: .topLeading) { StationBadge() }
+                    .overlay(alignment: .topLeading) {
+                        CoverBadge(systemImage: "dot.radiowaves.left.and.right")
+                    }
                     .overlay { StationStateOverlay(state: state) }
                 CardText(hasSubtitle: true, alignment: .topLeading) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -223,20 +225,6 @@ struct StationState {
             return "\(verb), \(title), \(failure)"
         }
         return "\(verb), \(title)"
-    }
-}
-
-/// The radio badge at the top left of a station cover.
-struct StationBadge: View {
-    /// The badge.
-    var body: some View {
-        Image(systemName: "dot.radiowaves.left.and.right")
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(Color.hsOnAccent)
-            .frame(width: 28, height: 28)
-            .background(Circle().fill(Color.hsRunning))
-            .padding(8)
-            .accessibilityHidden(true)
     }
 }
 

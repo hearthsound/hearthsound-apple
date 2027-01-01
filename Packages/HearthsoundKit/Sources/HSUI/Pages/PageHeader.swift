@@ -6,6 +6,17 @@ import HSModel
 import HSScreens
 import SwiftUI
 
+/// The Radio action of a page header: whether it is starting, whether the
+/// server can be reached, and what it starts.
+struct HeaderRadio {
+    /// Whether the station start is in flight.
+    let isStarting: Bool
+    /// Whether the server is reachable to start the station.
+    let isEnabled: Bool
+    /// Starts the station.
+    let start: () -> Void
+}
+
 /// The shared header of page screens: a centred cover, the title, an optional
 /// linked artist, the detail lines, Play and Shuffle, and a message under them.
 struct PageHeader<Cover: View>: View {
@@ -19,6 +30,8 @@ struct PageHeader<Cover: View>: View {
     var note: String? = nil
     /// The message shown under the buttons, when the last action failed.
     var message: String? = nil
+    /// The Radio action between Play and Shuffle, when the page offers one.
+    var radio: HeaderRadio? = nil
     /// Whether Play and Shuffle may start playback.
     let playable: Bool
     /// The Play action.
@@ -38,6 +51,7 @@ struct PageHeader<Cover: View>: View {
     ///   - subtitle: The detail line, when known.
     ///   - note: The note line, when any.
     ///   - message: The message under the buttons, when any.
+    ///   - radio: The Radio action between Play and Shuffle, when any.
     ///   - playable: Whether Play and Shuffle may start playback.
     ///   - onPlay: The Play action.
     ///   - onShuffle: The Shuffle action.
@@ -48,6 +62,7 @@ struct PageHeader<Cover: View>: View {
         subtitle: String? = nil,
         note: String? = nil,
         message: String? = nil,
+        radio: HeaderRadio? = nil,
         playable: Bool,
         onPlay: @escaping () -> Void,
         onShuffle: @escaping () -> Void,
@@ -58,6 +73,7 @@ struct PageHeader<Cover: View>: View {
         self.subtitle = subtitle
         self.note = note
         self.message = message
+        self.radio = radio
         self.playable = playable
         self.onPlay = onPlay
         self.onShuffle = onShuffle
@@ -97,15 +113,8 @@ struct PageHeader<Cover: View>: View {
                 }
             }
             VStack(spacing: 12) {
-                HStack(spacing: 12) {
-                    AccentButton(Text("Play", bundle: #bundle), systemImage: "play.fill", action: onPlay)
-                    Button(action: onShuffle) {
-                        ShuffleLabel()
-                    }
-                    .buttonStyle(.bordered)
-                }
-                .controlSize(.large)
-                .disabled(!playable)
+                buttons
+                    .controlSize(.large)
                 if let message, !message.isEmpty {
                     Text(verbatim: message)
                         .font(.footnote)
@@ -116,6 +125,88 @@ struct PageHeader<Cover: View>: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.top, 8)
+    }
+
+    /// The Play, Radio and Shuffle buttons.
+    @ViewBuilder
+    private var buttons: some View {
+        if let radio {
+            ViewThatFits(in: .horizontal) {
+                buttonRow(radio: radio, iconOnly: false)
+                buttonRow(radio: radio, iconOnly: true)
+            }
+        } else {
+            HStack(spacing: 12) {
+                AccentButton(Text("Play", bundle: #bundle), systemImage: "play.fill", action: onPlay)
+                Button(action: onShuffle) {
+                    ShuffleLabel()
+                }
+                .buttonStyle(.bordered)
+            }
+            .disabled(!playable)
+        }
+    }
+
+    /// One row of the header buttons.
+    ///
+    /// - Parameters:
+    ///   - radio: The Radio action.
+    ///   - iconOnly: Whether Radio and Shuffle show their symbols alone.
+    /// - Returns: The row.
+    private func buttonRow(radio: HeaderRadio, iconOnly: Bool) -> some View {
+        HStack(spacing: 8) {
+            AccentButton(Text("Play", bundle: #bundle), systemImage: "play.fill", action: onPlay)
+                .disabled(!playable)
+            radioButton(radio, iconOnly: iconOnly)
+            shuffleButton(iconOnly: iconOnly)
+                .disabled(!playable)
+        }
+    }
+
+    /// The Radio button of a page that offers one.
+    ///
+    /// - Parameters:
+    ///   - radio: The Radio action.
+    ///   - iconOnly: Whether the button shows its symbol alone.
+    /// - Returns: The button.
+    @ViewBuilder
+    private func radioButton(_ radio: HeaderRadio, iconOnly: Bool) -> some View {
+        let button = Button(action: radio.start) {
+            BusyLabel(isBusy: radio.isStarting) {
+                Label {
+                    Text("Radio", bundle: #bundle)
+                } icon: {
+                    Image(systemName: "dot.radiowaves.left.and.right")
+                }
+            }
+        }
+        .buttonStyle(.bordered)
+        .disabled(radio.isStarting || !radio.isEnabled)
+        .accessibilityLabel(Text("Start Radio", bundle: #bundle))
+        .accessibilityIdentifier("page.radio")
+        if iconOnly {
+            button.labelStyle(.iconOnly)
+        } else {
+            button
+        }
+    }
+
+    /// The Shuffle button of a page that offers Radio.
+    ///
+    /// - Parameter iconOnly: Whether the button shows its symbol alone.
+    /// - Returns: The button.
+    @ViewBuilder
+    private func shuffleButton(iconOnly: Bool) -> some View {
+        let button = Button(action: onShuffle) {
+            ShuffleLabel()
+        }
+        .buttonStyle(.bordered)
+        .accessibilityLabel(Text("Shuffle", bundle: #bundle))
+        if iconOnly {
+            button.labelStyle(.iconOnly)
+        } else {
+            button
+        }
     }
 }
 
