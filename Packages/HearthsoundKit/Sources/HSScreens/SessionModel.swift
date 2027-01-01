@@ -46,7 +46,7 @@ package final class SessionModel {
     package private(set) var reauthentication: SignInModel?
     /// Whether the app must stop with an update message for the native API version.
     package private(set) var requiresUpdate = false
-    /// Whether sign-out is in progress.
+    /// Whether the session is ending, by signing out or by switching accounts.
     package private(set) var isSigningOut = false
     /// How many times songs were added to the queue with Play Next or Play Last, for the light haptic.
     package private(set) var queueAdditionCount = 0
@@ -977,14 +977,16 @@ package final class SessionModel {
     ///
     /// - Parameter updated: The account to store.
     private func saveAccount(_ updated: Account) async {
+        guard !isSigningOut else { return }
         account = updated
-        if let saved = try? await accountStore.save(updated), !isSigningOut {
+        if let saved = try? await accountStore.save(updated, makeActive: false), !isSigningOut {
             account = saved
         }
     }
 
     /// Picks the first address that answers and switches the connection to it.
     private func chooseActiveAddress() async {
+        guard !isSigningOut else { return }
         guard let chosen = await AddressChooser.choose(
             account.addresses,
             userID: account.userID,
@@ -992,12 +994,16 @@ package final class SessionModel {
             http: http,
             clientName: clientName
         ) else {
-            connectionStatus = .unreachable
+            if !isSigningOut {
+                connectionStatus = .unreachable
+            }
             return
         }
+        guard !isSigningOut else { return }
         if chosen.address != account.address {
             await switchAddress(to: chosen.address)
         }
+        guard !isSigningOut else { return }
         connectionEpoch += 1
         connectionStatus = .online
     }
@@ -1006,10 +1012,13 @@ package final class SessionModel {
     ///
     /// - Parameter address: The address to use.
     private func switchAddress(to address: URL) async {
+        guard !isSigningOut else { return }
         var updated = account
         updated.address = address
         await saveAccount(updated)
+        guard !isSigningOut else { return }
         await replaceConnection(address: address, key: apiKey)
+        guard !isSigningOut else { return }
         if reauthentication != nil {
             reauthentication?.cancel()
             reauthentication = nil
@@ -1228,34 +1237,12 @@ package final class SessionModel {
         isSigningOut = true
         await actions.sendPending(timeout: 5)
         await playback.drainPendingPlaysAndWait(timeout: 5)
-        startTask?.cancel()
-        startTask = nil
-        waitingRead?.cancel()
-        waitingRead = nil
-        refreshTask?.cancel()
-        refreshTask = nil
-        consumerTask?.cancel()
-        consumerTask = nil
-        reauthentication?.cancel()
-        reauthentication = nil
         playback.shutdown()
-        stations.stop()
-        radioPreferences.stop()
-        lyrics.stop()
-        fetches.stop()
-        sync.stop()
-        home.stop()
-        entityStatusTask?.cancel()
-        entityStatusTask = nil
-        onDeviceTask?.cancel()
-        onDeviceTask = nil
-        await downloads.stop()
+        await endWork()
         await songFiles.removeAll()
         library.erase()
         songCacheUsed = nil
         onDevice = []
-        await events.finishSignals()
-        await events.stop()
 
         let accountID = account.id
         let endpoints = account.addresses
@@ -1296,6 +1283,47 @@ package final class SessionModel {
         }
         playback.shutdown()
         onSignedOut?(notice)
+    }
+
+    /// Ends the session for switching accounts: stores waiting writes, ends playback and the models and closes the database.
+    ///
+    /// Everything stored for the account stays: library, downloads, queue, settings and key. Waiting likes,
+    /// plays and picks go out when the account is active again.
+    package func close() async {
+        guard !isSigningOut else { return }
+        isSigningOut = true
+        await actions.close()
+        await playback.close()
+        await endWork()
+        await applyTask?.value
+        library.close()
+    }
+
+    /// Stops the session's tasks, models, downloads and event stream.
+    private func endWork() async {
+        startTask?.cancel()
+        startTask = nil
+        waitingRead?.cancel()
+        waitingRead = nil
+        refreshTask?.cancel()
+        refreshTask = nil
+        consumerTask?.cancel()
+        consumerTask = nil
+        reauthentication?.cancel()
+        reauthentication = nil
+        stations.stop()
+        radioPreferences.stop()
+        lyrics.stop()
+        fetches.stop()
+        sync.stop()
+        home.stop()
+        entityStatusTask?.cancel()
+        entityStatusTask = nil
+        onDeviceTask?.cancel()
+        onDeviceTask = nil
+        await downloads.stop()
+        await events.finishSignals()
+        await events.stop()
     }
 
     /// Starts consuming the event stream's signals.
@@ -1451,7 +1479,7 @@ package final class SessionModel {
                 var updated = account
                 updated.setServerVersion(info.version)
                 account = updated
-                if let saved = try? await accountStore.save(updated) {
+                if let saved = try? await accountStore.save(updated, makeActive: false) {
                     guard !isSigningOut else { return }
                     account = saved
                 }
@@ -1482,7 +1510,7 @@ package final class SessionModel {
         playback.canAcquire = user.canAcquire
         downloads.canAcquire = user.canAcquire
         downloads.canDownload = user.canDownload
-        if let saved = try? await accountStore.save(updated), !isSigningOut {
+        if let saved = try? await accountStore.save(updated, makeActive: false), !isSigningOut {
             account = saved
         }
     }
@@ -1547,7 +1575,7 @@ package final class SessionModel {
         apiKey = key
         search.canAcquire = user.canAcquire
         playback.canAcquire = user.canAcquire
-        if let saved = try? await accountStore.save(updated) {
+        if let saved = try? await accountStore.save(updated, makeActive: false) {
             guard !isSigningOut else {
                 sheet?.discard(key: key, keyID: keyID)
                 return

@@ -37,6 +37,10 @@ package final class PlayReporter {
     private var startReports: Task<Void, Never>?
     private var drainTask: Task<Void, Never>?
     private var drainPending = false
+    /// Whether the reporter is finishing and starts no new drain.
+    private var isFinishing = false
+    /// The task that stores the newest counted play.
+    private var storeTask: Task<Void, Never>?
     private var queueTask: Task<Void, Never>?
     private var queuedCurrent: String?
     private var queuedNext: [String] = []
@@ -121,7 +125,7 @@ package final class PlayReporter {
             startedAt: startedAt,
             attempts: 0
         )
-        Task { [weak self] in
+        storeTask = Task { [weak self] in
             guard let self else { return }
             await self.store.addPlay(play)
             self.drain()
@@ -178,8 +182,30 @@ package final class PlayReporter {
         }
     }
 
+    /// Finishes reporting for good when the session closes: stores the newest counted play, lets the
+    /// running drain finish the play it is sending, and stops after five seconds at most.
+    ///
+    /// No new drain starts, so a play is never sent twice by two sessions.
+    package func finish() async {
+        isFinishing = true
+        queueTask?.cancel()
+        queueTask = nil
+        startReports?.cancel()
+        startReports = nil
+        await storeTask?.value
+        storeTask = nil
+        guard let task = drainTask else { return }
+        let timer = Task { [clock] in
+            try? await clock.sleep(for: 5)
+            task.cancel()
+        }
+        await task.value
+        timer.cancel()
+    }
+
     /// Sends stored pending plays oldest first, one drain at a time.
     package func drain() {
+        guard !isFinishing else { return }
         guard drainTask == nil else {
             drainPending = true
             return
@@ -249,6 +275,7 @@ package final class PlayReporter {
     private func runDrain() async {
         let plays = store.pendingPlays()
         for play in plays {
+            if isFinishing || Task.isCancelled { return }
             if now().timeIntervalSince(play.startedAt) > Self.maximumAge {
                 await store.removePlay(id: play.id)
                 continue

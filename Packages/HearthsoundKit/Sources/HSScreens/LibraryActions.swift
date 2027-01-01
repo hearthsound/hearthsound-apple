@@ -682,6 +682,55 @@ package final class LibraryActions {
         ))
     }
 
+    /// Stores the newest wanted value of every entity with an unsent change, then cancels the queued writes, for closing the session.
+    ///
+    /// A second quick change is stored even when the first is still being sent, so the last choice waits
+    /// on disk for the next session of this account instead of being lost.
+    package func close() async {
+        let now = Self.milliseconds(Date())
+        for (id, state) in states {
+            let confirmedLike = LikeChoice(state.confirmedFeedback ?? Feedback())
+            if let like = state.desiredLike {
+                await savePending(
+                    id: id,
+                    aspect: "like",
+                    value: like.value.rawValue,
+                    previous: Self.likeString(confirmedLike),
+                    changedAt: now
+                )
+            }
+            if let rating = state.desiredRating {
+                await savePending(
+                    id: id,
+                    aspect: "rating",
+                    value: String(rating),
+                    previous: String(state.confirmedFeedback?.rating ?? 0),
+                    changedAt: now
+                )
+            }
+            if let library = state.desiredLibrary {
+                await savePending(
+                    id: id,
+                    aspect: "library",
+                    value: library ? "1" : "0",
+                    previous: state.confirmedLibrary.map { $0 ? "1" : "0" },
+                    changedAt: now
+                )
+            }
+        }
+        for task in sendTasks.values {
+            task.cancel()
+        }
+        sendTasks = [:]
+        for state in states.values {
+            state.tail?.cancel()
+        }
+        for task in failureTasks.values {
+            task.cancel()
+        }
+        failureTasks = [:]
+    }
+
     /// Sends every waiting change oldest first, one at a time.
     ///
     /// Stops at a keepable error; a definite refusal drops the row and restores the shown value.

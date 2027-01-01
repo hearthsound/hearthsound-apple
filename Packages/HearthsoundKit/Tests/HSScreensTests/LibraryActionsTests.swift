@@ -344,4 +344,51 @@ struct LibraryActionsTests {
         #expect((try? store.pendingChanges())?.first?.value == "like")
     }
 
+    /// A like and an unlike while the first write is still on its way: closing stores the unlike, not the like.
+    @MainActor
+    @Test func closeStoresTheNewestChoiceWhileAWriteIsInFlight() async throws {
+        let harness = try ScreensHarness { request in
+            if request.path == "/rest/hsSetFeedback" {
+                return StubResponse.chunks(
+                    [.init(Data("{\"subsonic-response\":{\"status\":\"ok\"}}".utf8), delay: .milliseconds(300))],
+                    headers: ["Content-Type": "application/json"]
+                )
+            }
+            return restEnvelope("")
+        }
+        defer { harness.shutdown() }
+        let store = LibraryStore(
+            accountID: "account-1",
+            supportDirectory: harness.supportDirectory,
+            log: HSLog { _, _ in }
+        )
+        let connection = ServerConnection(
+            address: harness.server.baseURL,
+            apiKey: "k",
+            clientName: "hearthsound-ios-test"
+        )
+        let actions = LibraryActions(
+            rest: RestClient(connection: connection, http: harness.client),
+            store: store,
+            clock: harness.clock
+        )
+        actions.toggleLike(id: "tr_1", feedback: Feedback())
+        await poll { feedbackValues(harness.server) == ["like"] }
+        actions.toggleLike(id: "tr_1", feedback: Feedback(isLiked: true, isDisliked: false, rating: 0))
+        await actions.close()
+        store.close()
+
+        // The next session on the same folder restores the last choice and sends it.
+        let reopened = LibraryStore(
+            accountID: "account-1",
+            supportDirectory: harness.supportDirectory,
+            log: HSLog { _, _ in }
+        )
+        defer { reopened.close() }
+        let rows = try reopened.pendingChanges()
+        #expect(rows.count == 1)
+        #expect(rows.first?.aspect == "like")
+        #expect(rows.first?.value == "none")
+    }
+
 }

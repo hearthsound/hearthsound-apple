@@ -1347,12 +1347,25 @@ package final class LibraryStore: Sendable {
     /// Closes the database and removes the account's folder.
     package func erase() {
         guard lifecycle.markClosed() else { return }
+        closeDatabases()
+        try? FileManager.default.removeItem(at: accountDirectory)
+    }
+
+    /// Closes the database without removing the account's folder, for switching to another account.
+    ///
+    /// Every later read or write does nothing, and the next store on the same folder reads the same data.
+    package func close() {
+        guard lifecycle.markClosed() else { return }
+        closeDatabases()
+    }
+
+    /// Closes the pool or queue, once closed for the store.
+    private func closeDatabases() {
         if let pool {
             try? pool.close()
         } else if let queue {
             try? queue.close()
         }
-        try? FileManager.default.removeItem(at: accountDirectory)
     }
 
     // MARK: - Observations
@@ -1408,45 +1421,91 @@ package final class LibraryStore: Sendable {
 
     /// Opens the database, recreating it once when it is damaged, and falling
     /// back to an in-memory database when even that fails.
+    ///
+    /// A database that another connection holds locked is never replaced: the store keeps the file
+    /// and runs on an in-memory database for this run instead.
     private static func open(directory: URL, log: HSLog) -> Opened {
         let fileURL = directory.appendingPathComponent(fileName)
-        if let pool = attemptOpen(fileURL: fileURL, directory: directory) {
+        switch attemptOpen(fileURL: fileURL, directory: directory) {
+        case .opened(let pool):
             return Opened(writer: pool, pool: pool, queue: nil, wasRecreated: false, isInMemory: false)
+        case .busy:
+            log.error("Library database is locked; using memory for this run")
+            return openInMemory(wasRecreated: false)
+        case .failed:
+            break
         }
         log.error("Library database could not be opened; recreating it")
         removeDatabaseFiles(at: fileURL)
-        if let pool = attemptOpen(fileURL: fileURL, directory: directory) {
+        switch attemptOpen(fileURL: fileURL, directory: directory) {
+        case .opened(let pool):
             return Opened(writer: pool, pool: pool, queue: nil, wasRecreated: true, isInMemory: false)
+        case .busy:
+            log.error("Library database is locked; using memory for this run")
+            return openInMemory(wasRecreated: false)
+        case .failed:
+            break
         }
         log.error("Library database could not be recreated; using memory")
+        return openInMemory(wasRecreated: true)
+    }
+
+    /// What one try at opening the database file did.
+    private enum OpenAttempt {
+        /// The pool opened and migrated.
+        case opened(DatabasePool)
+        /// Another connection held the file locked.
+        case busy
+        /// Opening or migrating failed for another reason.
+        case failed
+    }
+
+    /// Opens an in-memory database and migrates it.
+    ///
+    /// - Parameter wasRecreated: Whether the database file was damaged and replaced.
+    /// - Returns: The opened store on a memory database.
+    private static func openInMemory(wasRecreated: Bool) -> Opened {
         do {
             let queue = try DatabaseQueue()
             try migrate(queue)
-            return Opened(writer: queue, pool: nil, queue: queue, wasRecreated: true, isInMemory: true)
+            return Opened(writer: queue, pool: nil, queue: queue, wasRecreated: wasRecreated, isInMemory: true)
         } catch {
             let queue = try! DatabaseQueue()
-            return Opened(writer: queue, pool: nil, queue: queue, wasRecreated: true, isInMemory: true)
+            return Opened(writer: queue, pool: nil, queue: queue, wasRecreated: wasRecreated, isInMemory: true)
         }
     }
 
     /// Prepares the account folder, opens the pool and migrates it.
     ///
-    /// - Returns: The opened pool, or nil when opening or migrating failed.
-    private static func attemptOpen(fileURL: URL, directory: URL) -> DatabasePool? {
+    /// The pool waits up to five seconds for another connection to release its write lock.
+    ///
+    /// - Returns: The opened pool, or why opening or migrating failed.
+    private static func attemptOpen(fileURL: URL, directory: URL) -> OpenAttempt {
         do {
             try prepareDirectory(directory)
-            let pool = try DatabasePool(path: fileURL.path)
+            var configuration = Configuration()
+            configuration.busyMode = .timeout(5)
+            let pool = try DatabasePool(path: fileURL.path, configuration: configuration)
             do {
                 try migrate(pool)
             } catch {
                 try? pool.close()
-                return nil
+                return Self.isBusy(error) ? .busy : .failed
             }
             protectFiles(at: fileURL)
-            return pool
+            return .opened(pool)
         } catch {
-            return nil
+            return Self.isBusy(error) ? .busy : .failed
         }
+    }
+
+    /// Whether an error is SQLite's "database is locked".
+    ///
+    /// - Parameter error: The error opening or migrating threw.
+    /// - Returns: True for `SQLITE_BUSY` and its extended codes.
+    private static func isBusy(_ error: any Error) -> Bool {
+        guard let databaseError = error as? DatabaseError else { return false }
+        return databaseError.resultCode == .SQLITE_BUSY
     }
 
     /// Creates the account folder with backup exclusion and iOS protection.
@@ -2124,7 +2183,7 @@ final class Lifecycle: @unchecked Sendable {
     private let lock = NSLock()
     private var closed = false
 
-    /// Whether the store was closed by `erase()`.
+    /// Whether the store was closed by `close()` or `erase()`.
     var isClosed: Bool {
         lock.lock()
         defer { lock.unlock() }

@@ -3,6 +3,7 @@
 import Foundation
 import HSModel
 import HSPlayback
+import HSRestAPI
 import HSStore
 import HSTestSupport
 import HSTransport
@@ -294,5 +295,46 @@ struct PlayReporterTests {
         harness.engine.emit(.position(100, received: 120), token: token)
         try? await Task.sleep(for: .milliseconds(50))
         #expect(scrobbles(harness.server, submission: true).count == 1)
+    }
+
+    /// Finishing while a drain is in flight lets the play on its way end and sends each play once.
+    @MainActor
+    @Test func finishDuringDrainSendsEachPlayOnce() async throws {
+        let harness = try PlaybackHarness { request in
+            if request.path.hasSuffix("/rest/scrobble") {
+                return StubResponse.chunks(
+                    [.init(Data("{\"subsonic-response\":{\"status\":\"ok\"}}".utf8), delay: .milliseconds(200))],
+                    headers: ["Content-Type": "application/json"]
+                )
+            }
+            return envelope("")
+        }
+        defer { harness.shutdown() }
+        let connection = ServerConnection(address: harness.server.baseURL, apiKey: "k", clientName: "c")
+        let startedAt = Date(timeIntervalSinceNow: -30)
+        await harness.library.addPlay(PendingPlay(id: "p1", songID: "tr_1", startedAt: startedAt, attempts: 0))
+        await harness.library.addPlay(PendingPlay(id: "p2", songID: "tr_2", startedAt: startedAt, attempts: 0))
+        let reporter = PlayReporter(
+            rest: RestClient(connection: connection, http: harness.client),
+            store: harness.library,
+            clock: harness.clock
+        )
+        reporter.drain()
+        await poll { scrobbles(harness.server, submission: true).count == 1 }
+        await reporter.finish()
+
+        // The play on its way finished; the second one waits for the next session.
+        #expect(scrobbles(harness.server, submission: true).compactMap { form($0, "id") } == ["tr_1"])
+        #expect(harness.library.pendingPlays().map(\.songID) == ["tr_2"])
+
+        // The next session sends the remaining play, and nothing is sent twice.
+        let next = PlayReporter(
+            rest: RestClient(connection: connection, http: harness.client),
+            store: harness.library,
+            clock: harness.clock
+        )
+        next.drain()
+        await poll { harness.library.pendingPlays().isEmpty }
+        #expect(scrobbles(harness.server, submission: true).compactMap { form($0, "id") } == ["tr_1", "tr_2"])
     }
 }

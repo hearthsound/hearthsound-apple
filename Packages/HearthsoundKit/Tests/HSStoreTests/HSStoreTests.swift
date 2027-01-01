@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // HSStoreTests: account persistence, id reuse, corrupt files, secret storage and media directories.
 import Foundation
+import GRDB
 import HSModel
 import HSStore
 import HSTestSupport
@@ -35,6 +36,11 @@ private func sampleAccount(
         pinnedKeySHA256: nil,
         serverVersion: ServerVersion.minimum
     )
+}
+
+/// Waits for a semaphore signal, off the async context.
+private func waitOnSemaphore(_ semaphore: DispatchSemaphore) {
+    semaphore.wait()
 }
 
 @Suite("HSStore")
@@ -195,6 +201,44 @@ struct HSStoreTests {
             ServerEndpoint(address: URL(string: "https://music.example.test")!, pinnedKeySHA256: "pin123"),
         ])
         #expect(account.pinnedKeySHA256 == "pin123")
+    }
+
+    /// A database file another connection holds locked is kept, and the store runs in memory for this run.
+    @Test func lockedDatabaseIsKeptAndRunsInMemory() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let account = try sampleAccount()
+        let accountDirectory = directory
+            .appendingPathComponent("accounts", isDirectory: true)
+            .appendingPathComponent(account.id, isDirectory: true)
+        try FileManager.default.createDirectory(at: accountDirectory, withIntermediateDirectories: true)
+        let fileURL = accountDirectory.appendingPathComponent("library.sqlite")
+        let locked = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let locker = Thread {
+            do {
+                let queue = try DatabaseQueue(path: fileURL.path)
+                try queue.writeWithoutTransaction { db in
+                    try db.execute(sql: "BEGIN EXCLUSIVE")
+                    locked.signal()
+                    release.wait()
+                    try db.execute(sql: "ROLLBACK")
+                }
+            } catch {
+                locked.signal()
+            }
+        }
+        locker.start()
+        waitOnSemaphore(locked)
+        let store = LibraryStore(accountID: account.id, supportDirectory: directory, log: HSLog { _, _ in })
+        let inMemory = store.isInMemory
+        let recreated = store.wasRecreated
+        let exists = FileManager.default.fileExists(atPath: fileURL.path)
+        store.close()
+        release.signal()
+        #expect(inMemory)
+        #expect(!recreated)
+        #expect(exists, "the locked database file was deleted")
     }
 
     /// Signing in again at another address of the same server keeps the stored address list.

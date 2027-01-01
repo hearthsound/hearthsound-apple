@@ -96,7 +96,10 @@ let package = Package(
         ),
         .testTarget(
             name: "HSStoreTests",
-            dependencies: ["HSStore", "HSModel", "HSTransport", "HSTestSupport"]
+            dependencies: [
+                "HSStore", "HSModel", "HSTransport", "HSTestSupport",
+                .product(name: "GRDB", package: "GRDB.swift"),
+            ]
         ),
         .testTarget(
             name: "HSPlaybackTests",

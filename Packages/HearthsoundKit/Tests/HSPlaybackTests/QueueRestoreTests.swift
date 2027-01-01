@@ -830,4 +830,29 @@ struct QueueRestoreTests {
         #expect(load.position == 0)
         #expect(load.item.timeBase == 0)
     }
+
+    /// Closing at second 42 leaves the queue on the phone, and the next controller restores it at 42.
+    @MainActor
+    @Test func closeKeepsTheQueueAndItsPosition() async throws {
+        let harness = try PlaybackHarness(handler: queueHandler())
+        defer { harness.shutdown() }
+        let controller = harness.controller
+        controller.play([queueSong("tr_1")], startingAt: 0)
+        await poll { harness.engine.loadRecords.count == 1 }
+        let load = try #require(harness.engine.loadRecords.first)
+        harness.engine.emit(.playing, token: load.item.token)
+        await poll { controller.phase == .playing }
+        harness.engine.emit(.position(42, received: nil), token: load.item.token)
+        await poll { controller.position == 42 }
+
+        await controller.close()
+        #expect(controller.phase == .idle)
+        #expect(QueueKeeper.storedPosition(in: harness.library)?.seconds == 42)
+
+        let (restored, engine) = restoredController(harness)
+        #expect(restored.phase == .idle)
+        #expect(restored.queue.songs.map(\.id) == ["tr_1"])
+        #expect(restored.position == 42)
+        #expect(engine.loadRecords.isEmpty)
+    }
 }

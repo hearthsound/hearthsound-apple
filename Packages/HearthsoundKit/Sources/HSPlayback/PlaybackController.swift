@@ -1404,6 +1404,10 @@ public final class PlaybackController: MediaCommandHandling {
     /// Stops playback for good when the account signs out.
     package func shutdown() {
         queueKeeper.stop()
+        eventTask?.cancel()
+        eventTask = nil
+        sessionTask?.cancel()
+        sessionTask = nil
         stop()
         dropPendingPick()
         bumpPickGeneration()
@@ -1412,6 +1416,15 @@ public final class PlaybackController: MediaCommandHandling {
         unshuffled = nil
         notifyQueueMoved()
         media.commands = nil
+    }
+
+    /// Ends playback for switching accounts: stores the queue and position, stops playback and waits for
+    /// the engine and the pending plays to settle.
+    package func close() async {
+        await queueKeeper.finish()
+        shutdown()
+        await reporter.finish()
+        await engineChain?.value
     }
 
     /// Restores the queue last saved on this phone, paused at the same position, without loading any audio.

@@ -220,6 +220,17 @@ package final class QueueKeeper {
         }
     }
 
+    /// Writes the latest queue and position on the phone, waits for both writes, then stops the keeper for good.
+    ///
+    /// For closing a session when switching accounts: the next session on this account reads what was written.
+    package func finish() async {
+        writeQueue()
+        writePosition(force: true)
+        await queueTask?.value
+        await positionTask?.value
+        stop()
+    }
+
     /// Stops the keeper for good, dropping pending writes, for sign-out.
     package func stop() {
         stopped = true

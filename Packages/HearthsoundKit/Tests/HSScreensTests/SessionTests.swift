@@ -1189,4 +1189,70 @@ struct SessionTests {
         await session.signOut()
     }
 
+    /// Closing a session keeps the database, files, secret and account, revokes no key and lets the session go.
+    @MainActor
+    @Test func closeKeepsDataAndReleasesSession() async throws {
+        let harness = try ScreensHarness { _ in
+            json("{}", status: 200)
+        }
+        defer { harness.shutdown() }
+        let account = sampleAccount(address: harness.server.baseURL)
+        _ = try await harness.accountStore.save(account)
+        try harness.secrets.setSecret("hs_key", for: account.id)
+        let media = MediaDirectory(accountID: account.id, cachesDirectory: harness.cachesDirectory)
+        let song = Song(
+            id: "tr_1",
+            title: "One",
+            artists: [],
+            duration: 30,
+            availability: .local,
+            inLibrary: true,
+            isExplicit: false,
+            hasImage: true
+        )
+        weak var reference: SessionModel?
+        var library: LibraryStore?
+        var mediaFile: URL?
+        do {
+            let session = SessionModel(
+                account: account,
+                key: "hs_key",
+                clientName: "hearthsound-ios-test",
+                dependencies: harness.dependencies,
+                http: harness.client,
+                trustPolicy: harness.trustPolicy,
+                accountStore: harness.accountStore,
+                clock: harness.clock
+            )
+            reference = session
+            library = session.library
+            mediaFile = try media.createFile()
+            try await session.library.saveDownloadSource(key: "liked", songs: [song])
+            await session.library.setSetting("kept", key: "probe")
+            await session.close()
+        }
+        await poll { reference == nil }
+        #expect(reference == nil, "the session was not released")
+        #expect(harness.transfers.invalidated)
+        #expect(try harness.secrets.secret(for: account.id) == "hs_key")
+        let accounts = await harness.accountStore.accounts
+        #expect(accounts.map(\.id) == [account.id])
+        #expect(try FileManager.default.fileExists(atPath: #require(mediaFile).path))
+        #expect(!harness.server.requests.contains { $0.method == "DELETE" }, "closing revoked a key")
+        let databaseFile = harness.supportDirectory
+            .appendingPathComponent("accounts/\(account.id)/library.sqlite")
+        #expect(FileManager.default.fileExists(atPath: databaseFile.path))
+
+        // A write through the closed store does nothing, and the stored data is still there.
+        await library?.setSetting("changed", key: "probe")
+        let reopened = LibraryStore(
+            accountID: account.id,
+            supportDirectory: harness.supportDirectory,
+            log: HSLog { _, _ in }
+        )
+        defer { reopened.close() }
+        #expect(reopened.setting(String.self, key: "probe") == "kept")
+        #expect((try reopened.downloadSources()).isEmpty == false)
+    }
+
 }
