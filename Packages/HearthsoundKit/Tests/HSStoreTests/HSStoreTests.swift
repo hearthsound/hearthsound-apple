@@ -216,7 +216,11 @@ struct HSStoreTests {
             canAcquire: true,
             canDownload: true,
             canUpload: false,
-            serverVersion: .minimum
+            serverVersion: .minimum,
+            addresses: [
+                first.addresses[0],
+                ServerEndpoint(address: secondAddress),
+            ]
         )
         let saved = try await store.save(again)
         #expect(saved.id == first.id)
