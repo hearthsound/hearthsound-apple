@@ -1477,6 +1477,10 @@ package final class SessionModel {
             guard !isSigningOut else { return }
             await apply(user: user)
             guard !isSigningOut else { return }
+            // The session endpoint accepted the key, so paused downloads may go on with it.
+            if !isRenewingKey {
+                downloads.resume()
+            }
             let info = try await native.systemInfo()
             guard !isSigningOut else { return }
             if info.version != account.serverVersion {
@@ -1667,6 +1671,7 @@ package final class SessionModel {
             // Clearing the flag runs a playback recovery that was refused during the change, on the new connection.
             playback.isConnectionChanging = false
             if adopted {
+                cancelReauthentication()
                 downloads.resume()
                 return .changed
             }
@@ -1704,8 +1709,11 @@ package final class SessionModel {
         await events.stop()
     }
 
-    /// Ends a password change that produced no new key: the downloads and the event stream go on as before,
-    /// and the current key is checked, because the change may have happened although the answer was lost.
+    /// Ends a password change that produced no new key: the event stream goes on as before, and the
+    /// current key is checked, because the change may have happened although the answer was lost.
+    ///
+    /// The downloads go on only when that check shows the key still works: with a dead key every
+    /// transfer would be refused at once and use up the server's sign-in allowance.
     ///
     /// Does nothing when the change was refused before anything was quieted.
     private func recoverAfterFailedChange() {
@@ -1713,7 +1721,6 @@ package final class SessionModel {
         isRenewingKey = false
         // Clearing the flag runs a playback recovery that was refused during the change, on the current connection.
         playback.isConnectionChanging = false
-        downloads.resume()
         let events = self.events
         Task { [weak self] in
             await events.start()

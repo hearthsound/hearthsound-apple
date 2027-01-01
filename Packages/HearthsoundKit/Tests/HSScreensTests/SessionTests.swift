@@ -1413,6 +1413,7 @@ struct SessionTests {
         #expect(session.reauthentication == nil, "a sign-in sheet opened after the change")
         #expect(session.account.keyID == "ak_new")
         #expect(try harness.secrets.secret(for: session.account.id) == "hs_new_key")
+        await poll { harness.server.requests.contains { $0.path == "/api/v1/auth/logout" } }
         let paths = harness.server.requests.map(\.path)
         let login = try #require(paths.firstIndex(of: "/api/v1/auth/login"))
         let change = try #require(paths.firstIndex(of: "/api/v1/me/password"))
@@ -1574,6 +1575,74 @@ struct SessionTests {
         #expect(try harness.secrets.secret(for: session.account.id) == "hs_key")
         let creations = harness.server.requests.filter { $0.path == "/api/v1/me/api-keys" && $0.method == "POST" }
         #expect(creations.count == 2)
+    }
+
+    /// A Sign In sheet that opened while the old key was dead closes when the change brings a new key.
+    @MainActor
+    @Test func changePasswordClosesAnOpenSignIn() async throws {
+        let plan = Locked(PasswordPlan())
+        plan.update {
+            $0.feedbackAnswer = StubResponse.chunks([.init(Data("".utf8), delay: .zero)], status: 401)
+        }
+        let harness = try ScreensHarness(handler: passwordHandler(plan))
+        defer { harness.shutdown() }
+        let session = try await makeStartedSession(harness)
+        plan.update { $0.oldKeyDead = true }
+        session.actions.toggleLike(id: "tr_1", feedback: Feedback())
+        await poll { session.reauthentication != nil }
+
+        let result = await session.changePassword(current: "old-one-1", new: "new-one-22")
+        #expect(result == .changed)
+        #expect(session.reauthentication == nil, "the sign-in sheet stayed open after the change")
+        #expect(try harness.secrets.secret(for: session.account.id) == "hs_new_key")
+    }
+
+    /// A new key the Keychain refuses is revoked at once, and Sign In opens for a key that can be kept.
+    @MainActor
+    @Test func passwordChangeKeychainRefusalOpensSignIn() async throws {
+        let plan = Locked(PasswordPlan())
+        let harness = try ScreensHarness(handler: passwordHandler(plan, onPassword: {
+            plan.update { $0.oldKeyDead = true }
+        }))
+        defer { harness.shutdown() }
+        let session = try await makeStartedSession(harness)
+        harness.secrets.failsOnSet = true
+
+        let result = await session.changePassword(current: "old-one-1", new: "new-one-22")
+        #expect(result == .signInNeeded)
+        #expect(session.reauthentication != nil)
+        #expect(session.account.keyID == "ak_old")
+        #expect(try harness.secrets.secret(for: session.account.id) == "hs_key")
+        let revoke = harness.server.requests.first {
+            $0.method == "DELETE" && $0.path == "/api/v1/me/api-keys/ak_new"
+        }
+        let request = try #require(revoke)
+        #expect(request.header("authorization") == "Bearer hs_new_key", "the stored key was revoked instead of the new one")
+    }
+
+    /// A lost answer with a dead old key leaves the downloads paused until the listener signs in again.
+    @MainActor
+    @Test func lostPasswordAnswerDoesNotResumeDownloadsWithDeadKey() async throws {
+        let plan = Locked(PasswordPlan())
+        plan.update {
+            $0.passwordAnswer = StubResponse(status: 500, headers: [:], body: .data(Data("{}".utf8)))
+        }
+        let harness = try ScreensHarness(handler: passwordHandler(plan, onPassword: {
+            plan.update { $0.oldKeyDead = true }
+        }))
+        defer { harness.shutdown() }
+        let session = try await makeStartedSession(harness)
+        let song = Song(id: "tr_1", title: "One", artists: [], duration: 120, availability: .local)
+        try await session.library.saveDownloadSource(key: "liked", songs: [song])
+        session.downloads.connected()
+        await poll { harness.transfers.starts.count == 1 }
+
+        let result = await session.changePassword(current: "old-one-1", new: "new-one-22")
+        #expect(result == .failed(.server(status: 500)))
+        await poll { session.reauthentication != nil }
+        try? await Task.sleep(for: .milliseconds(200))
+        #expect(harness.transfers.starts.count == 1, "a download started again with the dead key")
+        #expect(harness.transfers.cancels == [["tr_1"]])
     }
 
     /// A lost answer opens Sign In when the old key is dead, and runs downloads and events when it still works.
