@@ -178,6 +178,8 @@ struct DownloadRowsTests {
 
         try await store.removeDownloadSource(key: "liked")
         #expect(try store.downloadSources().map(\.key) == ["playlist:pl_1"])
+        #expect(try await store.setDownloadSongs(key: "liked", songIDs: ["tr_9"], checkedAt: 7) == false)
+        #expect(try store.downloadSources().map(\.key) == ["playlist:pl_1"])
     }
 
     /// Checks that clearing a song list and pruning old pages keep the songs

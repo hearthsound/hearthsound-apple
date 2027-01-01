@@ -13,6 +13,7 @@ struct DownloadedScreen: View {
     let session: SessionModel
 
     @State private var playlists: [Playlist] = []
+    @State private var albumTitles: [String: String] = [:]
 
     /// The screen.
     var body: some View {
@@ -59,7 +60,11 @@ struct DownloadedScreen: View {
         let albums: [String] = sources.keys.compactMap { source -> String? in
             if case .album(let id) = source { return id }
             return nil
-        }.sorted()
+        }.sorted { lhs, rhs in
+            let left = albumTitles[lhs] ?? lhs
+            let right = albumTitles[rhs] ?? rhs
+            return left.localizedCaseInsensitiveCompare(right) == .orderedAscending
+        }
         return List {
             if !playlistSources.isEmpty {
                 Section {
@@ -81,7 +86,7 @@ struct DownloadedScreen: View {
             if !albums.isEmpty {
                 Section {
                     ForEach(albums, id: \.self) { albumID in
-                        DownloadedAlbumRow(session: session, albumID: albumID)
+                        DownloadedAlbumRow(session: session, albumID: albumID, title: albumTitles[albumID])
                     }
                 } header: {
                     Text("Albums", bundle: #bundle)
@@ -97,7 +102,7 @@ struct DownloadedScreen: View {
                             .frame(width: 48, height: 48)
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Songs", bundle: #bundle)
-                            Text(verbatim: songCount(session.downloads.done.count))
+                            Text(verbatim: songCount(Set(sources.values.flatMap { $0 }).count))
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                         }
@@ -109,6 +114,9 @@ struct DownloadedScreen: View {
         }
         .listStyle(.plain)
         .pageBottomSpace(endsWithListRow: true)
+        .task(id: albums) {
+            albumTitles = session.library.albumTitles(ids: albums)
+        }
     }
 
     /// The name of a playlist source.
@@ -223,21 +231,23 @@ private struct DownloadedSourceRow<Cover: View>: View {
     }
 }
 
-/// One downloaded album row, reading its stored title.
+/// One downloaded album row, reading its stored title when the screen does not know it yet.
 private struct DownloadedAlbumRow: View {
     /// The signed-in session.
     let session: SessionModel
     /// The album's client id.
     let albumID: String
+    /// The album's stored title, when the screen read it.
+    let title: String?
 
-    @State private var title: String?
+    @State private var storedTitle: String?
 
     /// The row.
     var body: some View {
         DownloadedSourceRow(
             session: session,
             source: .album(albumID),
-            title: title ?? String(localized: "Album", bundle: #bundle),
+            title: title ?? storedTitle ?? String(localized: "Album", bundle: #bundle),
             route: .album(albumID)
         ) {
             ArtworkView(
@@ -249,9 +259,10 @@ private struct DownloadedAlbumRow: View {
             )
         }
         .task(id: albumID) {
+            guard title == nil else { return }
             for await detail in session.library.page(AlbumDetail.self, key: .album(albumID)) {
                 if let detail {
-                    title = detail.title
+                    storedTitle = detail.title
                     break
                 }
             }
@@ -276,11 +287,20 @@ private struct DownloadedStatusLine: View {
                 ))
             } else if summary.isComplete {
                 Text(verbatim: songCount(summary.total))
+            } else if summary.fraction != nil {
+                HStack(spacing: 6) {
+                    FetchProgressRing(percent: Int(((summary.fraction ?? 0) * 100).rounded()))
+                    Text(verbatim: String(
+                        format: String(localized: "%lld of %lld", bundle: #bundle),
+                        Int64(summary.done),
+                        Int64(summary.total)
+                    ))
+                }
             } else if let wait = summary.wait {
                 Text(verbatim: wait.text)
             } else {
                 HStack(spacing: 6) {
-                    FetchProgressRing(percent: Int(((summary.fraction ?? 0) * 100).rounded()))
+                    FetchProgressRing(percent: 0)
                     Text(verbatim: String(
                         format: String(localized: "%lld of %lld", bundle: #bundle),
                         Int64(summary.done),

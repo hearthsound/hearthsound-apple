@@ -871,4 +871,80 @@ struct DownloadManagerTests {
         await harness.shutdown()
     }
 
+    /// Connecting checks an unchanged album once; a second connect the same day leaves it alone.
+    @Test func unchangedAlbumIsCheckedOnceADay() async throws {
+        let requested = Locked<[SongCollection]>([])
+        let harness = try DownloadHarness(handler: songStub())
+        try await harness.library.saveDownloadSource(key: "album:al_1", songs: [song("tr_1")])
+        try await harness.library.setDownloadSongs(key: "album:al_1", songIDs: ["tr_1"], checkedAt: 1)
+        harness.manager.readList = { collection in
+            requested.update { $0.append(collection) }
+            await MainActor.run {
+                harness.manager.received(collection, songs: [song("tr_1")], isComplete: true)
+            }
+            return nil
+        }
+        harness.manager.connected()
+        await poll { requested.get() == [.album("al_1")] }
+        await poll {
+            let row = (try? harness.library.downloadSources())?.first
+            return row?.checkedAt != 1
+        }
+        harness.manager.connected()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(requested.get() == [.album("al_1")])
+        await harness.shutdown()
+    }
+
+    /// Connecting again while a replacement downloads keeps that transfer running.
+    @Test func reconnectKeepsRunningReplacement() async throws {
+        let size = Locked<Int64>(400)
+        let harness = try DownloadHarness(handler: songStub(size: { size.get() }))
+        harness.manager.add(song: song("tr_1"))
+        let (_, first) = try await harness.started()
+        try await harness.complete(first, bytes: 400)
+        await poll { harness.manager.done.contains("tr_1") }
+
+        size.set(500)
+        harness.manager.connected()
+        let (_, second) = try await harness.started(2)
+        #expect(second.fileName == "tr_1-500.flac")
+        harness.manager.connected()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(harness.transfers.starts.count == 2)
+        #expect(harness.transfers.cancels.isEmpty)
+        try harness.writeFile("tr_1-500.flac", bytes: 500)
+        harness.emitFinished(second, status: 200, byteCount: 500)
+        await poll { ((try? harness.library.keptSong(songID: "tr_1")) ?? nil)?.fileName == "tr_1-500.flac" }
+        await harness.shutdown()
+    }
+
+    /// A song list read after the source was removed does not bring it back.
+    @Test func readAfterRemoveKeepsSourceGone() async throws {
+        let harness = try DownloadHarness(handler: songStub())
+        harness.manager.add(.playlist("pl_1"), songs: [song("tr_1")])
+        await poll { harness.manager.sources[.playlist("pl_1")] == ["tr_1"] }
+        harness.manager.remove(.playlist("pl_1"))
+        await poll { harness.manager.sources[.playlist("pl_1")] == nil }
+        harness.manager.received(.playlist("pl_1"), songs: [song("tr_1"), song("tr_2")], isComplete: true)
+        await harness.manager.waitUntilReconciled()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(harness.manager.sources[.playlist("pl_1")] == nil)
+        await harness.shutdown()
+    }
+
+    /// The summary counts finished songs in the progress of a source that is still downloading.
+    @Test func summaryCountsFinishedSongs() async throws {
+        let harness = try DownloadHarness(handler: songStub())
+        harness.manager.add(.liked, songs: [song("tr_1"), song("tr_2")])
+        let (_, first) = try await harness.started()
+        try await harness.complete(first, bytes: 400)
+        await poll { harness.manager.done.contains("tr_1") }
+        let (_, second) = try await harness.started(2)
+        harness.transfers.emit(.progress(second, received: 200, expected: 400))
+        await poll { harness.manager.summary(of: .liked).fraction == 0.75 }
+        #expect(harness.manager.summary(of: .liked).fraction == 0.75)
+        await harness.shutdown()
+    }
+
 }

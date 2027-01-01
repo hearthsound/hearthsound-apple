@@ -141,24 +141,27 @@ extension LibraryStore {
         }
     }
 
-    /// Replaces the song ids of one source.
+    /// Replaces the song ids of a source that already exists and marks it checked now.
+    ///
+    /// A source that was removed meanwhile is not created again.
     ///
     /// - Parameters:
     ///   - key: The source's key.
     ///   - songIDs: The song ids to want, in order.
     ///   - checkedAt: When the list was last checked with the server, or nil.
+    /// - Returns: True when the source existed and was updated, false when it was gone.
     /// - Throws: `HSError.cancelled` when the store is closed, or a database error.
-    package func setDownloadSongs(key: String, songIDs: [String], checkedAt: Int64?) async throws {
+    @discardableResult
+    package func setDownloadSongs(key: String, songIDs: [String], checkedAt: Int64?) async throws -> Bool {
         try requireOpen()
-        try await writer.write { db in
+        return try await writer.write { db in
             try db.execute(
-                sql: """
-                    INSERT INTO downloadSource (key, addedAt, checkedAt) VALUES (?, ?, ?)
-                    ON CONFLICT(key) DO UPDATE SET checkedAt = excluded.checkedAt
-                    """,
-                arguments: [key, Self.milliseconds(Date()), checkedAt]
+                sql: "UPDATE downloadSource SET checkedAt = ? WHERE key = ?",
+                arguments: [checkedAt, key]
             )
+            guard db.changesCount > 0 else { return false }
             try Self.replaceSourceSongs(db, key: key, songIDs: songIDs)
+            return true
         }
     }
 
@@ -404,6 +407,35 @@ extension LibraryStore {
                 attempts: try Self.fetchAttempts(db)
             )
         }
+    }
+
+    /// Reads the stored titles of the given albums.
+    ///
+    /// - Parameter ids: The album ids.
+    /// - Returns: The titles by album id, for the albums whose page is stored.
+    package func albumTitles(ids: [String]) -> [String: String] {
+        guard !lifecycle.isClosed, !ids.isEmpty else { return [:] }
+        let keys = ids.map { PageKey.album($0).rawValue }
+        let placeholders = Array(repeating: "?", count: keys.count).joined(separator: ", ")
+        let raws: [String]
+        do {
+            raws = try writer.read { db in
+                try String.fetchAll(
+                    db,
+                    sql: "SELECT value FROM page WHERE key IN (\(placeholders))",
+                    arguments: StatementArguments(keys)
+                )
+            }
+        } catch {
+            return [:]
+        }
+        let decoder = JSONDecoder()
+        var titles: [String: String] = [:]
+        for raw in raws {
+            guard let detail = try? decoder.decode(AlbumDetail.self, from: Data(raw.utf8)) else { continue }
+            titles[detail.id] = detail.title
+        }
+        return titles
     }
 
     /// Replaces the song ids of one source.

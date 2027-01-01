@@ -371,7 +371,7 @@ package final class SessionModel {
         guard !started else { return }
         started = true
         downloadsStarted = true
-        downloads.connected()
+        downloads.launch()
         let events = self.events
         startTask = Task { [weak self] in
             guard let self else { return }

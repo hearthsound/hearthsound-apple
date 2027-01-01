@@ -20,9 +20,10 @@ struct DownloadButton: View {
 
     @State private var confirmingRemove = false
 
-    /// The button, hidden when the account may not download.
+    /// The button, hidden when the account may not download or the page has no songs and nothing is downloading.
     var body: some View {
-        if session.account.canDownload {
+        let hasSource = session.downloads.sources[source] != nil
+        if session.account.canDownload && (hasSource || !(songs?.isEmpty ?? false)) {
             content
                 .confirmationDialog(
                     Text("Remove Download?", bundle: #bundle),

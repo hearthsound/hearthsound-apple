@@ -45,7 +45,8 @@ package struct DownloadSummary: Equatable, Sendable {
     package let failed: Int
     /// Why the unfinished songs wait, when they wait.
     package let wait: DownloadWait?
-    /// The average progress of running transfers, when any run.
+    /// The share of the whole source that is downloaded, counting finished songs as complete,
+    /// when any transfer runs.
 
     package let fraction: Double?
 
@@ -64,9 +65,9 @@ package struct DownloadSummary: Equatable, Sendable {
         self.fraction = fraction
     }
 
-    /// Whether everything is downloaded.
+    /// Whether everything the source wants is downloaded, including an empty source.
     package var isComplete: Bool {
-        total > 0 && done == total
+        done == total
     }
 }
 
@@ -124,6 +125,7 @@ package final class DownloadManager {
     private var needsRecovery = false
     private var hasRecovered = false
     private var isRecovering = false
+    private var isRefreshingSources = false
     private var sawDrained = false
     private var eventTask: Task<Void, Never>?
     private var stateTask: Task<Void, Never>?
@@ -228,8 +230,8 @@ package final class DownloadManager {
                 failed += 1
             }
         }
-        let average = fractions.isEmpty ? nil : fractions.reduce(0, +) / Double(fractions.count)
-        return DownloadSummary(total: ids.count, done: doneCount, failed: failed, wait: wait, fraction: average)
+        let whole = fractions.isEmpty ? nil : (Double(doneCount) + fractions.reduce(0, +)) / Double(ids.count)
+        return DownloadSummary(total: ids.count, done: doneCount, failed: failed, wait: wait, fraction: whole)
     }
 
     /// How many wanted songs are still waiting or downloading.
@@ -402,24 +404,29 @@ package final class DownloadManager {
         Task { [weak self] in
             guard let self else { return }
             for source in matching {
+                let rows: [DownloadSourceRow]
                 do {
-                    let rows = try self.library.downloadSources()
-                    guard let row = rows.first(where: { $0.key == source.key }) else { continue }
-                    let incoming = songs.map(\.id)
-                    var ids = row.songIDs
-                    if isComplete {
-                        ids = incoming
-                    } else {
-                        let seen = Set(ids)
-                        ids.append(contentsOf: incoming.filter { !seen.contains($0) })
-                    }
-                    if ids != row.songIDs {
-                        try await self.library.setDownloadSongs(
-                            key: source.key,
-                            songIDs: ids,
-                            checkedAt: Self.milliseconds(Date())
-                        )
-                    }
+                    rows = try self.library.downloadSources()
+                } catch {
+                    return
+                }
+                guard let row = rows.first(where: { $0.key == source.key }) else { continue }
+                let incoming = songs.map(\.id)
+                var ids = row.songIDs
+                if isComplete {
+                    ids = incoming
+                } else {
+                    let seen = Set(ids)
+                    ids.append(contentsOf: incoming.filter { !seen.contains($0) })
+                }
+                do {
+                    // A source removed while this read ran stays removed; the store only updates one that exists.
+                    let updated = try await self.library.setDownloadSongs(
+                        key: source.key,
+                        songIDs: ids,
+                        checkedAt: Self.milliseconds(Date())
+                    )
+                    if !updated { continue }
                 } catch {
                     return
                 }
@@ -488,23 +495,31 @@ package final class DownloadManager {
 
     // MARK: - Connection and lifecycle
 
-    /// Called when the event stream connects: recovers finished files, refreshes old album sources and
-    /// the stored files of single songs, then retries waited transfers.
+    /// Called when the event stream connects: retries waited transfers, recovers finished files,
+    /// refreshes old album sources and checks the stored files of single songs, then reconciles again.
     package func connected() {
         guard !isStopped else { return }
         Task { [weak self] in
             guard let self else { return }
+            self.requestReconcile(allowRetry: true)
             if self.needsRecovery && !self.hasRecovered {
                 await self.recoverOnce()
             }
             await self.refreshStaleSources()
-            self.requestReconcile(allowRetry: true)
+            if !self.isStopped {
+                self.requestReconcile(allowRetry: true)
+            }
         }
     }
 
     /// Re-reads album sources that were not checked for a day, then checks the stored file of each
     /// song downloaded on its own, all four at a time.
+    ///
+    /// Only one check runs at a time, and an unreachable server stops it at once.
     private func refreshStaleSources() async {
+        guard !isRefreshingSources else { return }
+        isRefreshingSources = true
+        defer { isRefreshingSources = false }
         let rows: [DownloadSourceRow]
         do {
             rows = try library.downloadSources()
@@ -524,30 +539,32 @@ package final class DownloadManager {
             while index < staleAlbums.count && !isStopped {
                 let chunk = Array(staleAlbums[index..<min(index + 4, staleAlbums.count)])
                 index += chunk.count
-                await withTaskGroup(of: Void.self) { group in
+                let unreachable = await withTaskGroup(of: HSError?.self, returning: Bool.self) { group in
                     for id in chunk {
-                        group.addTask {
-                            _ = await read(.album(id))
+                        group.addTask { await read(.album(id)) }
+                    }
+                    var stop = false
+                    for await error in group {
+                        if let error, Self.isUnreachable(error) {
+                            stop = true
+                            group.cancelAll()
                         }
                     }
-                    await group.waitForAll()
+                    return stop
                 }
+                if unreachable { return }
             }
         }
         guard !isStopped,
               let songsRow = rows.first(where: { $0.key == DownloadSource.songs.key }),
               !songsRow.songIDs.isEmpty
         else { return }
-        let doneRows = (try? library.downloads()) ?? []
-        let attempts = (try? library.attempts()) ?? []
-        let doneByID = Dictionary(doneRows.map { ($0.songID, $0) }, uniquingKeysWith: { first, _ in first })
-        let attemptByID = Dictionary(attempts.map { ($0.songID, $0) }, uniquingKeysWith: { first, _ in first })
-        var outdatedIDs: [String] = []
+        var lookups: [String: StoredFile] = [:]
         var index = 0
         while index < songsRow.songIDs.count && !isStopped {
             let chunk = Array(songsRow.songIDs[index..<min(index + 4, songsRow.songIDs.count)])
             index += chunk.count
-            await withTaskGroup(of: (String, SongLookup??, HSError?).self) { group in
+            let unreachable = await withTaskGroup(of: (String, SongLookup??, HSError?).self, returning: Bool.self) { group in
                 for id in chunk {
                     let rest = self.rest
                     group.addTask {
@@ -560,25 +577,52 @@ package final class DownloadManager {
                         }
                     }
                 }
-                for await (id, value, _) in group {
-                    guard case .some(.some(let lookup)) = value, let file = lookup.file else { continue }
-                    if let row = doneByID[id], row.file.size != file.size || row.file.suffix != file.suffix {
-                        if await files.outdated(songID: id) {
-                            outdatedIDs.append(id)
-                        }
-                    } else if let attempt = attemptByID[id], attempt.failure == nil, attempt.attempts == 0,
-                              attempt.file.size != file.size || attempt.file.suffix != file.suffix {
-                        try? await library.removeAttempt(songID: id)
-                        try? FileManager.default.removeItem(
-                            at: files.downloadsDirectory.appendingPathComponent(attempt.fileName)
-                        )
+                var stop = false
+                for await (id, value, error) in group {
+                    if let error, Self.isUnreachable(error) {
+                        stop = true
+                        group.cancelAll()
+                        continue
+                    }
+                    if case .some(.some(let lookup)) = value, let file = lookup.file {
+                        lookups[id] = file
                     }
                 }
+                return stop
             }
+            if unreachable { return }
         }
-        if !outdatedIDs.isEmpty, !isStopped {
-            await transfers.cancel(songIDs: Set(outdatedIDs))
+        for id in songsRow.songIDs {
+            guard !isStopped, let file = lookups[id] else { continue }
+            await applyStoredFile(file, to: id)
         }
+    }
+
+    /// Applies the server's stored file to a song downloaded on its own.
+    ///
+    /// A running or waiting attempt for a different file is cancelled and dropped so the new file
+    /// starts fresh. A finished download of a different file is marked out of date, unless an attempt
+    /// for the server's file is already in place.
+    ///
+    /// - Parameters:
+    ///   - file: The server's current stored file.
+    ///   - songID: The song's client id.
+    private func applyStoredFile(_ file: StoredFile, to songID: String) async {
+        if let attempt = try? library.attempt(songID: songID), attempt.failure == nil {
+            let matches = attempt.file.size == file.size && attempt.file.suffix == file.suffix
+            guard !matches else { return }
+            await transfers.cancel(songIDs: [songID])
+            guard !isStopped else { return }
+            try? await library.removeAttempt(songID: songID)
+            try? FileManager.default.removeItem(
+                at: files.downloadsDirectory.appendingPathComponent(attempt.fileName)
+            )
+            return
+        }
+        guard let row = try? library.keptSong(songID: songID), row.isDownload,
+              row.file.size != file.size || row.file.suffix != file.suffix
+        else { return }
+        await files.outdated(songID: songID)
     }
 
     /// Starts only what a background launch needs: recovers finished files, without starting new downloads.
