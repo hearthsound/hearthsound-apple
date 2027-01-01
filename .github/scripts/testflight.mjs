@@ -20,13 +20,16 @@ function token() {
 
 const pause = () => new Promise(done => setTimeout(done, POLL_MS));
 
-/** Sends a request, and sends it again when the connection, Apple's servers or a rate limit failed for a moment. */
+/**
+ * Sends a request, and sends it again when the connection, Apple's servers or a rate limit failed for a moment.
+ * A 404 is sent again too, because `buildUploads` answers that now and then for an app that exists.
+ */
 async function request(method, path, data) {
   for (let attempt = 1; ; attempt++) {
     try {
       return await send(method, path, data);
     } catch (error) {
-      if (attempt === 5 || (error.status < 500 && error.status !== 429)) throw error;
+      if (attempt === 5 || (error.status < 500 && error.status !== 429 && error.status !== 404)) throw error;
       console.log(error.message);
       await pause();
     }
