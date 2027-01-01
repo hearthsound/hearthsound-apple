@@ -1602,6 +1602,7 @@ package final class SessionModel {
             return
         }
         reauthentication = nil
+        downloads.resume()
     }
 
     /// Stores a new key for this device and reconnects the clients and the event stream with it.
@@ -1635,6 +1636,90 @@ package final class SessionModel {
         downloads.canDownload = user.canDownload
         await replaceConnection(address: account.address, key: key)
         return true
+    }
+
+    /// Changes the account's password and takes over a new key for this phone, keeping the music going.
+    ///
+    /// A wrong password disturbs nothing. Otherwise the old key is quieted first, so no request goes out
+    /// with a key that is about to die, then the password is changed in a temporary web session and the
+    /// new key is adopted. When no new key can be kept, Sign In opens and the result is `.signInNeeded`.
+    ///
+    /// - Parameters:
+    ///   - current: The current password.
+    ///   - new: The new password.
+    /// - Returns: What happened.
+    package func changePassword(current: String, new: String) async -> PasswordChangeResult {
+        guard !isSigningOut, !isRenewingKey else { return .failed(.cancelled) }
+        let service = SignInService(http: http)
+        do {
+            let result = try await service.changePassword(
+                address: account.address,
+                username: account.username,
+                current: current,
+                new: new,
+                keyName: keyName,
+                willChange: { [weak self] in
+                    await self?.quietKeyForChange()
+                }
+            )
+            let adopted = await adoptKey(user: result.0, key: result.key, keyID: result.keyID)
+            isRenewingKey = false
+            // Clearing the flag runs a playback recovery that was refused during the change, on the new connection.
+            playback.isConnectionChanging = false
+            if adopted {
+                downloads.resume()
+                return .changed
+            }
+            // The Keychain refused the new key: revoke it and ask to sign in again.
+            let connection = ServerConnection(address: account.address, apiKey: result.key, clientName: clientName)
+            try? await NativeAPI(connection: connection, http: http).revokeKey(id: result.keyID)
+            if !isSigningOut {
+                requireReauthentication()
+            }
+            return .signInNeeded
+        } catch PasswordChangeError.changedWithoutKey {
+            isRenewingKey = false
+            playback.isConnectionChanging = false
+            if !isSigningOut {
+                requireReauthentication()
+            }
+            return .signInNeeded
+        } catch PasswordChangeError.wrongPassword {
+            recoverAfterFailedChange()
+            return .wrongPassword
+        } catch PasswordChangeError.notChanged(let error) {
+            recoverAfterFailedChange()
+            return .failed(error)
+        } catch {
+            recoverAfterFailedChange()
+            return .failed(.unreachable)
+        }
+    }
+
+    /// Quiets the old key while the password changes, so requests that would be refused wait for the new key.
+    private func quietKeyForChange() async {
+        isRenewingKey = true
+        playback.isConnectionChanging = true
+        await downloads.pause()
+        await events.stop()
+    }
+
+    /// Ends a password change that produced no new key: the downloads and the event stream go on as before,
+    /// and the current key is checked, because the change may have happened although the answer was lost.
+    ///
+    /// Does nothing when the change was refused before anything was quieted.
+    private func recoverAfterFailedChange() {
+        guard isRenewingKey || playback.isConnectionChanging else { return }
+        isRenewingKey = false
+        // Clearing the flag runs a playback recovery that was refused during the change, on the current connection.
+        playback.isConnectionChanging = false
+        downloads.resume()
+        let events = self.events
+        Task { [weak self] in
+            await events.start()
+            guard let self, !self.isSigningOut, !self.isRenewingKey else { return }
+            self.checkKey()
+        }
     }
 
     /// Replaces the REST, native, playback and event-stream connection for an address and key.

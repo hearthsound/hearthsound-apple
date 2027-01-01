@@ -54,6 +54,13 @@ struct AccountView: View {
                     }
                     .accessibilityIdentifier("account.accounts")
                     .disabled(session.isSigningOut)
+                    NavigationLink {
+                        PasswordView(session: session)
+                    } label: {
+                        Text("Password", bundle: #bundle)
+                    }
+                    .accessibilityIdentifier("account.password")
+                    .disabled(session.isSigningOut)
                 }
                 Section {
                     NavigationLink {

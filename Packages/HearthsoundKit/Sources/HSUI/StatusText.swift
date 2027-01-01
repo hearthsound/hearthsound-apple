@@ -105,6 +105,46 @@ extension StatusMessage {
     }
 }
 
+/// The localized text for a failed account request, used by the password, credentials and services screens.
+///
+/// The server's own sentence is shown when it gives one for a refused change or conflict.
+///
+/// - Parameter error: The error the request returned.
+/// - Returns: The message shown below the fields or the list.
+func accountFailureText(_ error: HSError) -> String {
+    switch error {
+    case .invalid(let detail), .conflict(let detail):
+        if let detail, !detail.isEmpty {
+            return detail
+        }
+    case .offline:
+        return String(localized: "You are offline", bundle: #bundle)
+    case .rateLimited:
+        return StatusMessage(error: error).text
+    default:
+        break
+    }
+    return String(localized: "The server did not answer. Try again in a moment.", bundle: #bundle)
+}
+
+extension PasswordModel.FieldMessage {
+    /// The localized message a password field shows.
+    var text: String {
+        switch self {
+        case .currentEmpty:
+            return String(localized: "Enter your current password.", bundle: #bundle)
+        case .wrongPassword:
+            return String(localized: "The current password is wrong.", bundle: #bundle)
+        case .newEmpty:
+            return String(localized: "Enter a new password.", bundle: #bundle)
+        case .tooShort:
+            return String(localized: "A password is at least 8 characters long.", bundle: #bundle)
+        case .mismatch:
+            return String(localized: "The passwords do not match.", bundle: #bundle)
+        }
+    }
+}
+
 /// The message shown under Play and Shuffle when starting playback failed.
 ///
 /// - Parameter error: The error the play action returned, or nil on success.

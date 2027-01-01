@@ -1255,4 +1255,359 @@ struct SessionTests {
         #expect((try reopened.downloadSources()).isEmpty == false)
     }
 
+    /// What the password change stub answers and whether the old key still works.
+    private struct PasswordPlan: Sendable {
+        /// Whether the sign-in refuses the password.
+        var refusesSignIn = false
+        /// The answer of the password change; nil answers 204.
+        var passwordAnswer: StubResponse?
+        /// How long the password change answer takes, when set.
+        var passwordDelay: Duration?
+        /// How many key creations fail before one succeeds.
+        var keyFailures = 0
+        /// Whether the session endpoint refuses the old key.
+        var oldKeyDead = false
+        /// Whether the session endpoint refuses the new key.
+        var newKeyDead = false
+        /// The answer of the feedback endpoint.
+        var feedbackAnswer: StubResponse = restEnvelope("")
+    }
+
+    /// Builds the stub handler of the password change tests.
+    ///
+    /// - Parameters:
+    ///   - plan: The answers.
+    ///   - onPassword: Called when the password change request arrives.
+    /// - Returns: The handler for the harness.
+    private func passwordHandler(
+        _ plan: Locked<PasswordPlan>,
+        onPassword: @escaping @Sendable () -> Void = {}
+    ) -> @Sendable (StubRequest) -> StubResponse {
+        { request in
+            switch request.path {
+            case "/api/v1/auth/login":
+                if plan.get().refusesSignIn {
+                    return json(
+                        #"{"type":"https://hearthsound.app/problems/unauthenticated","title":"Unauthenticated","status":401,"code":"unauthenticated"}"#,
+                        status: 401,
+                        headers: ["Content-Type": "application/problem+json"]
+                    )
+                }
+                return StubResponse.data(
+                    Data(loginSuccessJSON.utf8),
+                    status: 200,
+                    headers: [
+                        "Content-Type": "application/json",
+                        "Set-Cookie": "hs_session=sess123; Path=/; HttpOnly",
+                    ]
+                )
+            case "/api/v1/me/password":
+                onPassword()
+                let current = plan.get()
+                if let answer = current.passwordAnswer {
+                    return answer
+                }
+                if let delay = current.passwordDelay {
+                    return StubResponse.chunks([.init(Data("".utf8), delay: delay)], status: 204)
+                }
+                return StubResponse(status: 204, headers: [:], body: .data(Data()))
+            case "/api/v1/me/api-keys":
+                if request.method == "POST" {
+                    let fails = plan.update { value -> Bool in
+                        guard value.keyFailures > 0 else { return false }
+                        value.keyFailures -= 1
+                        return true
+                    }
+                    if fails {
+                        return StubResponse(status: 500, headers: [:], body: .data(Data("{}".utf8)))
+                    }
+                    return json(
+                        #"{"id":"ak_new","name":"Hearthsound on iPhone","prefix":"hs_new","createdAt":1700000000001,"secret":"hs_new_key"}"#,
+                        status: 201
+                    )
+                }
+                return json("{}", status: 404)
+            case "/api/v1/auth/logout":
+                return StubResponse(status: 204, headers: [:], body: .data(Data()))
+            case "/api/v1/auth/session":
+                let bearer = request.header("authorization")
+                let current = plan.get()
+                if bearer == "Bearer hs_new_key", !current.newKeyDead {
+                    return json(sessionResponseJSON)
+                }
+                if bearer == "Bearer hs_key", !current.oldKeyDead {
+                    return json(sessionResponseJSON)
+                }
+                return json(
+                    #"{"type":"https://hearthsound.app/problems/unauthenticated","title":"Unauthenticated","status":401,"code":"unauthenticated"}"#,
+                    status: 401,
+                    headers: ["Content-Type": "application/problem+json"]
+                )
+            case "/api/v1/system/info":
+                return json(systemInfoJSON())
+            case "/api/v1/events":
+                return StubResponse(
+                    status: 200,
+                    headers: ["Content-Type": "text/event-stream"],
+                    body: .chunks([.init(Data(": keepalive\n\n".utf8), delay: .seconds(10))])
+                )
+            case "/rest/getSong":
+                return restEnvelope(
+                    #""song":{"id":"tr_1","title":"One","contentType":"audio/flac","suffix":"flac","size":400,"duration":120,"hearthsound":{"availability":"local","inLibrary":true}}"#
+                )
+            case "/rest/stream":
+                return StubResponse.data(
+                    Data(repeating: 1, count: 1024),
+                    status: 200,
+                    headers: ["Content-Type": "audio/flac"]
+                )
+            case "/rest/hsSetFeedback":
+                return plan.get().feedbackAnswer
+            default:
+                if request.method == "DELETE", request.path.hasPrefix("/api/v1/me/api-keys/") {
+                    return StubResponse(status: 204, headers: [:], body: .data(Data()))
+                }
+                return restEnvelope("")
+            }
+        }
+    }
+
+    /// Builds a started session over a harness with the password change stub.
+    @MainActor
+    private func makeStartedSession(_ harness: ScreensHarness) async throws -> SessionModel {
+        let account = sampleAccount(address: harness.server.baseURL, keyID: "ak_old")
+        _ = try await harness.accountStore.save(account)
+        try harness.secrets.setSecret("hs_key", for: account.id)
+        let session = SessionModel(
+            account: account,
+            key: "hs_key",
+            clientName: "hearthsound-ios-test",
+            dependencies: harness.dependencies,
+            http: harness.client,
+            trustPolicy: harness.trustPolicy,
+            accountStore: harness.accountStore,
+            clock: harness.clock
+        )
+        session.start()
+        await poll { session.connectionStatus == .online }
+        return session
+    }
+
+    /// A password change takes over the new key without a sign-in sheet, while the old key answers 401.
+    @MainActor
+    @Test func changePasswordAdoptsNewKeyWithoutSignIn() async throws {
+        let plan = Locked(PasswordPlan())
+        let harness = try ScreensHarness(handler: passwordHandler(plan, onPassword: {
+            plan.update { $0.oldKeyDead = true }
+        }))
+        defer { harness.shutdown() }
+        let session = try await makeStartedSession(harness)
+        await poll {
+            harness.server.requests.contains {
+                $0.path == "/api/v1/events" && $0.header("authorization") == "Bearer hs_key"
+            }
+        }
+
+        let result = await session.changePassword(current: "old-one-1", new: "new-one-22")
+        #expect(result == .changed)
+        #expect(session.reauthentication == nil, "a sign-in sheet opened after the change")
+        #expect(session.account.keyID == "ak_new")
+        #expect(try harness.secrets.secret(for: session.account.id) == "hs_new_key")
+        let paths = harness.server.requests.map(\.path)
+        let login = try #require(paths.firstIndex(of: "/api/v1/auth/login"))
+        let change = try #require(paths.firstIndex(of: "/api/v1/me/password"))
+        let create = try #require(paths[change...].firstIndex(of: "/api/v1/me/api-keys"))
+        let logout = try #require(paths[create...].firstIndex(of: "/api/v1/auth/logout"))
+        #expect(login < change)
+        #expect(change < create)
+        #expect(create < logout)
+        await poll {
+            harness.server.requests.contains {
+                $0.path == "/api/v1/events" && $0.header("authorization") == "Bearer hs_new_key"
+            }
+        }
+        #expect(harness.server.requests.contains {
+            $0.path == "/api/v1/events" && $0.header("authorization") == "Bearer hs_new_key"
+        }, "the event stream did not restart with the new key")
+        await poll { session.connectionStatus == .online }
+        #expect(session.reauthentication == nil)
+    }
+
+    /// Running downloads are cancelled before the change is sent and start again with the new key.
+    @MainActor
+    @Test func changePasswordRestartsTransfersWithTheNewKey() async throws {
+        let plan = Locked(PasswordPlan())
+        let box = Locked<FakeTransfers?>(nil)
+        let cancelsAtPassword = Locked<Int?>(nil)
+        let harness = try ScreensHarness(handler: passwordHandler(plan, onPassword: {
+            cancelsAtPassword.set(box.get()?.cancels.count)
+            plan.update { $0.oldKeyDead = true }
+        }))
+        defer { harness.shutdown() }
+        box.set(harness.transfers)
+        let session = try await makeStartedSession(harness)
+        let song = Song(id: "tr_1", title: "One", artists: [], duration: 120, availability: .local)
+        try await session.library.saveDownloadSource(key: "liked", songs: [song])
+        session.downloads.connected()
+        await poll { harness.transfers.starts.count == 1 }
+        let firstURL = try #require(harness.transfers.starts.first?.0.url?.absoluteString)
+        #expect(firstURL.contains("apiKey=hs_key"))
+
+        let result = await session.changePassword(current: "old-one-1", new: "new-one-22")
+        #expect(result == .changed)
+        #expect(cancelsAtPassword.get() == 1, "the running transfer was not cancelled before the change")
+        #expect(harness.transfers.cancels.first == ["tr_1"])
+        await poll { harness.transfers.starts.count >= 2 }
+        let restarted = try #require(harness.transfers.starts.last?.0.url?.absoluteString)
+        #expect(restarted.contains("apiKey=hs_new_key"), "the download restarted with the old key")
+    }
+
+    /// A song refused with 401 while the password changes goes on with the new key at its position.
+    @MainActor
+    @Test func changePasswordKeepsTheSongPlaying() async throws {
+        let plan = Locked(PasswordPlan())
+        plan.update { $0.passwordDelay = .milliseconds(400) }
+        let harness = try ScreensHarness(handler: passwordHandler(plan, onPassword: {
+            plan.update { $0.oldKeyDead = true }
+        }))
+        defer { harness.shutdown() }
+        let session = try await makeStartedSession(harness)
+        let song = Song(id: "tr_1", title: "One", artists: [], duration: 120, availability: .local)
+        session.playback.play([song], startingAt: 0)
+        await poll { harness.engine.loadRecords.count == 1 }
+        let first = try #require(harness.engine.loadRecords.first)
+        harness.engine.emit(.playing, token: first.item.token)
+        await poll { session.playback.phase == .playing }
+        harness.engine.emit(.position(30, received: nil), token: first.item.token)
+        await poll { session.playback.position == 30 }
+
+        let change = Task { await session.changePassword(current: "old-one-1", new: "new-one-22") }
+        await poll { harness.server.requests.contains { $0.path == "/api/v1/me/password" } }
+        harness.engine.emit(.failed(.unauthorized), token: first.item.token)
+        let result = await change.value
+        #expect(result == .changed)
+        #expect(session.reauthentication == nil)
+        await waitForDeadline(harness.clock, after: 0.5)
+        harness.clock.advance(by: .seconds(0.51))
+        await poll { harness.engine.loadRecords.count == 2 }
+        let second = try #require(harness.engine.loadRecords.last)
+        #expect(second.position == 30)
+        #expect(session.playback.phase != .failed(.playback(.unauthorized)))
+    }
+
+    /// A late 401 of the old key opens nothing, while a 401 of the new key opens Sign In.
+    @MainActor
+    @Test func lateUnauthorizedChecksTheCurrentKey() async throws {
+        let plan = Locked(PasswordPlan())
+        plan.update {
+            $0.feedbackAnswer = StubResponse.chunks(
+                [.init(Data("".utf8), delay: .milliseconds(400))],
+                status: 401
+            )
+        }
+        let harness = try ScreensHarness(handler: passwordHandler(plan, onPassword: {
+            plan.update { $0.oldKeyDead = true }
+        }))
+        defer { harness.shutdown() }
+        let session = try await makeStartedSession(harness)
+
+        // A like sent with the old key is refused while the change runs; its 401 arrives after the swap.
+        session.actions.toggleLike(id: "tr_1", feedback: Feedback())
+        let result = await session.changePassword(current: "old-one-1", new: "new-one-22")
+        #expect(result == .changed)
+        await poll {
+            harness.server.requests.contains {
+                $0.path == "/api/v1/auth/session" && $0.header("authorization") == "Bearer hs_new_key"
+            }
+        }
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(session.reauthentication == nil, "a late 401 of the old key opened Sign In")
+
+        // A 401 of the new key opens Sign In once the session endpoint refuses the new key.
+        plan.update { $0.newKeyDead = true }
+        session.actions.toggleLike(id: "tr_2", feedback: Feedback())
+        await poll { session.reauthentication != nil }
+        #expect(session.reauthentication != nil)
+    }
+
+    /// A wrong password keeps the old key and touches neither downloads nor the event stream.
+    @MainActor
+    @Test func wrongPasswordLeavesEverythingAlone() async throws {
+        let plan = Locked(PasswordPlan())
+        plan.update { $0.refusesSignIn = true }
+        let passwordRequests = Locked(0)
+        let harness = try ScreensHarness(handler: passwordHandler(plan, onPassword: {
+            passwordRequests.update { $0 += 1 }
+        }))
+        defer { harness.shutdown() }
+        let session = try await makeStartedSession(harness)
+        await poll {
+            harness.server.requests.contains { $0.path == "/api/v1/events" }
+        }
+        let eventsBefore = harness.server.requests.filter { $0.path == "/api/v1/events" }.count
+
+        let result = await session.changePassword(current: "wrong", new: "new-one-22")
+        #expect(result == .wrongPassword)
+        #expect(passwordRequests.get() == 0)
+        #expect(try harness.secrets.secret(for: session.account.id) == "hs_key")
+        #expect(session.account.keyID == "ak_old")
+        #expect(harness.transfers.cancels.isEmpty)
+        #expect(!harness.server.requests.contains { $0.path == "/api/v1/auth/logout" })
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(harness.server.requests.filter { $0.path == "/api/v1/events" }.count == eventsBefore)
+    }
+
+    /// A password change that creates no key opens Sign In and answers signInNeeded.
+    @MainActor
+    @Test func passwordChangeWithoutKeyOpensSignIn() async throws {
+        let plan = Locked(PasswordPlan())
+        plan.update { $0.keyFailures = 2 }
+        let harness = try ScreensHarness(handler: passwordHandler(plan, onPassword: {
+            plan.update { $0.oldKeyDead = true }
+        }))
+        defer { harness.shutdown() }
+        let session = try await makeStartedSession(harness)
+
+        let result = await session.changePassword(current: "old-one-1", new: "new-one-22")
+        #expect(result == .signInNeeded)
+        #expect(session.reauthentication != nil)
+        #expect(try harness.secrets.secret(for: session.account.id) == "hs_key")
+        let creations = harness.server.requests.filter { $0.path == "/api/v1/me/api-keys" && $0.method == "POST" }
+        #expect(creations.count == 2)
+    }
+
+    /// A lost answer opens Sign In when the old key is dead, and runs downloads and events when it still works.
+    @MainActor
+    @Test func lostPasswordAnswerChecksTheKey() async throws {
+        let serverError = StubResponse(status: 500, headers: [:], body: .data(Data("{}".utf8)))
+        // The change happened although the answer was lost: the old key is dead.
+        let deadPlan = Locked(PasswordPlan())
+        deadPlan.update { $0.passwordAnswer = serverError }
+        let deadHarness = try ScreensHarness(handler: passwordHandler(deadPlan, onPassword: {
+            deadPlan.update { $0.oldKeyDead = true }
+        }))
+        defer { deadHarness.shutdown() }
+        let deadSession = try await makeStartedSession(deadHarness)
+        let deadResult = await deadSession.changePassword(current: "old-one-1", new: "new-one-22")
+        #expect(deadResult == .failed(.server(status: 500)))
+        await poll { deadSession.reauthentication != nil }
+        #expect(deadSession.reauthentication != nil)
+
+        // The change did not happen: the old key still works, so no Sign In opens and everything goes on.
+        let alivePlan = Locked(PasswordPlan())
+        alivePlan.update { $0.passwordAnswer = serverError }
+        let aliveHarness = try ScreensHarness(handler: passwordHandler(alivePlan))
+        defer { aliveHarness.shutdown() }
+        let aliveSession = try await makeStartedSession(aliveHarness)
+        await poll { aliveHarness.server.requests.contains { $0.path == "/api/v1/events" } }
+        let aliveResult = await aliveSession.changePassword(current: "old-one-1", new: "new-one-22")
+        #expect(aliveResult == .failed(.server(status: 500)))
+        await poll {
+            aliveHarness.server.requests.filter { $0.path == "/api/v1/events" }.count >= 2
+        }
+        await poll { aliveSession.connectionStatus == .online }
+        #expect(aliveSession.reauthentication == nil)
+        #expect(try aliveHarness.secrets.secret(for: aliveSession.account.id) == "hs_key")
+    }
+
 }

@@ -540,4 +540,302 @@ struct NativeAPITests {
         #expect(server.requests.map(\.method) == ["DELETE", "DELETE"])
         #expect(server.requests.map(\.path) == ["/api/v1/me/api-keys/ak_1", "/api/v1/me/api-keys/ak_missing"])
     }
+
+    /// A thread-safe count of requests seen at a moment.
+    private final class SeenCount: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: Int?
+
+        /// Records a count.
+        func set(_ count: Int) {
+            lock.withLock { value = count }
+        }
+
+        /// The recorded count.
+        var recorded: Int? {
+            lock.withLock { value }
+        }
+    }
+
+    /// A thread-safe count of key creations that still fail.
+    private final class RemainingFailures: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count: Int
+
+        /// Creates the counter.
+        ///
+        /// - Parameter count: How many creations fail.
+        init(_ count: Int) {
+            self.count = count
+        }
+
+        /// Takes one failure when one is left.
+        ///
+        /// - Returns: True when this creation fails.
+        func takeFailure() -> Bool {
+            lock.withLock {
+                guard count > 0 else { return false }
+                count -= 1
+                return true
+            }
+        }
+    }
+
+    /// The stub handler of the password change tests.
+    ///
+    /// - Parameters:
+    ///   - loginAnswer: The answer to the sign-in.
+    ///   - passwordAnswer: The answer to the password change.
+    ///   - keyFailures: How many key creations fail before one is created.
+    /// - Returns: The handler.
+    private static func passwordStub(
+        loginAnswer: StubResponse? = nil,
+        passwordAnswer: StubResponse? = nil,
+        keyFailures: Int = 0
+    ) -> @Sendable (StubRequest) -> StubResponse {
+        let failures = RemainingFailures(keyFailures)
+        return { request in
+            switch request.path {
+            case "/api/v1/auth/login":
+                return loginAnswer ?? StubResponse.data(
+                    jsonData(loginSuccessJSON),
+                    status: 200,
+                    headers: [
+                        "Content-Type": "application/json",
+                        "Set-Cookie": "hs_session=sess123; Path=/; HttpOnly",
+                    ]
+                )
+            case "/api/v1/me/password":
+                return passwordAnswer ?? StubResponse(status: 204, headers: [:], body: .data(Data()))
+            case "/api/v1/me/api-keys":
+                if failures.takeFailure() {
+                    return StubResponse(status: 500, headers: [:], body: .data(Data("{}".utf8)))
+                }
+                return StubResponse.data(
+                    jsonData(createdKeyJSON),
+                    status: 201,
+                    headers: ["Content-Type": "application/json"]
+                )
+            case "/api/v1/auth/logout":
+                return StubResponse(status: 204, headers: [:], body: .data(Data()))
+            default:
+                return StubResponse(status: 404, headers: [:], body: .data(Data("{}".utf8)))
+            }
+        }
+    }
+
+    /// The wrong password problem the server answers with a 403.
+    private static let wrongPasswordProblem = """
+    {
+      "type": "https://hearthsound.app/problems/wrong-password",
+      "title": "Wrong password",
+      "status": 403,
+      "code": "wrong-password",
+      "detail": "The current password is not correct."
+    }
+    """
+
+    /// The wrong credentials problem the server answers with a 401.
+    private static let unauthenticatedProblem = """
+    {
+      "type": "https://hearthsound.app/problems/unauthenticated",
+      "title": "Unauthenticated",
+      "status": 401,
+      "code": "unauthenticated"
+    }
+    """
+
+    /// Checks a password change's request order, the hook, the body and the logout.
+    @Test func changePasswordOrderAndHeaders() async throws {
+        let server = StubServer(handler: Self.passwordStub())
+        defer { server.stop() }
+        let client = HTTPClient(log: quietLog())
+        defer { client.invalidate() }
+        let service = SignInService(http: client)
+        let seen = SeenCount()
+        let result = try await service.changePassword(
+            address: server.baseURL,
+            username: "admin",
+            current: "old-one-1",
+            new: "new-one-22",
+            keyName: "Hearthsound on iPhone",
+            willChange: { seen.set(server.requests.count) }
+        )
+        #expect(result.0.id == "us_1")
+        #expect(result.key == "hs_secret_value")
+        #expect(result.keyID == "ak_1")
+        #expect(seen.recorded == 1, "willChange did not run between the sign-in and the password change")
+
+        let requests = server.requests
+        #expect(requests.map(\.path) == [
+            "/api/v1/auth/login",
+            "/api/v1/me/password",
+            "/api/v1/me/api-keys",
+            "/api/v1/auth/logout",
+        ])
+        let change = requests[1]
+        #expect(change.method == "POST")
+        #expect(change.header("cookie") == "hs_session=sess123")
+        #expect(change.header("x-hearthsound-csrf") == "csrf123")
+        let body = try #require(change.bodyString)
+        #expect(body.contains("\"currentPassword\":\"old-one-1\""))
+        #expect(body.contains("\"newPassword\":\"new-one-22\""))
+        let create = requests[2]
+        #expect(create.header("cookie") == "hs_session=sess123")
+        #expect(create.header("x-hearthsound-csrf") == "csrf123")
+        let logout = requests[3]
+        #expect(logout.header("cookie") == "hs_session=sess123")
+        #expect(logout.header("x-hearthsound-csrf") == "csrf123")
+    }
+
+    /// Checks a refused sign-in is a wrong password, with nothing changed and no logout.
+    @Test func changePasswordRefusedSignIn() async throws {
+        let server = StubServer(handler: Self.passwordStub(
+            loginAnswer: StubResponse.data(
+                jsonData(Self.unauthenticatedProblem),
+                status: 401,
+                headers: ["Content-Type": "application/problem+json"]
+            )
+        ))
+        defer { server.stop() }
+        let client = HTTPClient(log: quietLog())
+        defer { client.invalidate() }
+        let service = SignInService(http: client)
+        let seen = SeenCount()
+        var caught: PasswordChangeError?
+        do {
+            _ = try await service.changePassword(
+                address: server.baseURL,
+                username: "admin",
+                current: "wrong",
+                new: "new-one-22",
+                keyName: "Hearthsound on iPhone",
+                willChange: { seen.set(server.requests.count) }
+            )
+        } catch let error as PasswordChangeError {
+            caught = error
+        }
+        #expect(caught == .wrongPassword)
+        #expect(seen.recorded == nil, "willChange ran although the sign-in was refused")
+        #expect(server.requests.map(\.path) == ["/api/v1/auth/login"])
+    }
+
+    /// Checks a wrong current password at the change is refused, logs the session out and creates no key.
+    @Test func changePasswordRefusedByServer() async throws {
+        let server = StubServer(handler: Self.passwordStub(
+            passwordAnswer: StubResponse.data(
+                jsonData(Self.wrongPasswordProblem),
+                status: 403,
+                headers: ["Content-Type": "application/problem+json"]
+            )
+        ))
+        defer { server.stop() }
+        let client = HTTPClient(log: quietLog())
+        defer { client.invalidate() }
+        let service = SignInService(http: client)
+        var caught: PasswordChangeError?
+        do {
+            _ = try await service.changePassword(
+                address: server.baseURL,
+                username: "admin",
+                current: "old-one-1",
+                new: "new-one-22",
+                keyName: "Hearthsound on iPhone",
+                willChange: {}
+            )
+        } catch let error as PasswordChangeError {
+            caught = error
+        }
+        #expect(caught == .wrongPassword)
+        #expect(server.requests.map(\.path) == [
+            "/api/v1/auth/login",
+            "/api/v1/me/password",
+            "/api/v1/auth/logout",
+        ])
+    }
+
+    /// Checks a server failure at the change keeps the error and still logs the session out.
+    @Test func changePasswordServerError() async throws {
+        let server = StubServer(handler: Self.passwordStub(
+            passwordAnswer: StubResponse(status: 500, headers: [:], body: .data(Data("{}".utf8)))
+        ))
+        defer { server.stop() }
+        let client = HTTPClient(log: quietLog())
+        defer { client.invalidate() }
+        let service = SignInService(http: client)
+        var caught: PasswordChangeError?
+        do {
+            _ = try await service.changePassword(
+                address: server.baseURL,
+                username: "admin",
+                current: "old-one-1",
+                new: "new-one-22",
+                keyName: "Hearthsound on iPhone",
+                willChange: {}
+            )
+        } catch let error as PasswordChangeError {
+            caught = error
+        }
+        #expect(caught == .notChanged(.server(status: 500)))
+        #expect(server.requests.map(\.path) == [
+            "/api/v1/auth/login",
+            "/api/v1/me/password",
+            "/api/v1/auth/logout",
+        ])
+    }
+
+    /// Checks a key that cannot be created twice is a change without a key, still logged out.
+    @Test func changePasswordWithoutKey() async throws {
+        let server = StubServer(handler: Self.passwordStub(keyFailures: 2))
+        defer { server.stop() }
+        let client = HTTPClient(log: quietLog())
+        defer { client.invalidate() }
+        let service = SignInService(http: client)
+        var caught: PasswordChangeError?
+        do {
+            _ = try await service.changePassword(
+                address: server.baseURL,
+                username: "admin",
+                current: "old-one-1",
+                new: "new-one-22",
+                keyName: "Hearthsound on iPhone",
+                willChange: {}
+            )
+        } catch let error as PasswordChangeError {
+            caught = error
+        }
+        #expect(caught == .changedWithoutKey)
+        #expect(server.requests.map(\.path) == [
+            "/api/v1/auth/login",
+            "/api/v1/me/password",
+            "/api/v1/me/api-keys",
+            "/api/v1/me/api-keys",
+            "/api/v1/auth/logout",
+        ])
+    }
+
+    /// Checks the second key creation is tried when the first fails only once.
+    @Test func changePasswordRetriesKeyCreationOnce() async throws {
+        let server = StubServer(handler: Self.passwordStub(keyFailures: 1))
+        defer { server.stop() }
+        let client = HTTPClient(log: quietLog())
+        defer { client.invalidate() }
+        let service = SignInService(http: client)
+        let result = try await service.changePassword(
+            address: server.baseURL,
+            username: "admin",
+            current: "old-one-1",
+            new: "new-one-22",
+            keyName: "Hearthsound on iPhone",
+            willChange: {}
+        )
+        #expect(result.key == "hs_secret_value")
+        #expect(server.requests.map(\.path) == [
+            "/api/v1/auth/login",
+            "/api/v1/me/password",
+            "/api/v1/me/api-keys",
+            "/api/v1/me/api-keys",
+            "/api/v1/auth/logout",
+        ])
+    }
 }

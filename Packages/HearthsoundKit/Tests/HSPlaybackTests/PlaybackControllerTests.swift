@@ -1061,6 +1061,50 @@ struct PlaybackControllerTests {
         #expect(harness.controller.position == 20)
     }
 
+    /// Checks a prepared next song refused while the key changes is prepared again on the new connection.
+    @MainActor
+    @Test func preparedNextSongRefusedWhileConnectionChangesIsPreparedAgain() async throws {
+        let harness = try PlaybackHarness { request in
+            if request.path.hasSuffix("/rest/getSong") {
+                return songResponse(
+                    id: requestID(request) ?? "",
+                    contentType: "audio/flac",
+                    suffix: "flac",
+                    duration: 120
+                )
+            }
+            if request.path.hasSuffix("/rest/stream") {
+                return audioResponse()
+            }
+            return envelope("")
+        }
+        defer { harness.shutdown() }
+        let songs = ["tr_a", "tr_b"].map { id in
+            Song(id: id, title: id, artists: [], duration: 120, availability: .local)
+        }
+        harness.controller.play(songs, startingAt: 0)
+        await poll { harness.engine.loadRecords.count == 1 }
+        let first = try #require(harness.engine.loadRecords.first)
+        harness.engine.emit(.playing, token: first.item.token)
+        await poll { harness.controller.phase == .playing }
+        harness.engine.emit(.duration(120), token: first.item.token)
+        harness.engine.emit(.position(95, received: nil), token: first.item.token)
+        await poll { harness.engine.nextCalls.contains { $0 != nil } }
+        let preparedToken = try #require(harness.engine.nextCalls.compactMap { $0 }.last).token
+        let callsBefore = harness.engine.nextCalls.count
+
+        harness.controller.isConnectionChanging = true
+        harness.engine.emit(.failed(.unauthorized), token: preparedToken)
+        try? await Task.sleep(for: .milliseconds(60))
+        let connection = ServerConnection(address: harness.server.baseURL, apiKey: "hs_new_key", clientName: "c")
+        harness.controller.updateConnection(connection)
+        harness.controller.isConnectionChanging = false
+        harness.engine.emit(.position(96, received: nil), token: first.item.token)
+        await poll { harness.engine.nextCalls.count > callsBefore }
+        #expect(harness.engine.nextCalls.count > callsBefore, "the refused next song was not prepared again")
+        #expect(harness.engine.nextCalls.last??.token != preparedToken)
+    }
+
     /// Checks media services reset recreates the engine and reloads the current position.
     @MainActor
     @Test func servicesResetReloadsPlayback() async throws {
