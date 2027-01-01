@@ -228,15 +228,20 @@ package final class ConnectModel {
         )
         Task { [weak self] in
             guard let self else { return }
+            let accounts = await self.accountStore.accounts
+            let previous = accounts.first { $0.id == account.id || $0.userID == account.userID }
             var savedID: String?
             do {
-                let saved = try await self.accountStore.save(account)
+                let saved = try await self.accountStore.save(account, makeActive: false)
                 savedID = saved.id
                 try self.dependencies.secrets.setSecret(key, for: saved.id)
+                try await self.accountStore.setActive(id: saved.id)
                 self.onSignedIn?(saved, key)
             } catch {
                 self.signIn?.discard(key: key, keyID: keyID)
-                if let savedID, savedID == account.id {
+                if let previous {
+                    _ = try? await self.accountStore.save(previous, makeActive: false)
+                } else if let savedID, savedID == account.id {
                     try? await self.accountStore.remove(id: savedID)
                 }
                 self.phase = .signingIn

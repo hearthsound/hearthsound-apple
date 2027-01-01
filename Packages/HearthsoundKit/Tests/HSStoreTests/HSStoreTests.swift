@@ -241,6 +241,45 @@ struct HSStoreTests {
         #expect(exists, "the locked database file was deleted")
     }
 
+    /// A new account id for a saved user merges into that account and keeps both addresses.
+    @Test func sameUserAtAnotherAddressMerges() async throws {
+        let directory = try makeTemporaryDirectory()
+        let store = AccountStore(directory: directory, log: HSLog { _, _ in })
+        let first = try sampleAccount(id: "account-first", address: "http://192.168.1.5:4399")
+        _ = try await store.save(first)
+        let elsewhere = try sampleAccount(id: "account-again", address: "https://music.example.test")
+        let merged = try await store.save(elsewhere)
+        #expect(merged.id == "account-first")
+        #expect(merged.address == elsewhere.address)
+        #expect(merged.addresses.map(\.address) == [first.address, elsewhere.address])
+        #expect(await store.accounts.map(\.id) == ["account-first"])
+
+        // A different user on the same address is a separate account.
+        let otherUser = try sampleAccount(id: "account-other", userID: "us_2")
+        let otherSaved = try await store.save(otherUser)
+        #expect(otherSaved.id == "account-other")
+        #expect(await store.accounts.map(\.id) == ["account-first", "account-other"])
+    }
+
+    /// Making another saved account active changes the active id, and an unknown id is ignored.
+    @Test func setActiveChoosesSavedAccount() async throws {
+        let directory = try makeTemporaryDirectory()
+        let store = AccountStore(directory: directory, log: HSLog { _, _ in })
+        let first = try sampleAccount(id: "account-first")
+        _ = try await store.save(first)
+        let second = try sampleAccount(id: "account-second", userID: "us_2")
+        _ = try await store.save(second, makeActive: false)
+        #expect(await store.active?.id == "account-first")
+
+        try await store.setActive(id: "account-second")
+        #expect(await store.active?.id == "account-second")
+        let reopened = AccountStore(directory: directory, log: HSLog { _, _ in })
+        #expect(await reopened.active?.id == "account-second")
+
+        try await store.setActive(id: "account-missing")
+        #expect(await store.active?.id == "account-second")
+    }
+
     /// Signing in again at another address of the same server keeps the stored address list.
     @Test func resignInKeepsAddressList() async throws {
         let directory = try makeTemporaryDirectory()

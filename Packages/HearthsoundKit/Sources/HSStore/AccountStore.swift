@@ -90,8 +90,9 @@ package actor AccountStore {
 
     /// Saves an account, making it active when asked.
     ///
-    /// An account with the same id is replaced. A new account whose address
-    /// and user id match an existing account reuses that account's id.
+    /// An account with the same id is replaced. A new account with the user id of an existing
+    /// account reuses that account's id and keeps both address lists: there is one account per
+    /// server user.
     ///
     /// - Parameters:
     ///   - account: The account to save.
@@ -105,12 +106,7 @@ package actor AccountStore {
         if let index = current.accounts.firstIndex(where: { $0.id == account.id }) {
             current.accounts[index] = account
             saved = account
-        } else if let index = current.accounts.firstIndex(where: { existing in
-            existing.userID == account.userID && existing.addresses.contains { endpoint in
-                endpoint.address == account.address
-                    || account.addresses.contains { $0.address == endpoint.address }
-            }
-        }) {
+        } else if let index = current.accounts.firstIndex(where: { $0.userID == account.userID }) {
             var kept = current.accounts[index].addresses
             for endpoint in account.addresses where !kept.contains(where: { $0.address == endpoint.address }) {
                 kept.append(endpoint)
@@ -141,6 +137,20 @@ package actor AccountStore {
         try write(current)
         state = current
         return saved
+    }
+
+    /// Makes one saved account the active one.
+    ///
+    /// An id that is not in the list is ignored.
+    ///
+    /// - Parameter id: The account's id.
+    /// - Throws: When the file cannot be written.
+    package func setActive(id: String) throws {
+        var current = workingState()
+        guard current.accounts.contains(where: { $0.id == id }) else { return }
+        current.activeID = id
+        try write(current)
+        state = current
     }
 
     /// Removes an account by id.
