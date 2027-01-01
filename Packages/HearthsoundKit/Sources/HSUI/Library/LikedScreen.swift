@@ -136,6 +136,13 @@ struct LikedScreen: View {
             }
         }
         .pageBottomSpace(endsWithListRow: !page.songs.isEmpty)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                if !page.songs.isEmpty {
+                    DownloadButton(session: session, source: .liked, songs: page.songs)
+                }
+            }
+        }
     }
 }
 

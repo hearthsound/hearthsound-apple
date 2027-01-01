@@ -150,9 +150,12 @@ struct EntityToolbar: ToolbarContent {
     /// Called with the failure of Play Next or Play Last, or nil on success.
     var onFailure: ((HSError?) -> Void)?
 
-    /// The heart button and the more menu.
+    /// The download button of an album page, the heart button and the more menu.
     var body: some ToolbarContent {
         ToolbarItemGroup(placement: .topBarTrailing) {
+            if case .album(let albumID) = collection {
+                DownloadButton(session: session, source: .album(albumID))
+            }
             Button {
                 session.actions.toggleLike(id: id, feedback: feedback)
             } label: {

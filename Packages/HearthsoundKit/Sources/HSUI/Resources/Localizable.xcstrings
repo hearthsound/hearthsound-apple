@@ -21,6 +21,16 @@
         }
       }
     },
+    "%lld of %lld": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld of %lld"
+          }
+        }
+      }
+    },
     "%lld songs": {
       "localizations": {
         "en": {
@@ -36,6 +46,28 @@
                 "stringUnit": {
                   "state": "translated",
                   "value": "%lld songs"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld songs could not be downloaded": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld song could not be downloaded"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld songs could not be downloaded"
                 }
               }
             }
@@ -482,6 +514,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Certificate"
+          }
+        }
+      }
+    },
+    "Choose Download in the menu of a song, album or playlist to play it without a connection.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose Download in the menu of a song, album or playlist to play it without a connection."
           }
         }
       }
@@ -1529,6 +1571,16 @@
         }
       }
     },
+    "No Downloads": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Downloads"
+          }
+        }
+      }
+    },
     "No Lyrics": {
       "localizations": {
         "en": {
@@ -2161,6 +2213,16 @@
         }
       }
     },
+    "Remove Download?": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove Download?"
+          }
+        }
+      }
+    },
     "Remove Like": {
       "localizations": {
         "en": {
@@ -2405,6 +2467,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Some music sources did not answer in time."
+          }
+        }
+      }
+    },
+    "Some songs could not be downloaded": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Some songs could not be downloaded"
           }
         }
       }
@@ -2669,6 +2741,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "The server's certificate changed from the one you trusted."
+          }
+        }
+      }
+    },
+    "The songs stay in your library.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The songs stay in your library."
           }
         }
       }

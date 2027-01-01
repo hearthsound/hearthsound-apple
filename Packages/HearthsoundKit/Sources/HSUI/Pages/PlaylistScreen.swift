@@ -194,6 +194,9 @@ private struct PlaylistContent: View {
         }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
+                DownloadButton(session: session, source: .playlist(playlist.id), songs: songs)
+            }
+            ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     QueueButtons { next in
                         enqueue(next: next)
