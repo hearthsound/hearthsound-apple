@@ -61,6 +61,20 @@ struct AccountView: View {
                     }
                     .accessibilityIdentifier("account.password")
                     .disabled(session.isSigningOut)
+                    NavigationLink {
+                        CredentialsScreen(kind: .apiKey, session: session)
+                    } label: {
+                        Text("API Keys", bundle: #bundle)
+                    }
+                    .accessibilityIdentifier("account.apiKeys")
+                    .disabled(session.isSigningOut)
+                    NavigationLink {
+                        CredentialsScreen(kind: .appPassword, session: session)
+                    } label: {
+                        Text("App Passwords", bundle: #bundle)
+                    }
+                    .accessibilityIdentifier("account.appPasswords")
+                    .disabled(session.isSigningOut)
                 }
                 Section {
                     NavigationLink {
