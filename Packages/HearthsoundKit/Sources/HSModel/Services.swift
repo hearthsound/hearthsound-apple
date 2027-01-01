@@ -2,6 +2,44 @@
 // Services: the connected services a server offers and their playlist schedules.
 import Foundation
 
+/// Why a service could not deliver the plays it was sent.
+package enum DeliveryProblem: Equatable, Sendable {
+    /// The service did not answer.
+    case notAnswering
+    /// The service no longer accepts the linked account.
+    case signInRefused
+    /// The service did not recognize the plays.
+    case notRecognized
+    /// The service's stored settings are not valid.
+    case badSettings
+    /// The service ran into a problem of its own.
+    case internalError
+    /// Any other text the server stored.
+    case other(String)
+
+    /// Reads the server's last error text as a delivery problem.
+    ///
+    /// - Parameter lastError: The stored last error text, when there is one.
+    package init?(_ lastError: String?) {
+        let text = lastError?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !text.isEmpty else { return nil }
+        switch text.lowercased() {
+        case "unavailable":
+            self = .notAnswering
+        case "unauthorized":
+            self = .signInRefused
+        case "not found":
+            self = .notRecognized
+        case "invalid configuration":
+            self = .badSettings
+        case "internal provider error":
+            self = .internalError
+        default:
+            self = .other(text)
+        }
+    }
+}
+
 /// How often a linked service refreshes the playlists it generates.
 package enum ScheduleFrequency: String, CaseIterable, Sendable {
     /// Every hour.

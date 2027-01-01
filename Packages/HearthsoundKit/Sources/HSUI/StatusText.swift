@@ -140,6 +140,64 @@ func serviceFailureText(_ error: HSError) -> String {
     }
 }
 
+/// The localized message for a service that could not deliver plays.
+///
+/// - Parameters:
+///   - problem: The delivery problem the server stored.
+///   - service: The service's name.
+///   - isWaiting: Whether plays wait for the server's next attempt.
+/// - Returns: The sentence shown in the service's status section.
+func deliveryProblemText(_ problem: DeliveryProblem, service: String, isWaiting: Bool) -> String {
+    switch problem {
+    case .notAnswering:
+        if isWaiting {
+            return String(
+                format: String(
+                    localized: "%@ did not answer the last time plays were sent. The server will try again.",
+                    bundle: #bundle
+                ),
+                service
+            )
+        }
+        return String(
+            format: String(localized: "%@ did not answer the last time plays were sent.", bundle: #bundle),
+            service
+        )
+    case .signInRefused:
+        return String(
+            format: String(
+                localized: "%@ no longer accepts this account. Disconnect, then connect again.",
+                bundle: #bundle
+            ),
+            service
+        )
+    case .notRecognized:
+        return String(
+            format: String(localized: "%@ did not recognize some of your plays.", bundle: #bundle),
+            service
+        )
+    case .badSettings:
+        return String(
+            format: String(
+                localized: "The settings for %@ are not valid. Check them and save again.",
+                bundle: #bundle
+            ),
+            service
+        )
+    case .internalError:
+        return String(
+            format: String(localized: "Something went wrong while plays were sent to %@.", bundle: #bundle),
+            service
+        )
+    case .other(let text):
+        return String(
+            format: String(localized: "%@ reported a problem: %@", bundle: #bundle),
+            service,
+            text
+        )
+    }
+}
+
 extension PasswordModel.FieldMessage {
     /// The localized message a password field shows.
     var text: String {

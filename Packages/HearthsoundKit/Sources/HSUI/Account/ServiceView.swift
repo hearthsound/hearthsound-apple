@@ -136,10 +136,14 @@ struct ServiceView: View {
                 .foregroundStyle(.secondary)
                 .accessibilityIdentifier("service.failed")
             }
-            if let lastError = service.lastError, !lastError.isEmpty {
-                Text(verbatim: lastError)
-                    .foregroundStyle(.red)
-                    .accessibilityIdentifier("service.lastError")
+            if let problem = DeliveryProblem(service.lastError) {
+                Text(verbatim: deliveryProblemText(
+                    problem,
+                    service: service.name,
+                    isWaiting: service.waitingPlays > 0
+                ))
+                .foregroundStyle(.red)
+                .accessibilityIdentifier("service.lastError")
             }
         }
     }

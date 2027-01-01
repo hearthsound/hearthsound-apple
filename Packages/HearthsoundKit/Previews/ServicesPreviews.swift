@@ -205,6 +205,8 @@ enum ServiceScene: String, PreviewScene {
     case browserConnected = "Browser Connected"
     /// A linked service with plays that wait and failed.
     case deliveryError = "Delivery Error"
+    /// A linked service whose plays wait because it did not answer.
+    case notAnswering = "Not Answering"
     /// An hourly schedule.
     case hourly = "Hourly"
     /// A daily schedule where the hour is picked and the minute is drawn by the server.
@@ -227,6 +229,20 @@ enum ServiceScene: String, PreviewScene {
             return SampleServices.browserLinked
         case .deliveryError:
             return SampleServices.failing
+        case .notAnswering:
+            return ConnectedService(
+                slug: "unavailable",
+                name: "Snapshot Fixture",
+                layers: ["scrobble"],
+                linksInBrowser: false,
+                form: SampleServices.tokenForm,
+                isLinked: true,
+                accountName: "fixture-user",
+                config: ["token": .string("[sealed]")],
+                waitingPlays: 17,
+                failedPlays: 14,
+                lastError: "unavailable"
+            )
         case .hourly:
             return SampleServices.linked.withSchedule(SampleServices.hourly)
         case .hourSchedule:
