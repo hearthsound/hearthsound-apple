@@ -163,7 +163,7 @@ final class PreviewWorld {
             cachesDirectory: caches,
             keyName: "Preview",
             isLocalNetworkDenied: { _, _ in denied },
-            networkChanges: AsyncStream { _ in }
+            networkChanges: AsyncStream<NetworkPath> { _ in }
         )
         dependencies.makeTransfers = { _, _, _ in FakeTransfers() }
         return dependencies

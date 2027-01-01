@@ -179,7 +179,8 @@ final class ScreensHarness {
     let accountStore: AccountStore
     let dependencies: AppDependencies
     let denied: Locked<Set<String>>
-    let networkContinuation: AsyncStream<Void>.Continuation
+    let networkContinuation: AsyncStream<NetworkPath>.Continuation
+    let transfers: FakeTransfers
 
     /// Creates a harness around a stub handler.
     init(handler: @escaping @Sendable (StubRequest) -> StubResponse) throws {
@@ -198,8 +199,9 @@ final class ScreensHarness {
         try FileManager.default.createDirectory(at: supportDirectory, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: cachesDirectory, withIntermediateDirectories: true)
         let accountStore = AccountStore(directory: supportDirectory, log: HSLog { _, _ in })
-        let (networkStream, networkContinuation) = AsyncStream<Void>.makeStream()
+        let (networkStream, networkContinuation) = AsyncStream<NetworkPath>.makeStream()
         let denied = Locked<Set<String>>([])
+        let transfers = FakeTransfers()
         var dependencies = AppDependencies(
             engine: engine,
             session: session,
@@ -213,7 +215,7 @@ final class ScreensHarness {
             },
             networkChanges: networkStream
         )
-        dependencies.makeTransfers = { _, _, _ in FakeTransfers() }
+        dependencies.makeTransfers = { _, _, _ in transfers }
 
         self.server = server
         self.trustPolicy = trustPolicy
@@ -230,6 +232,7 @@ final class ScreensHarness {
         self.dependencies = dependencies
         self.denied = denied
         self.networkContinuation = networkContinuation
+        self.transfers = transfers
     }
 
     /// Stops the server, invalidates the client and finishes the network stream.

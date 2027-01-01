@@ -75,6 +75,10 @@ public final class AppModel {
     /// The phone scene became active.
     public func sceneBecameActive() {
         isPhoneActive = true
+        if case .launching = state, !started {
+            start()
+            return
+        }
         forwardActive()
     }
 
@@ -105,6 +109,7 @@ public final class AppModel {
     /// Tells a signed-in session that a screen became active.
     private func forwardActive() {
         if case .signedIn(let session) = state {
+            session.start()
             session.sceneBecameActive()
         }
     }
@@ -116,8 +121,21 @@ public final class AppModel {
         }
     }
 
+    /// Handles a background download session launch: loads the app and waits until its transfers settle.
+    public func finishTransfers() async {
+        start()
+        await loadTask?.value
+        if case .signedIn(let session) = state {
+            await session.downloads.waitUntilDrained()
+        }
+    }
+
     /// Loads the stored accounts, the active key and the session.
     private func load() async {
+        guard await accountStore.isReadable else {
+            started = false
+            return
+        }
         let accounts = await accountStore.load()
         clientName = await accountStore.clientName
         for account in accounts {
@@ -148,7 +166,11 @@ public final class AppModel {
         let session = makeSession(account: active, key: key)
         lastAddress = active.address.absoluteString
         state = .signedIn(session)
-        session.start()
+        if isPhoneActive || isCarConnected {
+            session.start()
+        } else {
+            session.startDownloads()
+        }
     }
 
     #if DEBUG
@@ -231,10 +253,10 @@ public final class AppModel {
         networkTask?.cancel()
         let changes = dependencies.networkChanges
         networkTask = Task { [weak self] in
-            for await _ in changes {
+            for await path in changes {
                 guard let self else { return }
                 if case .signedIn(let session) = self.state {
-                    session.networkChanged()
+                    session.networkChanged(path)
                 }
             }
         }

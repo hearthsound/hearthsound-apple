@@ -50,6 +50,22 @@ package actor AccountStore {
         return loaded.accounts
     }
 
+    /// Whether the accounts file can be read now, or does not exist yet.
+    ///
+    /// False only when the file exists but cannot be read for lack of permission, as on a locked phone before the first unlock.
+    package var isReadable: Bool {
+        let url = fileURL
+        guard FileManager.default.fileExists(atPath: url.path) else { return true }
+        do {
+            _ = try Data(contentsOf: url)
+            return true
+        } catch let error as CocoaError where error.code == .fileReadNoPermission {
+            return false
+        } catch {
+            return true
+        }
+    }
+
     /// The stored accounts.
     package var accounts: [Account] {
         workingState().accounts

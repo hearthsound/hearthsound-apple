@@ -12,6 +12,8 @@ package final class FakeTransfers: DownloadTransferring, @unchecked Sendable {
     private var cancelRecords: [Set<String>] = []
     private var runningJobs: [TransferJob] = []
     private var isInvalidated = false
+    /// Called synchronously when `invalidate` runs.
+    package var onInvalidate: (@Sendable () -> Void)?
 
     /// Creates a fake with no listeners yet.
     package init() {}
@@ -72,10 +74,14 @@ package final class FakeTransfers: DownloadTransferring, @unchecked Sendable {
 
     /// Marks the fake invalidated.
     package func invalidate() async {
-        lock.withLock {
+        let hook = lock.withLock { () -> (@Sendable () -> Void)? in
             isInvalidated = true
             runningJobs = []
+            let current = onInvalidate
+            onInvalidate = nil
+            return current
         }
+        hook?()
     }
 
     /// Emits one event to every listener.

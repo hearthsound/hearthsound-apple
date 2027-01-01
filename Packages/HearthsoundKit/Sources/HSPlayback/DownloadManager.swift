@@ -79,17 +79,17 @@ package struct DownloadSummary: Equatable, Sendable {
 @Observable
 package final class DownloadManager {
     /// Setting key holding a counter raised when the connection is replaced.
-    package static let revisionKey = "downloadRevision"
+    package nonisolated static let revisionKey = "downloadRevision"
     /// Setting key remembering that the downloads folder may hold finished files of a replaced database.
-    package static let recoveryKey = "downloadsToRecover"
+    package nonisolated static let recoveryKey = "downloadsToRecover"
     /// Setting key holding the download quality.
-    package static let qualityKey = "downloadQuality"
+    package nonisolated static let qualityKey = "downloadQuality"
     /// Setting key holding whether downloads may use cellular data.
-    package static let cellularKey = "downloadCellular"
+    package nonisolated static let cellularKey = "downloadCellular"
     /// Setting key holding the download limit in bytes.
-    package static let limitKey = "downloadLimit"
+    package nonisolated static let limitKey = "downloadLimit"
     /// Setting key holding when the daily fetch quota may be tried again, in unix milliseconds.
-    package static let quotaKey = "downloadQuotaAt"
+    package nonisolated static let quotaKey = "downloadQuotaAt"
 
     /// Unfinished songs by song id. Progress changes redraw one row.
     package private(set) var items: [String: DownloadItem] = [:]

@@ -198,6 +198,51 @@ struct SessionTests {
         await session.signOut()
     }
 
+    /// Checks sign-out stops and invalidates the downloads before it deletes the store.
+    @MainActor
+    @Test func signOutWaitsForTransfers() async throws {
+        let harness = try ScreensHarness { _ in
+            json("{}", status: 200)
+        }
+        defer { harness.shutdown() }
+        let account = sampleAccount(address: harness.server.baseURL)
+        _ = try await harness.accountStore.save(account)
+        try harness.secrets.setSecret("hs_key", for: account.id)
+        let session = SessionModel(
+            account: account,
+            key: "hs_key",
+            clientName: "hearthsound-ios-test",
+            dependencies: harness.dependencies,
+            http: harness.client,
+            trustPolicy: harness.trustPolicy,
+            accountStore: harness.accountStore,
+            clock: harness.clock
+        )
+        let song = Song(
+            id: "tr_1",
+            title: "One",
+            artists: [],
+            duration: 30,
+            availability: .local,
+            inLibrary: true,
+            isExplicit: false,
+            hasImage: true
+        )
+        try await session.library.saveDownloadSource(key: "liked", songs: [song])
+        let library = session.library
+        let sawSource = Locked(false)
+        harness.transfers.onInvalidate = {
+            sawSource.set((try? library.downloadSources())?.isEmpty == false)
+        }
+
+        harness.server.stop()
+        await session.signOut()
+
+        #expect(harness.transfers.invalidated)
+        #expect(sawSource.get(), "the downloads were stopped after the store was erased")
+        #expect(harness.transfers.cancels.isEmpty || harness.transfers.invalidated)
+    }
+
     /// Checks sign-out with the server down removes local state and reports the key.
     @MainActor
     @Test func signOutWithServerDown() async throws {
@@ -949,7 +994,7 @@ struct SessionTests {
         #expect(session.showsFetches)
         session.start()
         session.sceneBecameActive()
-        session.networkChanged()
+        session.networkChanged(NetworkPath(isSatisfied: true, isExpensive: false))
         await poll { session.fetches.rows.count == 1 && session.fetches.count == 1 }
         #expect(session.fetches.rows[0].id == "ac_1")
         #expect(session.fetches.rows[0].status == .downloading(percent: 40))

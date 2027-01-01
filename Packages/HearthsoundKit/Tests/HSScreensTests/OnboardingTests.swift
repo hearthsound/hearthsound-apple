@@ -12,6 +12,34 @@ import Testing
 
 @Suite("Onboarding")
 struct OnboardingTests {
+    /// Checks an account file that cannot be read yet keeps the app launching until a scene opens.
+    @MainActor
+    @Test func unreadableAccountFileLeavesLaunching() async throws {
+        let harness = try ScreensHarness(handler: Self.makeHandler())
+        defer { harness.shutdown() }
+        let file = harness.supportDirectory.appendingPathComponent("accounts.json")
+        try Data("{}".utf8).write(to: file)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: file.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path) }
+
+        let model = AppModel(dependencies: harness.dependencies)
+        model.start()
+        try await Task.sleep(for: .milliseconds(200))
+        if case .launching = model.state {
+            // Still launching, as before the first unlock.
+        } else {
+            Issue.record("expected launching while the account file cannot be read")
+        }
+
+        // After the file can be read again, the next active scene loads it.
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path)
+        model.sceneBecameActive()
+        await poll {
+            if case .signedOut = model.state { return true }
+            return false
+        }
+    }
+
     /// Builds the shared stub handler for connect, sign-in and session start.
     private static func makeHandler() -> @Sendable (StubRequest) -> StubResponse {
         { request in

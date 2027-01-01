@@ -10,5 +10,10 @@ struct HearthsoundApp: App {
         WindowGroup {
             RootView()
         }
+        .backgroundTask(.urlSession(matching: { identifier in
+            identifier.hasPrefix("app.hearthsound.downloads.")
+        })) { _ in
+            await AppRuntime.shared.model.finishTransfers()
+        }
     }
 }

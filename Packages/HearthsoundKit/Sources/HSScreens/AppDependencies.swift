@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // AppDependencies: the runtime services the app injects into its models.
 import Foundation
+import HSModel
 import HSPlayback
 import HSStore
 import HSTransport
@@ -24,7 +25,7 @@ public struct AppDependencies {
     /// Reports whether the local network permission was denied for a host and port.
     public let isLocalNetworkDenied: @Sendable (String, Int) async -> Bool
     /// Emits whenever the network path changes.
-    public let networkChanges: AsyncStream<Void>
+    public let networkChanges: AsyncStream<NetworkPath>
     /// Creates the download transfers for one account and downloads folder.
     package var makeTransfers: @Sendable (_ accountID: String, _ directory: URL, _ trustPolicy: TrustPolicy) -> any DownloadTransferring = {
         accountID,
@@ -58,7 +59,7 @@ public struct AppDependencies {
         cachesDirectory: URL,
         keyName: String,
         isLocalNetworkDenied: @escaping @Sendable (String, Int) async -> Bool,
-        networkChanges: AsyncStream<Void>
+        networkChanges: AsyncStream<NetworkPath>
     ) {
         self.engine = engine
         self.session = session

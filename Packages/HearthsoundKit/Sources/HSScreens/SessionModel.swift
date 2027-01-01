@@ -54,6 +54,10 @@ package final class SessionModel {
     package let library: LibraryStore
     /// The songs played before, kept on the phone.
     package let songFiles: SongFiles
+    /// The downloads of this account.
+    package let downloads: DownloadManager
+    /// The ids of every song with a file on the phone, downloaded or kept.
+    package private(set) var onDevice: Set<String> = []
     /// The space kept songs may use, in bytes; zero is Off.
     package private(set) var songCacheLimit: Int64
     /// The space kept songs use now, or nil while it is being counted.
@@ -106,9 +110,13 @@ package final class SessionModel {
     private var refreshTask: Task<Void, Never>?
     private var applyTask: Task<Void, Never>?
     private var entityStatusTask: Task<Void, Never>?
+    private var onDeviceTask: Task<Void, Never>?
     private var refreshPending = false
     private var refreshed = false
     private var started = false
+    private var downloadsStarted = false
+    /// The latest network path the system reported.
+    private var networkPath = NetworkPath(isSatisfied: true, isExpensive: false)
     /// Whether the event stream is connected, so that a change after a read is heard of.
     private var isConnected = false
     /// The content read that waits for the event stream, with its time limit.
@@ -154,8 +162,6 @@ package final class SessionModel {
         let connection = ServerConnection(address: account.address, apiKey: key, clientName: clientName)
         let native = NativeAPI(connection: connection, http: http)
         self.native = native
-        let rest = RestClient(connection: connection, http: http)
-        self.rest = rest
         let mediaDirectory = MediaDirectory(
             accountID: account.id,
             cachesDirectory: dependencies.cachesDirectory
@@ -167,6 +173,8 @@ package final class SessionModel {
             log: log
         )
         self.library = library
+        let rest = Self.makeRest(connection: connection, http: http, library: library)
+        self.rest = rest
         let songFiles = SongFiles(
             accountID: account.id,
             cachesDirectory: dependencies.cachesDirectory,
@@ -176,6 +184,17 @@ package final class SessionModel {
         self.songFiles = songFiles
         self.songCacheLimit = max(0, library.setting(Int64.self, key: SongFiles.limitKey) ?? SongFiles.defaultLimit)
         Task { await songFiles.prepare() }
+        let transfers = dependencies.makeTransfers(account.id, songFiles.downloadsDirectory, trustPolicy)
+        let downloads = DownloadManager(
+            library: library,
+            files: songFiles,
+            transfers: transfers,
+            rest: rest,
+            clock: clock,
+            canDownload: account.canDownload,
+            canAcquire: account.canAcquire
+        )
+        self.downloads = downloads
         let playback = PlaybackController(
             engine: dependencies.engine,
             session: dependencies.session,
@@ -190,6 +209,9 @@ package final class SessionModel {
             clock: clock
         )
         self.playback = playback
+        playback.isWantedDownload = { [weak downloads] songID in
+            downloads?.isWanted(songID) ?? false
+        }
         let stations = StationsModel(playback: playback, clock: clock)
         self.stations = stations
         self.radioPreferences = RadioPreferencesModel(playback: playback, library: library, native: native)
@@ -278,6 +300,9 @@ package final class SessionModel {
         playlists.onUnauthorized = { [weak self] in
             self?.openReauthentication()
         }
+        downloads.onUnauthorized = { [weak self] in
+            self?.openReauthentication()
+        }
         playlists.onChange = { [weak self] change in
             self?.spread(change)
         }
@@ -297,12 +322,30 @@ package final class SessionModel {
                 self.entityStatuses = statuses
             }
         }
+        onDeviceTask = Task { [weak self] in
+            let stream = library.songIDsOnPhone()
+            for await ids in stream {
+                guard !Task.isCancelled, let self else { return }
+                self.onDevice = ids
+            }
+        }
+    }
+
+    /// Builds a REST client for a connection, reading the cellular download setting when it builds a request.
+    private static func makeRest(connection: ServerConnection, http: HTTPClient, library: LibraryStore) -> RestClient {
+        var rest = RestClient(connection: connection, http: http)
+        rest.allowsCellularDownloads = { [library] in
+            library.setting(Bool.self, key: DownloadManager.cellularKey) ?? false
+        }
+        return rest
     }
 
     /// Starts the event stream and refreshes the account and server information.
     package func start() {
         guard !started else { return }
         started = true
+        downloadsStarted = true
+        downloads.connected()
         let events = self.events
         startTask = Task { [weak self] in
             guard let self else { return }
@@ -316,6 +359,13 @@ package final class SessionModel {
             await self?.playback.restoreFromServer()
         }
         readContent(includingRandom: true)
+    }
+
+    /// Starts only the download work, for a background launch without a scene.
+    package func startDownloads() {
+        guard !downloadsStarted else { return }
+        downloadsStarted = true
+        downloads.connected()
     }
 
     /// Whether the Fetches row is shown in Library: a build that can fetch, for an account that may or sees
@@ -511,9 +561,15 @@ package final class SessionModel {
         playback.refreshCurrentSong()
     }
 
-    /// The network path changed: start the events and reconnect at once.
-    package func networkChanged() {
-        sceneBecameActive()
+    /// The network path changed: update the downloads and reconnect when a connection is back.
+    ///
+    /// - Parameter path: The new path.
+    package func networkChanged(_ path: NetworkPath) {
+        networkPath = path
+        downloads.networkChanged(path)
+        if path.isSatisfied {
+            sceneBecameActive()
+        }
     }
 
     /// The scene entered the background: save the queue and position, and stop the events only when idle or failed.
@@ -578,9 +634,13 @@ package final class SessionModel {
         home.stop()
         entityStatusTask?.cancel()
         entityStatusTask = nil
+        onDeviceTask?.cancel()
+        onDeviceTask = nil
+        await downloads.stop()
         await songFiles.removeAll()
         library.erase()
         songCacheUsed = nil
+        onDevice = []
         await events.finishSignals()
         await events.stop()
 
@@ -686,6 +746,7 @@ package final class SessionModel {
             isConnected = true
             startRefresh()
             readContentNow()
+            downloads.connected()
             playback.drainPendingPlays()
             lyrics.reconnected()
             playback.resumeStation()
@@ -708,6 +769,7 @@ package final class SessionModel {
         case .event(let event):
             acquisitions.apply(event)
             fetches.apply(event)
+            downloads.apply(event)
             playback.apply(event)
             search.apply(event)
             searchLists.removeAll { $0.value == nil }
@@ -795,6 +857,8 @@ package final class SessionModel {
         account = updated
         search.canAcquire = user.canAcquire
         playback.canAcquire = user.canAcquire
+        downloads.canAcquire = user.canAcquire
+        downloads.canDownload = user.canDownload
         if let saved = try? await accountStore.save(updated), !isSigningOut {
             account = saved
         }
@@ -871,11 +935,14 @@ package final class SessionModel {
         reauthentication = nil
         refreshed = false
 
+        downloads.canAcquire = user.canAcquire
+        downloads.canDownload = user.canDownload
         let newConnection = ServerConnection(address: account.address, apiKey: key, clientName: clientName)
         let newNative = NativeAPI(connection: newConnection, http: http)
         native = newNative
-        let newRest = RestClient(connection: newConnection, http: http)
+        let newRest = Self.makeRest(connection: newConnection, http: http, library: library)
         rest = newRest
+        downloads.update(rest: newRest)
         sync.update(native: newNative, rest: newRest)
         actions.update(rest: newRest)
         lyrics.updateRest(newRest)
