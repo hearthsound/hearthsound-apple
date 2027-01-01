@@ -50,6 +50,9 @@ package final class ServicesModel {
     private var scheduleTasks: [String: Task<Void, Never>] = [:]
     /// Counts the loads started, so a late answer of an older load changes nothing.
     private var loadCount = 0
+    /// A counter per service, raised when a save, disconnect or confirmed schedule changed it, so a
+    /// list answer read before the change does not put the old state back.
+    private var versions: [String: Int] = [:]
 
     /// Creates the model for one session connection.
     ///
@@ -74,13 +77,16 @@ package final class ServicesModel {
     package func load() async {
         loadCount += 1
         let sequence = loadCount
+        let seen = versions
         do {
             let loaded = try await native.services()
             guard sequence == loadCount else { return }
-            let shown = Set(services.map(\.slug))
             var updated: [ConnectedService] = []
             for service in loaded {
-                if let chosen = pending[service.slug] {
+                if versions[service.slug] != seen[service.slug],
+                   let current = services.first(where: { $0.slug == service.slug }) {
+                    updated.append(current)
+                } else if let chosen = pending[service.slug] {
                     updated.append(service.withSchedule(chosen))
                 } else {
                     updated.append(service)
@@ -94,7 +100,6 @@ package final class ServicesModel {
             loadFailure = nil
             let present = Set(loaded.map(\.slug))
             confirmed = confirmed.filter { present.contains($0.key) }
-            _ = shown
         } catch let error as HSError {
             guard sequence == loadCount, error != .cancelled else { return }
             fail(error)
@@ -119,12 +124,14 @@ package final class ServicesModel {
         let token = scheduleTokens[slug] ?? 0
         do {
             let saved = try await native.saveService(slug: slug, config: config)
-            let kept = (scheduleTokens[slug] ?? 0) != token
             guard let index = services.firstIndex(where: { $0.slug == slug }) else {
                 return .success(saved)
             }
-            if kept, let chosen = services[index].schedule {
+            // A schedule the listener chose and has not seen confirmed yet wins over the answer's.
+            if let chosen = pending[slug] {
                 services[index] = saved.withSchedule(chosen)
+            } else if (scheduleTokens[slug] ?? 0) != token, let shown = services[index].schedule {
+                services[index] = saved.withSchedule(shown)
             } else {
                 services[index] = saved
                 if let schedule = saved.schedule {
@@ -132,6 +139,7 @@ package final class ServicesModel {
                 }
                 scheduleFailures[slug] = nil
             }
+            versions[slug, default: 0] += 1
             return .success(saved)
         } catch let error as HSError {
             if error == .unauthorized {
@@ -210,9 +218,16 @@ package final class ServicesModel {
                 if error == .unauthorized {
                     onUnauthorized?()
                 }
+                if let previous = confirmed[slug],
+                   let index = services.firstIndex(where: { $0.slug == slug }) {
+                    services[index] = services[index].withSchedule(previous)
+                }
                 return error
             }
         } catch {
+            if let previous = confirmed[slug], let index = services.firstIndex(where: { $0.slug == slug }) {
+                services[index] = services[index].withSchedule(previous)
+            }
             return .unreachable
         }
         if let index = services.firstIndex(where: { $0.slug == slug }) {
@@ -222,7 +237,15 @@ package final class ServicesModel {
         pending[slug] = nil
         scheduleFailures[slug] = nil
         scheduleTokens[slug, default: 0] += 1
+        versions[slug, default: 0] += 1
         return nil
+    }
+
+    /// Forgets why the last schedule change of a service failed, when its page closes.
+    ///
+    /// - Parameter slug: The service's instance slug.
+    package func clearScheduleFailure(slug: String) {
+        scheduleFailures[slug] = nil
     }
 
     /// Sends a waiting schedule now, waiting at most `closeTimeout` seconds.
@@ -289,19 +312,27 @@ package final class ServicesModel {
                 hour: chosen.hour,
                 minute: chosen.minute
             )
-            guard scheduleTokens[slug] == token else { return }
+            guard scheduleTokens[slug] == token else {
+                // A newer change owns the screen; an accepted older one still tells what the server has.
+                if pending[slug] == nil, let schedule = saved.schedule {
+                    confirmed[slug] = schedule
+                }
+                return
+            }
             pending[slug] = nil
             if let schedule = saved.schedule {
                 confirmed[slug] = schedule
             }
             scheduleFailures[slug] = nil
             if let index = services.firstIndex(where: { $0.slug == slug }) {
-                let kept = services[index].schedule ?? saved.schedule
-                services[index] = saved.withSchedule(kept)
+                services[index] = saved
             }
+            versions[slug, default: 0] += 1
         } catch let error as HSError {
-            guard scheduleTokens[slug] == token else { return }
+            guard scheduleTokens[slug] == token, error != .cancelled else { return }
             refused(slug: slug, error: error)
+        } catch is CancellationError {
+            return
         } catch {
             guard scheduleTokens[slug] == token else { return }
             refused(slug: slug, error: .unreachable)

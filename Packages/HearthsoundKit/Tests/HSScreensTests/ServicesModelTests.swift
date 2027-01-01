@@ -268,6 +268,77 @@ struct ServicesModelTests {
         #expect(schedule.hour == 6)
     }
 
+    /// A save answered while a schedule waits keeps the chosen schedule, which then goes out.
+    @Test func saveWhileAScheduleWaitsKeepsTheChosenSchedule() async throws {
+        let server = StubServer { request in
+            if request.method == "GET" {
+                return answer(providerJSON())
+            }
+            if request.path.hasSuffix("/playlist-schedule") {
+                return answer(serviceJSON(frequency: "weekly", time: "06:00"))
+            }
+            return answer(serviceJSON(frequency: "daily", time: "04:00"))
+        }
+        defer { server.stop() }
+        let client = HTTPClient(log: HSLog { _, _ in })
+        defer { client.invalidate() }
+        let clock = ManualClock()
+        let model = makeModel(server: server, client: client, clock: clock)
+        await model.load()
+
+        model.setSchedule(slug: "fixdisc", frequency: .weekly, hour: 6, minute: 0)
+        let result = await model.save(slug: "fixdisc", config: ["token": .string("good")])
+        guard case .success = result else {
+            Issue.record("saving a configuration failed")
+            return
+        }
+        #expect(model.services.first?.schedule?.frequency == .weekly, "the save answer replaced the waiting schedule")
+        await settle()
+        clock.advance(by: .seconds(0.6))
+        await poll { server.requests.contains { $0.path.hasSuffix("/playlist-schedule") } }
+        try? await Task.sleep(for: .milliseconds(150))
+        let schedule = try #require(model.services.first?.schedule)
+        #expect(schedule.frequency == .weekly)
+        #expect(schedule.hour == 6)
+    }
+
+    /// A list answer read before a disconnect does not bring the linked service back.
+    @Test func lateListAnswerDoesNotUndoADisconnect() async throws {
+        let releaseLoad = Locked(false)
+        let loads = Locked(0)
+        let server = StubServer { request in
+            if request.method == "GET" {
+                let number = loads.update { value -> Int in
+                    value += 1
+                    return value
+                }
+                if number == 2 {
+                    while !releaseLoad.get() {
+                        Thread.sleep(forTimeInterval: 0.01)
+                    }
+                }
+                return answer(providerJSON())
+            }
+            return StubResponse(status: 204, headers: [:], body: .data(Data()))
+        }
+        defer {
+            releaseLoad.set(true)
+            server.stop()
+        }
+        let client = HTTPClient(log: HSLog { _, _ in })
+        defer { client.invalidate() }
+        let model = makeModel(server: server, client: client, clock: ManualClock())
+        await model.load()
+        let slow = Task { await model.load() }
+        await poll { loads.get() == 2 }
+        let error = await model.disconnect(slug: "fixdisc")
+        #expect(error == nil)
+        #expect(model.services.first?.isLinked == false)
+        releaseLoad.set(true)
+        await slow.value
+        #expect(model.services.first?.isLinked == false, "a slow list answer brought the linked service back")
+    }
+
     /// Closing the session sends a waiting schedule at once.
     @Test func closingSendsAWaitingSchedule() async throws {
         let server = StubServer { request in

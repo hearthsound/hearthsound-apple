@@ -343,6 +343,50 @@ struct ServiceFormTests {
         #expect(!text.contains("5.0"), "a whole number went out as 5.0")
     }
 
+    /// A control after a group is not inside the group's section.
+    @Test func controlAfterAGroupStaysOutsideIt() throws {
+        let schema = try json("""
+        {"type":"object","properties":{"a":{"type":"string"},"b":{"type":"string"},"c":{"type":"string"}}}
+        """)
+        let uiSchema = try json("""
+        {"type":"VerticalLayout","elements":[\
+        {"type":"Group","label":"Grouped","elements":[{"type":"Control","scope":"#/properties/a"}]},\
+        {"type":"Control","scope":"#/properties/b"},\
+        {"type":"Control","scope":"#/properties/c"}]}
+        """)
+        let form = try #require(ServiceForm(schema: schema, uiSchema: uiSchema))
+        #expect(form.groups.map(\.label) == ["Grouped", nil])
+        #expect(form.groups.first?.items.count == 1)
+        #expect(form.groups.last?.items.count == 2)
+    }
+
+    /// A UI schema of JSON null generates the form from the schema.
+    @Test func nullUISchemaGeneratesTheForm() throws {
+        let schema = try json("""
+        {"type":"object","properties":{"token":{"type":"string","writeOnly":true,"title":"Token"}},\
+        "required":["token"]}
+        """)
+        let form = try #require(ServiceForm(schema: schema, uiSchema: .null))
+        #expect(form.fields.map(\.label) == ["Token"])
+    }
+
+    /// A default of a nested field is sent when its parent object is missing.
+    @Test func nestedDefaultSentWhenParentIsMissing() throws {
+        let schema = try json("""
+        {"type":"object","properties":{\
+        "server":{"type":"object","properties":{"port":{"type":"integer","default":8080}},\
+        "required":["port"]}},"required":["server"]}
+        """)
+        let uiSchema = try json("""
+        {"type":"VerticalLayout","elements":[\
+        {"type":"Control","scope":"#/properties/server/properties/port"}]}
+        """)
+        let form = try #require(ServiceForm(schema: schema, uiSchema: uiSchema))
+        let draft = ServiceDraft(form: form, config: [:], isLinked: false)
+        #expect(draft.canSave)
+        #expect(draft.config["server"] == .object(["port": .number(8080)]))
+    }
+
     /// A schedule reads its time, its allowed frequencies and its precision, and writes its time back.
     @Test func scheduleTimes() throws {
         let hourly = try #require(PlaylistSchedule(json: try json("""

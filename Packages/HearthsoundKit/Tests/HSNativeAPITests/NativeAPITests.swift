@@ -729,6 +729,10 @@ struct NativeAPITests {
       "allowedFrequencies":["hourly","daily","weekly","monthly","yearly"],"timePrecision":"hour"}},\
       {"slug":"lastfm","displayName":"Last.fm","pluginId":"com.example.lastfm","layers":["scrobble"],\
       "linkMethod":"browser","userConfig":null,"linked":false,"pendingScrobbles":0,"failedScrobbles":0},\
+      {"slug":"nofields","displayName":"No UI","pluginId":"com.example.noui","layers":["scrobble"],\
+      "linkMethod":"config","userConfig":{"schema":{"type":"object",\
+      "properties":{"token":{"type":"string","title":"Token"}},"required":["token"]},"uiSchema":null},\
+      "linked":false,"pendingScrobbles":0,"failedScrobbles":0},\
       {"displayName":"No slug","linked":false,"pendingScrobbles":0,"failedScrobbles":0}\
     ]}
     """
@@ -752,7 +756,7 @@ struct NativeAPITests {
         let api = NativeAPI(connection: connection, http: client)
 
         let services = try await api.services()
-        #expect(services.map(\.slug) == ["fixdisc", "lastfm"])
+        #expect(services.map(\.slug) == ["fixdisc", "lastfm", "nofields"])
         let fixture = try #require(services.first)
         #expect(fixture.name == "Scrobble fixture")
         #expect(fixture.layers == ["discovery", "scrobble"])
@@ -775,12 +779,15 @@ struct NativeAPITests {
         #expect(!schedule.picksMinute)
         #expect(schedule.allowed == ScheduleFrequency.allCases)
 
-        let browser = try #require(services.last)
+        let browser = try #require(services.dropFirst().first)
         #expect(browser.linksInBrowser)
         #expect(browser.form == nil)
         #expect(!browser.isLinked)
         #expect(browser.schedule == nil)
         #expect(browser.config.isEmpty)
+
+        let generated = try #require(services.last)
+        #expect(generated.form?.fields.map(\.label) == ["Token"])
         let request = try #require(server.requests.first)
         #expect(request.method == "GET")
         #expect(request.path == "/api/v1/me/providers")

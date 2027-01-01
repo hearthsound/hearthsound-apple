@@ -141,11 +141,14 @@ package struct ServiceForm: Hashable, Sendable {
                     walk(child)
                 }
             case "Group":
+                let outer = sectionLabel
                 closeSection()
                 sectionLabel = node["label"]?.string
                 for child in node["elements"]?.array ?? [] {
                     walk(child)
                 }
+                closeSection()
+                sectionLabel = outer
             case "Label":
                 if let text = node["text"]?.string, !text.isEmpty {
                     items.append(.label(text))
@@ -168,7 +171,7 @@ package struct ServiceForm: Hashable, Sendable {
             }
         }
 
-        if let uiSchema {
+        if let uiSchema, uiSchema != .null {
             walk(uiSchema)
             closeSection()
         } else {
@@ -238,7 +241,13 @@ package struct ServiceForm: Hashable, Sendable {
     /// - Returns: The kind of field, or `.unsupported` for a value the form does not edit.
     private static func kind(of schema: [String: JSONValue]) -> Kind {
         let isWriteOnly = schema["writeOnly"]?.bool == true
-        let type = schema["type"]?.string
+        let type: String?
+        if let name = schema["type"]?.string {
+            type = name
+        } else {
+            // A nullable type such as ["string", "null"] is its other type.
+            type = schema["type"]?.array?.compactMap(\.string).first { $0 != "null" }
+        }
         if isWriteOnly, type != "string" {
             return .unsupported
         }
@@ -495,6 +504,7 @@ package struct ServiceDraft: Hashable, Sendable {
         for field in form.fields {
             switch field.kind {
             case .unsupported:
+                if field.isRequired, value(for: field) == nil { return false }
                 continue
             case .integer(let minimum, let maximum):
                 let trimmed = text(for: field).trimmingCharacters(in: .whitespaces)
@@ -537,9 +547,30 @@ package struct ServiceDraft: Hashable, Sendable {
             } else if field.isRequired, case .toggle = field.kind,
                       storedValue(field) == nil, field.defaultValue == nil {
                 Self.set(.bool(flag(for: field)), at: field.path, in: &result)
+            } else if field.defaultValue != nil, storedValue(field) == nil, field.path.count > 1,
+                      !hasParent(of: field.path, in: stored),
+                      let value = value(for: field) {
+                // The server fills defaults into an object that exists; a missing one is sent whole.
+                Self.set(value, at: field.path, in: &result)
             }
         }
         return result
+    }
+
+    /// Whether the object that holds a path exists in a configuration.
+    ///
+    /// - Parameters:
+    ///   - path: The property names from the top.
+    ///   - root: The stored configuration.
+    /// - Returns: True when every object above the last name is there.
+    private func hasParent(of path: [String], in root: [String: JSONValue]) -> Bool {
+        guard path.count > 1 else { return true }
+        var node = JSONValue.object(root)
+        for name in path.dropLast() {
+            guard case .object(let object) = node, let next = object[name] else { return false }
+            node = next
+        }
+        return true
     }
 
     /// The value the server stored at a field's path.
@@ -613,10 +644,6 @@ package struct ServiceDraft: Hashable, Sendable {
         }
         guard var child = root[first]?.object else { return }
         remove(at: Array(path.dropFirst()), in: &child)
-        if child.isEmpty {
-            root.removeValue(forKey: first)
-        } else {
-            root[first] = .object(child)
-        }
+        root[first] = .object(child)
     }
 }
