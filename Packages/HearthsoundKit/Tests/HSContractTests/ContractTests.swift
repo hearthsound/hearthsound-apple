@@ -345,7 +345,7 @@ struct ContractTests {
         }
 
         // Revoking the key invalidates it.
-        try await native.revokeKey(id: keyID)
+        try await native.revokeCredential(.apiKey, id: keyID)
         do {
             _ = try await native.session()
             Issue.record("revoked key was still accepted")

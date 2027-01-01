@@ -1679,4 +1679,58 @@ struct SessionTests {
         #expect(try aliveHarness.secrets.secret(for: aliveSession.account.id) == "hs_key")
     }
 
+    /// The account's own key is recognized by its id and by the prefix of the key in use.
+    @MainActor
+    @Test func ownKeyIsRecognizedByIdAndPrefix() async throws {
+        let plan = Locked(PasswordPlan())
+        let harness = try ScreensHarness(handler: passwordHandler(plan))
+        defer { harness.shutdown() }
+        let session = try await makeStartedSession(harness)
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+        #expect(session.isOwnKey(Credential(id: "ak_old", name: "By id", prefix: "hs_other", createdAt: now)))
+        #expect(session.isOwnKey(Credential(id: "ak_other", name: "By prefix", prefix: "hs_k", createdAt: now)))
+        #expect(!session.isOwnKey(Credential(id: "ak_other", name: "Empty prefix", prefix: "", createdAt: now)))
+        #expect(!session.isOwnKey(Credential(id: "ak_other", name: "App password", createdAt: now)))
+        #expect(!session.isOwnKey(Credential(id: "ak_other", name: "Other key", prefix: "hs_zzzzzzzz", createdAt: now)))
+    }
+
+    /// The credentials page asks with the session's key, and a refused key opens Sign In.
+    @MainActor
+    @Test func credentialsModelUsesTheSessionKey() async throws {
+        let plan = Locked(PasswordPlan())
+        let base = passwordHandler(plan)
+        let serverError = Locked(false)
+        let harness = try ScreensHarness(handler: { request in
+            if request.path == "/api/v1/me/api-keys" {
+                if serverError.get() {
+                    return json(
+                        #"{"type":"https://hearthsound.app/problems/unauthenticated","title":"Unauthenticated","status":401,"code":"unauthenticated"}"#,
+                        status: 401,
+                        headers: ["Content-Type": "application/problem+json"]
+                    )
+                }
+                return json(
+                    #"[{"id":"ak_1","name":"This device","prefix":"hs_k","createdAt":1798792346634}]"#
+                )
+            }
+            return base(request)
+        })
+        defer { harness.shutdown() }
+        let session = try await makeStartedSession(harness)
+
+        let model = session.credentialsModel(.apiKey)
+        await model.load()
+        #expect(model.phase == .loaded)
+        #expect(model.credentials.map(\.id) == ["ak_1"])
+        let listed = harness.server.requests.last { $0.path == "/api/v1/me/api-keys" }
+        #expect(listed?.header("authorization") == "Bearer hs_key")
+        #expect(model.credentials.first.map(session.isOwnKey) == true)
+
+        serverError.set(true)
+        await model.load()
+        await poll { session.reauthentication != nil }
+        #expect(session.reauthentication != nil, "a 401 of the credentials page did not open Sign In")
+    }
+
 }

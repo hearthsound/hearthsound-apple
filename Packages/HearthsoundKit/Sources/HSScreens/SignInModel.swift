@@ -101,7 +101,7 @@ package final class SignInModel {
         let connection = ServerConnection(address: address, apiKey: key, clientName: clientName)
         let api = NativeAPI(connection: connection, http: http)
         Task {
-            try? await api.revokeKey(id: keyID)
+            try? await api.revokeCredential(.apiKey, id: keyID)
         }
     }
 

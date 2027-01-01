@@ -442,7 +442,7 @@ public final class AppModel {
     ///   - key: The new API key.
     private func revokeKey(_ keyID: String, account: Account, key: String) async {
         let connection = ServerConnection(address: account.address, apiKey: key, clientName: clientName)
-        _ = try? await NativeAPI(connection: connection, http: http).revokeKey(id: keyID)
+        _ = try? await NativeAPI(connection: connection, http: http).revokeCredential(.apiKey, id: keyID)
     }
 
     /// Watches the injected network change stream and forwards changes to the session.

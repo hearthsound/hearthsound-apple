@@ -310,33 +310,61 @@ package struct NativeAPI: Sendable {
         }
     }
 
-    /// Revokes this device's API key.
+    /// Lists the account's active credentials of one kind, newest first.
     ///
-    /// - Parameter id: The key's client id (`ak_...`).
-    package func revokeKey(id: String) async throws {
+    /// - Parameter kind: Whether to list API keys or app passwords.
+    /// - Returns: The credentials, without their secrets.
+    /// - Throws: `HSError` when the request fails.
+    package func credentials(_ kind: CredentialKind) async throws -> [Credential] {
         let context = NativeCallContext()
         do {
-            let output = try await NativeCallContextKey.$current.withValue(context) {
-                try await client.revokeApiKey(.init(path: .init(id: id)))
-            }
-            switch output {
-            case .noContent:
-                return
-            case .notFound(let response):
-                let problem = try? response.body.applicationProblemJson
-                throw NativeProblemMapping.error(
-                    status: 404,
-                    code: problem?.code,
-                    detail: problem?.detail,
-                    retryAfter: context.retryAfter
-                )
-            case .undocumented(let statusCode, let payload):
-                let error = await NativeProblemMapping.error(
-                    status: statusCode,
-                    payload: payload,
-                    retryAfter: context.retryAfter
-                )
-                throw error
+            switch kind {
+            case .apiKey:
+                let output = try await NativeCallContextKey.$current.withValue(context) {
+                    try await client.listApiKeys(.init())
+                }
+                switch output {
+                case .ok(let response):
+                    return try response.body.json.map(Self.credential(from:))
+                case .unauthorized(let response):
+                    let problem = try? response.body.applicationProblemJson
+                    throw NativeProblemMapping.error(
+                        status: 401,
+                        code: problem?.code,
+                        detail: problem?.detail,
+                        retryAfter: context.retryAfter
+                    )
+                case .undocumented(let statusCode, let payload):
+                    let error = await NativeProblemMapping.error(
+                        status: statusCode,
+                        payload: payload,
+                        retryAfter: context.retryAfter
+                    )
+                    throw error
+                }
+            case .appPassword:
+                let output = try await NativeCallContextKey.$current.withValue(context) {
+                    try await client.listAppPasswords(.init())
+                }
+                switch output {
+                case .ok(let response):
+                    return try response.body.json.map(Self.credential(from:))
+                case .unauthorized(let response):
+                    let problem = try? response.body.applicationProblemJson
+                    throw NativeProblemMapping.error(
+                        status: 401,
+                        code: problem?.code,
+                        detail: problem?.detail,
+                        retryAfter: context.retryAfter
+                    )
+                case .undocumented(let statusCode, let payload):
+                    let error = await NativeProblemMapping.error(
+                        status: statusCode,
+                        payload: payload,
+                        retryAfter: context.retryAfter
+                    )
+                    throw error
+                }
             }
         } catch let error as HSError {
             throw error
@@ -344,6 +372,193 @@ package struct NativeAPI: Sendable {
             if let error = NativeErrorUnwrap.hsError(from: error) { throw error }
             throw HSError.decoding
         }
+    }
+
+    /// Creates a credential of one kind, under a name the listener chose.
+    ///
+    /// The answer carries the secret; the server never shows it again.
+    ///
+    /// - Parameters:
+    ///   - kind: Whether to create an API key or an app password.
+    ///   - name: What the credential is for, checked by the server.
+    /// - Returns: The new credential and its secret.
+    /// - Throws: `HSError` when the request fails, `.invalid` for a refused name.
+    package func createCredential(
+        _ kind: CredentialKind,
+        name: String
+    ) async throws -> CreatedCredential {
+        let context = NativeCallContext()
+        do {
+            switch kind {
+            case .apiKey:
+                let output = try await NativeCallContextKey.$current.withValue(context) {
+                    try await client.createApiKey(body: .json(.init(name: name)))
+                }
+                switch output {
+                case .created(let response):
+                    let created = try response.body.json
+                    return CreatedCredential(
+                        credential: Self.credential(from: created.value1),
+                        secret: created.value2.secret
+                    )
+                case .badRequest(let response):
+                    let problem = try? response.body.applicationProblemJson
+                    throw NativeProblemMapping.error(
+                        status: 400,
+                        code: problem?.code,
+                        detail: problem?.detail,
+                        retryAfter: context.retryAfter
+                    )
+                case .unauthorized(let response):
+                    let problem = try? response.body.applicationProblemJson
+                    throw NativeProblemMapping.error(
+                        status: 401,
+                        code: problem?.code,
+                        detail: problem?.detail,
+                        retryAfter: context.retryAfter
+                    )
+                case .undocumented(let statusCode, let payload):
+                    let error = await NativeProblemMapping.error(
+                        status: statusCode,
+                        payload: payload,
+                        retryAfter: context.retryAfter
+                    )
+                    throw error
+                }
+            case .appPassword:
+                let output = try await NativeCallContextKey.$current.withValue(context) {
+                    try await client.createAppPassword(body: .json(.init(name: name)))
+                }
+                switch output {
+                case .created(let response):
+                    let created = try response.body.json
+                    return CreatedCredential(
+                        credential: Self.credential(from: created.value1),
+                        secret: created.value2.secret
+                    )
+                case .badRequest(let response):
+                    let problem = try? response.body.applicationProblemJson
+                    throw NativeProblemMapping.error(
+                        status: 400,
+                        code: problem?.code,
+                        detail: problem?.detail,
+                        retryAfter: context.retryAfter
+                    )
+                case .unauthorized(let response):
+                    let problem = try? response.body.applicationProblemJson
+                    throw NativeProblemMapping.error(
+                        status: 401,
+                        code: problem?.code,
+                        detail: problem?.detail,
+                        retryAfter: context.retryAfter
+                    )
+                case .undocumented(let statusCode, let payload):
+                    let error = await NativeProblemMapping.error(
+                        status: statusCode,
+                        payload: payload,
+                        retryAfter: context.retryAfter
+                    )
+                    throw error
+                }
+            }
+        } catch let error as HSError {
+            throw error
+        } catch {
+            if let error = NativeErrorUnwrap.hsError(from: error) { throw error }
+            throw HSError.decoding
+        }
+    }
+
+    /// Revokes one credential of the account.
+    ///
+    /// - Parameters:
+    ///   - kind: Whether to revoke an API key or an app password.
+    ///   - id: The credential's client id (`ak_...` or `ap_...`).
+    /// - Throws: `HSError` when the request fails, `.notFound` for a credential the account no longer has.
+    package func revokeCredential(_ kind: CredentialKind, id: String) async throws {
+        let context = NativeCallContext()
+        do {
+            switch kind {
+            case .apiKey:
+                let output = try await NativeCallContextKey.$current.withValue(context) {
+                    try await client.revokeApiKey(.init(path: .init(id: id)))
+                }
+                switch output {
+                case .noContent:
+                    return
+                case .notFound(let response):
+                    let problem = try? response.body.applicationProblemJson
+                    throw NativeProblemMapping.error(
+                        status: 404,
+                        code: problem?.code,
+                        detail: problem?.detail,
+                        retryAfter: context.retryAfter
+                    )
+                case .undocumented(let statusCode, let payload):
+                    let error = await NativeProblemMapping.error(
+                        status: statusCode,
+                        payload: payload,
+                        retryAfter: context.retryAfter
+                    )
+                    throw error
+                }
+            case .appPassword:
+                let output = try await NativeCallContextKey.$current.withValue(context) {
+                    try await client.revokeAppPassword(.init(path: .init(id: id)))
+                }
+                switch output {
+                case .noContent:
+                    return
+                case .notFound(let response):
+                    let problem = try? response.body.applicationProblemJson
+                    throw NativeProblemMapping.error(
+                        status: 404,
+                        code: problem?.code,
+                        detail: problem?.detail,
+                        retryAfter: context.retryAfter
+                    )
+                case .undocumented(let statusCode, let payload):
+                    let error = await NativeProblemMapping.error(
+                        status: statusCode,
+                        payload: payload,
+                        retryAfter: context.retryAfter
+                    )
+                    throw error
+                }
+            }
+        } catch let error as HSError {
+            throw error
+        } catch {
+            if let error = NativeErrorUnwrap.hsError(from: error) { throw error }
+            throw HSError.decoding
+        }
+    }
+
+    /// Maps an API key as the server lists it.
+    ///
+    /// - Parameter key: The generated key view.
+    /// - Returns: The credential, with its prefix and dates.
+    static func credential(from key: Components.Schemas.ApiKeyView) -> Credential {
+        Credential(
+            id: key.id,
+            name: key.name,
+            prefix: key.prefix,
+            createdAt: Date(timeIntervalSince1970: Double(key.createdAt) / 1000),
+            lastUsedAt: key.lastUsedAt.map { Date(timeIntervalSince1970: Double($0) / 1000) }
+        )
+    }
+
+    /// Maps an app password as the server lists it.
+    ///
+    /// - Parameter password: The generated app password view.
+    /// - Returns: The credential, which has no prefix.
+    static func credential(from password: Components.Schemas.AppPasswordView) -> Credential {
+        Credential(
+            id: password.id,
+            name: password.name,
+            createdAt: Date(timeIntervalSince1970: Double(password.createdAt) / 1000),
+            lastUsedAt: password.lastUsedAt.map { Date(timeIntervalSince1970: Double($0) / 1000) }
+        )
     }
 
     /// Queues one collection and maps its items to songs.

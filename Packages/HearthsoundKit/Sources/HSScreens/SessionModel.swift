@@ -1232,6 +1232,49 @@ package final class SessionModel {
         reauthentication = nil
     }
 
+    /// Creates the model of the API Keys or App Passwords page for this session.
+    ///
+    /// The model asks for the session's current client and key at each request, so a page that stays
+    /// open while the key changes goes on with the new one.
+    ///
+    /// - Parameter kind: Whether the page lists API keys or app passwords.
+    /// - Returns: The page's model.
+    package func credentialsModel(_ kind: CredentialKind) -> CredentialsModel {
+        CredentialsModel(
+            kind: kind,
+            list: { [weak self] in
+                guard let self else { throw HSError.cancelled }
+                return try await self.native.credentials(kind)
+            },
+            create: { [weak self] name in
+                guard let self else { throw HSError.cancelled }
+                return try await self.native.createCredential(kind, name: name)
+            },
+            revoke: { [weak self] id in
+                guard let self else { return }
+                try await self.native.revokeCredential(kind, id: id)
+            },
+            onUnauthorized: { [weak self] in
+                self?.openReauthentication()
+            }
+        )
+    }
+
+    /// Whether a credential is the key this device is signed in with.
+    ///
+    /// The key's id is compared first; a key whose id is unknown is recognized by the prefix of the key
+    /// in use. An empty prefix matches nothing.
+    ///
+    /// - Parameter credential: The credential to check.
+    /// - Returns: True when the credential is this device's own key.
+    package func isOwnKey(_ credential: Credential) -> Bool {
+        if let keyID = account.keyID, credential.id == keyID {
+            return true
+        }
+        guard let prefix = credential.prefix, !prefix.isEmpty else { return false }
+        return apiKey.hasPrefix(prefix)
+    }
+
     /// Signs out: stops playback, revokes the key, and removes the key, account and media.
     ///
     /// Revoking the key is best effort; a failure does not block sign-out and
@@ -1263,7 +1306,7 @@ package final class SessionModel {
         var notice: StatusMessage?
         if let keyID, !keyID.isEmpty {
             do {
-                try await native.revokeKey(id: keyID)
+                try await native.revokeCredential(.apiKey, id: keyID)
             } catch let error as HSError {
                 if error != .unauthorized && error != .notFound {
                     notice = .keyNotRevoked(keyName: keyName)
@@ -1677,7 +1720,7 @@ package final class SessionModel {
             }
             // The Keychain refused the new key: revoke it and ask to sign in again.
             let connection = ServerConnection(address: account.address, apiKey: result.key, clientName: clientName)
-            try? await NativeAPI(connection: connection, http: http).revokeKey(id: result.keyID)
+            try? await NativeAPI(connection: connection, http: http).revokeCredential(.apiKey, id: result.keyID)
             if !isSigningOut {
                 requireReauthentication()
             }

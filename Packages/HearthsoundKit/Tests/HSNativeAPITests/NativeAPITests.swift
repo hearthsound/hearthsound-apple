@@ -511,17 +511,60 @@ struct NativeAPITests {
         #expect(first.header("authorization") == "Bearer k")
     }
 
-    /// Checks key revocation maps 204 and 404.
-    @Test func revokeKey() async throws {
+    /// The answer the test server gave for the account's API keys.
+    private static let apiKeyListJSON = """
+    [{"id":"ak_01mb861z0aev5ar4r4chhwam0q","name":"test","prefix":"hs_fvwbfqtg",\
+    "createdAt":1798792346634,"lastUsedAt":1798801543033}]
+    """
+
+    /// The answer the test server gave for the account's app passwords.
+    private static let appPasswordListJSON = """
+    [{"id":"ap_01mb8f7qweesbbrpbfk1r1dm2v","name":"Probe app","createdAt":1798801973134}]
+    """
+
+    /// The answer the test server gave for a new API key.
+    private static let createdApiKeyJSON = """
+    {"id":"ak_01mb8etkw4ewfvar1ck0vs3yz1","name":"Probe key","prefix":"hs_ypzonzdc",\
+    "createdAt":1798801543044,"secret":"hs_ypzonzdc2jptnckz3xsqjgnwhadqrhv7erp6yqw4fddwvkmn57qa"}
+    """
+
+    /// The answer the test server gave for a new app password.
+    private static let createdAppPasswordJSON = """
+    {"id":"ap_01mb8f7qweesbbrpbfk1r1dm2v","name":"Probe app","createdAt":1798801973134,\
+    "secret":"95s3g448snxm64reh9bw"}
+    """
+
+    /// The problem the test server gave for an empty credential name.
+    private static let invalidNameProblem = """
+    {"type":"https://hearthsound.app/problems/invalid-request","title":"Invalid request",\
+    "status":400,"code":"invalid-request","detail":"A credential name must not be empty."}
+    """
+
+    /// The problem the test server gave for revoking a key that is gone.
+    private static let notFoundProblem = """
+    {"type":"https://hearthsound.app/problems/not-found","title":"Not found",\
+    "status":404,"code":"not-found","detail":"The caller has no such active API key."}
+    """
+
+    /// Checks the credential lists map the server's bodies and send the bearer key.
+    @Test func credentialLists() async throws {
         let server = StubServer { request in
-            if request.path == "/api/v1/me/api-keys/ak_1" {
-                return StubResponse(status: 204, headers: [:], body: .data(Data()))
+            switch request.path {
+            case "/api/v1/me/api-keys":
+                return StubResponse.data(
+                    jsonData(Self.apiKeyListJSON),
+                    status: 200,
+                    headers: ["Content-Type": "application/json"]
+                )
+            case "/api/v1/me/app-passwords":
+                return StubResponse.data(
+                    jsonData(Self.appPasswordListJSON),
+                    status: 200,
+                    headers: ["Content-Type": "application/json"]
+                )
+            default:
+                return StubResponse.data(Data(), status: 404)
             }
-            return StubResponse.data(
-                jsonData(#"{"type":"https://hearthsound.app/problems/not-found","title":"Not found","status":404,"code":"not-found"}"#),
-                status: 404,
-                headers: ["Content-Type": "application/problem+json"]
-            )
         }
         defer { server.stop() }
         let client = HTTPClient(log: quietLog())
@@ -529,16 +572,146 @@ struct NativeAPITests {
         let connection = ServerConnection(address: server.baseURL, apiKey: "k", clientName: "c")
         let api = NativeAPI(connection: connection, http: client)
 
-        try await api.revokeKey(id: "ak_1")
+        let keys = try await api.credentials(.apiKey)
+        #expect(keys == [
+            Credential(
+                id: "ak_01mb861z0aev5ar4r4chhwam0q",
+                name: "test",
+                prefix: "hs_fvwbfqtg",
+                createdAt: Date(timeIntervalSince1970: 1_798_792_346.634),
+                lastUsedAt: Date(timeIntervalSince1970: 1_798_801_543.033)
+            ),
+        ])
+        let passwords = try await api.credentials(.appPassword)
+        #expect(passwords == [
+            Credential(
+                id: "ap_01mb8f7qweesbbrpbfk1r1dm2v",
+                name: "Probe app",
+                createdAt: Date(timeIntervalSince1970: 1_798_801_973.134)
+            ),
+        ])
+        #expect(server.requests.map(\.path) == ["/api/v1/me/api-keys", "/api/v1/me/app-passwords"])
+        #expect(server.requests.map(\.method) == ["GET", "GET"])
+        #expect(server.requests.allSatisfy { $0.header("authorization") == "Bearer k" })
+    }
+
+    /// Checks creating a credential maps the secret and the refused name.
+    @Test func createCredential() async throws {
+        let server = StubServer { request in
+            if request.path == "/api/v1/me/api-keys", request.method == "POST" {
+                return StubResponse.data(
+                    jsonData(Self.createdApiKeyJSON),
+                    status: 201,
+                    headers: ["Content-Type": "application/json"]
+                )
+            }
+            if request.path == "/api/v1/me/app-passwords", request.method == "POST" {
+                let sent = try? JSONSerialization.jsonObject(with: request.body) as? [String: Any]
+                if (sent?["name"] as? String) == "" {
+                    return StubResponse.data(
+                        jsonData(Self.invalidNameProblem),
+                        status: 400,
+                        headers: ["Content-Type": "application/problem+json"]
+                    )
+                }
+                return StubResponse.data(
+                    jsonData(Self.createdAppPasswordJSON),
+                    status: 201,
+                    headers: ["Content-Type": "application/json"]
+                )
+            }
+            return StubResponse.data(Data(), status: 404)
+        }
+        defer { server.stop() }
+        let client = HTTPClient(log: quietLog())
+        defer { client.invalidate() }
+        let connection = ServerConnection(address: server.baseURL, apiKey: "k", clientName: "c")
+        let api = NativeAPI(connection: connection, http: client)
+
+        let key = try await api.createCredential(.apiKey, name: "Probe key")
+        #expect(key.secret == "hs_ypzonzdc2jptnckz3xsqjgnwhadqrhv7erp6yqw4fddwvkmn57qa")
+        #expect(key.credential == Credential(
+            id: "ak_01mb8etkw4ewfvar1ck0vs3yz1",
+            name: "Probe key",
+            prefix: "hs_ypzonzdc",
+            createdAt: Date(timeIntervalSince1970: 1_798_801_543.044)
+        ))
+        let password = try await api.createCredential(.appPassword, name: "Probe app")
+        #expect(password.secret == "95s3g448snxm64reh9bw")
+        #expect(password.credential == Credential(
+            id: "ap_01mb8f7qweesbbrpbfk1r1dm2v",
+            name: "Probe app",
+            createdAt: Date(timeIntervalSince1970: 1_798_801_973.134)
+        ))
+
         var caught: HSError?
         do {
-            try await api.revokeKey(id: "ak_missing")
+            _ = try await api.createCredential(.appPassword, name: "")
+        } catch let error as HSError {
+            caught = error
+        }
+        #expect(caught == .invalid(detail: "A credential name must not be empty."))
+        #expect(server.requests.map(\.path) == [
+            "/api/v1/me/api-keys",
+            "/api/v1/me/app-passwords",
+            "/api/v1/me/app-passwords",
+        ])
+        let createdBody = try #require(server.requests.first?.body)
+        let sent = try #require(try JSONSerialization.jsonObject(with: createdBody) as? [String: Any])
+        #expect(sent["name"] as? String == "Probe key")
+    }
+
+    /// Checks revoking maps 204 for both kinds and 404 for a credential that is gone.
+    @Test func revokeCredential() async throws {
+        let server = StubServer { request in
+            switch request.path {
+            case "/api/v1/me/api-keys/ak_1", "/api/v1/me/app-passwords/ap_1":
+                return StubResponse(status: 204, headers: [:], body: .data(Data()))
+            default:
+                return StubResponse.data(
+                    jsonData(Self.notFoundProblem),
+                    status: 404,
+                    headers: ["Content-Type": "application/problem+json"]
+                )
+            }
+        }
+        defer { server.stop() }
+        let client = HTTPClient(log: quietLog())
+        defer { client.invalidate() }
+        let connection = ServerConnection(address: server.baseURL, apiKey: "k", clientName: "c")
+        let api = NativeAPI(connection: connection, http: client)
+
+        try await api.revokeCredential(.apiKey, id: "ak_1")
+        try await api.revokeCredential(.appPassword, id: "ap_1")
+        var caught: HSError?
+        do {
+            try await api.revokeCredential(.apiKey, id: "ak_missing")
         } catch let error as HSError {
             caught = error
         }
         #expect(caught == .notFound)
-        #expect(server.requests.map(\.method) == ["DELETE", "DELETE"])
-        #expect(server.requests.map(\.path) == ["/api/v1/me/api-keys/ak_1", "/api/v1/me/api-keys/ak_missing"])
+        #expect(server.requests.map(\.method) == ["DELETE", "DELETE", "DELETE"])
+        #expect(server.requests.map(\.path) == [
+            "/api/v1/me/api-keys/ak_1",
+            "/api/v1/me/app-passwords/ap_1",
+            "/api/v1/me/api-keys/ak_missing",
+        ])
+    }
+
+    /// A thread-safe flag a stub handler can wait on.
+    private final class Flag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = false
+
+        /// Whether the flag was raised.
+        var isSet: Bool {
+            lock.withLock { value }
+        }
+
+        /// Raises the flag.
+        func set() {
+            lock.withLock { value = true }
+        }
     }
 
     /// A thread-safe count of requests seen at a moment.
@@ -862,26 +1035,54 @@ struct NativeAPITests {
         ])
     }
 
-    /// Checks the new key comes back at once while the logout answer is still on its way.
+    /// Checks the new key comes back while the logout answer is still held up by the server.
     @Test func changePasswordDoesNotWaitForLogout() async throws {
-        let server = StubServer(handler: Self.passwordStub(logoutSleep: 1.0))
-        defer { server.stop() }
+        let released = Flag()
+        let server = StubServer(handler: { request in
+            if request.path == "/api/v1/auth/logout" {
+                var waited = 0.0
+                while !released.isSet, waited < 30 {
+                    Thread.sleep(forTimeInterval: 0.02)
+                    waited += 0.02
+                }
+                return StubResponse(status: 204, headers: [:], body: .data(Data()))
+            }
+            return Self.passwordStub()(request)
+        })
+        defer {
+            released.set()
+            server.stop()
+        }
         let client = HTTPClient(log: quietLog())
         defer { client.invalidate() }
         let service = SignInService(http: client)
-        let clock = ContinuousClock()
-        let start = clock.now
-        let result = try await service.changePassword(
-            address: server.baseURL,
-            username: "admin",
-            current: "old-one-1",
-            new: "new-one-22",
-            keyName: "Hearthsound on iPhone",
-            willChange: {}
-        )
-        let elapsed = clock.now - start
+        let call = Task {
+            try await service.changePassword(
+                address: server.baseURL,
+                username: "admin",
+                current: "old-one-1",
+                new: "new-one-22",
+                keyName: "Hearthsound on iPhone",
+                willChange: {}
+            )
+        }
+        let finished = await withTaskGroup(of: Bool.self) { group in
+            group.addTask {
+                _ = try? await call.value
+                return true
+            }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(3))
+                return false
+            }
+            let first = await group.next() ?? false
+            group.cancelAll()
+            return first
+        }
+        released.set()
+        #expect(finished, "the change waited for the logout answer")
+        let result = try await call.value
         #expect(result.key == "hs_secret_value")
-        #expect(elapsed < .milliseconds(500), "the change waited for the logout, it took \(elapsed)")
         let loggedOut = await Self.waitForRequest(server, path: "/api/v1/auth/logout")
         #expect(loggedOut, "the temporary web session was not logged out")
     }
