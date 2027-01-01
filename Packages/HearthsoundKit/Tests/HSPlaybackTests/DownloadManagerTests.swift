@@ -781,6 +781,7 @@ struct DownloadManagerTests {
         await poll {
             let row = (try? harness.library.keptSong(songID: "tr_1")) ?? nil
             return row?.fileName == "tr_1-500.flac" && row?.isOutdated == false
+                && !FileManager.default.fileExists(atPath: oldURL.path)
         }
         let row = try #require(try harness.library.keptSong(songID: "tr_1"))
         #expect(row.fileName == "tr_1-500.flac")

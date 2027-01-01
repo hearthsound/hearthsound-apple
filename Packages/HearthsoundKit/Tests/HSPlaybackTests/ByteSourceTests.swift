@@ -334,7 +334,7 @@ struct ByteSourceTests {
                     "ETag": "\"v1\"",
                 ],
                 body: .chunks([
-                    .init(Data(repeating: 7, count: 100), delay: .seconds(5)),
+                    .init(Data(repeating: 7, count: 100), delay: .seconds(60)),
                 ])
             )
         }
