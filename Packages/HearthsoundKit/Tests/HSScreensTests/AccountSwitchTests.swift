@@ -122,7 +122,7 @@ private enum AccountFixture {
             }
             if request.method == "DELETE", path.hasPrefix("/api/v1/me/api-keys/") {
                 if slowRevoke() {
-                    return StubResponse.chunks([.init(Data("".utf8), delay: .milliseconds(300))], status: 204)
+                    return StubResponse.chunks([.init(Data("".utf8), delay: .milliseconds(1500))], status: 204)
                 }
                 return StubResponse(status: 204, headers: [:], body: .data(Data()))
             }
@@ -595,6 +595,59 @@ struct AccountSwitchTests {
         let disk = AccountStore(directory: harness.supportDirectory, log: HSLog { _, _ in })
         #expect(await disk.accounts.map(\.id) == ["account-a", "account-b"])
         #expect(await disk.active?.keyID == "ak_a")
+    }
+
+    /// A slow revocation of a replaced key does not hold up the next switch.
+    @MainActor
+    @Test func switchDoesNotWaitForRevocation() async throws {
+        let slow = Locked(false)
+        let harness = try ScreensHarness(handler: AccountFixture.handler(slowRevoke: { slow.get() }))
+        defer { harness.shutdown() }
+        _ = try await seed(harness)
+        let model = makeApp(harness)
+        model.sceneBecameActive()
+        model.start()
+        await poll {
+            if case .signedIn = model.state { return true }
+            return false
+        }
+        await waitUntilStarted(harness, key: AccountFixture.keyA)
+
+        // Sign in again to the active account: its old key is revoked slowly.
+        slow.set(true)
+        let add = model.makeAddAccountModel()
+        add.address = "http://127.0.0.1:\(harness.server.port)"
+        add.connect()
+        await poll { add.phase == .signingIn }
+        let signIn = try #require(add.signIn)
+        signIn.username = "admin"
+        signIn.password = "secret-password"
+        signIn.signIn()
+        await poll {
+            if case .signedIn(let session) = model.state { return session.account.keyID == "ak_new" }
+            return false
+        }
+
+        // The switch completes quickly, although the revocation is still on its way.
+        let switched = await model.switchAccount(to: "account-b")
+        #expect(switched)
+        await poll(timeout: 1) {
+            if case .signedIn(let session) = model.state { return session.account.id == "account-b" }
+            return false
+        }
+        if case .signedIn(let session) = model.state {
+            #expect(session.account.id == "account-b")
+        } else {
+            Issue.record("expected signed in to the second account")
+        }
+        await poll {
+            harness.server.requests.contains {
+                $0.method == "DELETE" && $0.path == "/api/v1/me/api-keys/ak_a"
+            }
+        }
+        #expect(harness.server.requests.contains {
+            $0.method == "DELETE" && $0.path == "/api/v1/me/api-keys/ak_a"
+        })
     }
 
     /// A switch while no scene is active starts no events and schedules the background refresh.

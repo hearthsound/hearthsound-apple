@@ -132,23 +132,26 @@ struct AccountsScreen: View {
             },
             onAdd: { presentAdd() }
         )
-        .sheet(item: $add, onDismiss: closeAdd) { sheet in
+        .sheet(item: $add) { sheet in
             ConnectView(model: sheet.model, onCancel: { add = nil })
+                .onDisappear { sheet.model.stop() }
         }
     }
 
     /// Switches to another saved account: closes Settings when the switch started, or shows the failure.
     ///
+    /// Tapping the account that is already open does nothing.
+    ///
     /// - Parameter account: The account whose row was tapped.
     private func switchTo(_ account: Account) async {
-        guard !switching, let app else { return }
+        guard !switching, let app, account.id != session.account.id else { return }
         switching = true
         showsFailure = false
         let started = await app.switchAccount(to: account.id)
         switching = false
         if started {
             dismiss()
-        } else {
+        } else if !app.isSwitchingAccount {
             showsFailure = true
         }
     }
@@ -157,11 +160,5 @@ struct AccountsScreen: View {
     private func presentAdd() {
         guard let app else { return }
         add = AddAccountSheet(model: app.makeAddAccountModel())
-    }
-
-    /// Stops the Add Account model once the sheet closed, however it closed.
-    private func closeAdd() {
-        add?.model.stop()
-        add = nil
     }
 }

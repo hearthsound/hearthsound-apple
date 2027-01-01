@@ -45,9 +45,11 @@ public final class AppModel {
     private var lastAddress: String?
     private var latestNetworkPath: NetworkPath?
     private var wantsLoad = false
-    private var isSwitching = false
     private var isCarConnected = false
     private var isPhoneActive = false
+    /// Whether a switch to another account is running.
+    package var isSwitchingAccount: Bool { isSwitching }
+    private var isSwitching = false
 
     /// Creates the app model.
     ///
@@ -272,10 +274,11 @@ public final class AppModel {
                 state = .launching
                 await session.close()
             }
-            lastAddress = target.address.absoluteString
-            state = .signedOut(
-                makeConnectModel(initialAddress: target.address.absoluteString, notice: nil)
-            )
+            let stored = await accountStore.accounts
+            accounts = stored
+            let address = (stored.first { $0.id == id } ?? target).address.absoluteString
+            lastAddress = address
+            state = .signedOut(makeConnectModel(initialAddress: address, notice: nil))
             isSwitching = false
             return true
         }
@@ -407,7 +410,9 @@ public final class AppModel {
             guard let self else { return }
             await self.open(account, key: key)
             if let oldKeyID {
-                await self.revokeKey(oldKeyID, account: account, key: key)
+                Task { [weak self] in
+                    await self?.revokeKey(oldKeyID, account: account, key: key)
+                }
             }
         }
     }
