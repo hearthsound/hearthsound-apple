@@ -306,6 +306,16 @@ package final class SessionModel {
         downloads.onUnauthorized = { [weak self] in
             self?.openReauthentication()
         }
+        sync.onSongsRead = { [weak self] collection, songs, isComplete in
+            self?.downloads.received(collection, songs: songs, isComplete: isComplete)
+        }
+        sync.onPlaylistsRead = { [weak self] playlists in
+            self?.downloads.playlistsRead(playlists)
+        }
+        downloads.readList = { [weak self] collection in
+            guard let self else { return HSError.unavailable(after: nil) }
+            return await self.refreshDownloadList(collection)
+        }
         playlists.onChange = { [weak self] change in
             self?.spread(change)
         }
@@ -331,6 +341,19 @@ package final class SessionModel {
                 guard !Task.isCancelled, let self else { return }
                 self.onDevice = ids
             }
+        }
+    }
+
+    /// Refreshes one list at the server's request, for the download manager's album and single-song checks.
+    ///
+    /// - Parameter collection: The list to refresh.
+    /// - Returns: The error, or nil on success.
+    private func refreshDownloadList(_ collection: SongCollection) async -> HSError? {
+        switch collection {
+        case .album(let id):
+            return await sync.refresh(.album(id))
+        default:
+            return await sync.refresh(.songs(collection))
         }
     }
 

@@ -86,6 +86,27 @@ private final class Latest<Value: Sendable>: @unchecked Sendable {
     }
 }
 
+
+/// A queue answer with the given stored song ids.
+private func queueAnswer(ids: [String]) -> StubResponse {
+    let items = ids.map { #"{"id":"\#($0)","title":"Song","coverArt":"\#($0)","availability":"local","liked":false,"disliked":false}"# }
+        .joined(separator: ",")
+    return json(#"{"source":"queue","startIndex":0,"items":[\#(items)]}"#)
+}
+
+/// An album page answer with one stored track.
+private func albumPageAnswer(trackID: String, title: String, albumID: String = "al_1") -> StubResponse {
+    json("""
+        {"id":"\(albumID)","title":"Record","albumType":"album","artists":[{"id":"ar_1","name":"Band"}],\
+        "genres":[],"hasImage":true,"inLibrary":true,"liked":false,"disliked":false,\
+        "tracks":[{"id":"\(trackID)","title":"\(title)","artists":[{"id":"ar_1","name":"Band"}],\
+        "albumId":"\(albumID)","albumTitle":"Record","durationMs":1000,"availability":"local",\
+        "inLibrary":true,"liked":false,"disliked":false,"hasImage":true,"score":1.0,"explicit":false}],\
+        "moreByArtist":[],"complete":true,"displayArtist":"Band","durationMs":1000,"rating":0,\
+        "trackCount":1,"year":2001}
+        """)
+}
+
 @Suite("LibrarySync")
 struct LibrarySyncTests {
     /// Checks that a full refresh reads only changed playlists again.
@@ -571,4 +592,121 @@ struct LibrarySyncTests {
                 $0.formValues.contains { $0.name == "id" && $0.value == "tr_queue" }
         })
     }
+    /// Checks the list-complete flag for liked, playlists and albums, and that playlists are reported after storing.
+    @MainActor
+    @Test func onSongsReadReportsCompleteness() async throws {
+        let harness = try ScreensHarness { request in
+            switch request.path {
+            case "/rest/getPlaylists":
+                return restEnvelope("""
+                    "playlists":{"playlist":[
+                      {"id":"pl_1","name":"Two","songCount":2,"duration":10,"changed":"c1"},
+                      {"id":"pl_2","name":"Three","songCount":3,"duration":10,"changed":"c2"}
+                    ]}
+                    """)
+            case "/api/v1/library/queue":
+                switch request.queryValue("source") {
+                case "liked": return queueAnswer(ids: ["tr_liked"])
+                case "playlist:pl_1": return queueAnswer(ids: ["tr_1", "tr_2"])
+                case "playlist:pl_2": return queueAnswer(ids: ["tr_3", "tr_4"])
+                default: return json("{}", status: 404)
+                }
+            case "/rest/hsGetAvailability":
+                return availabilityAnswer(request)
+            case "/api/v1/albums/al_1":
+                return albumPageAnswer(trackID: "tr_a", title: "A")
+            default:
+                return json("{}", status: 404)
+            }
+        }
+        defer { harness.shutdown() }
+        let store = LibraryStore(
+            accountID: "acct-sync",
+            supportDirectory: harness.supportDirectory,
+            log: quietLog()
+        )
+        let connection = ServerConnection(address: harness.server.baseURL, apiKey: "k", clientName: "hearthsound-ios-test")
+        let sync = LibrarySync(
+            native: NativeAPI(connection: connection, http: harness.client),
+            rest: RestClient(connection: connection, http: harness.client),
+            store: store,
+            clock: harness.clock
+        )
+        let reads = Locked<[(SongCollection, Int, Bool)]>([])
+        let playlists = Locked<[String]>([])
+        sync.onSongsRead = { collection, songs, isComplete in
+            reads.update { $0.append((collection, songs.count, isComplete)) }
+        }
+        sync.onPlaylistsRead = { list in
+            playlists.update { $0.append(contentsOf: list.map(\.id)) }
+        }
+
+        _ = await sync.refresh(.playlists)
+        #expect(playlists.get() == ["pl_1", "pl_2"])
+        _ = await sync.refresh(.songs(.liked))
+        _ = await sync.refresh(.songs(.playlist("pl_1")))
+        _ = await sync.refresh(.songs(.playlist("pl_2")))
+        _ = await sync.refresh(.album("al_1"))
+
+        let seen = reads.get()
+        #expect(seen.contains { $0.0 == .liked && $0.1 == 1 && $0.2 })
+        #expect(seen.contains { $0.0 == .playlist("pl_1") && $0.1 == 2 && $0.2 })
+        #expect(seen.contains { $0.0 == .playlist("pl_2") && $0.1 == 2 && !$0.2 })
+        #expect(seen.contains { $0.0 == .album("al_1") && $0.1 == 1 && !$0.2 })
+    }
+
+    /// Checks that an older album read finishing late does not replace a newer one, in store or callback.
+    @MainActor
+    @Test func olderAlbumReadDoesNotReplaceNewer() async throws {
+        let gate = DispatchSemaphore(value: 0)
+        let callCount = Locked(0)
+        let harness = try ScreensHarness { request in
+            if request.path == "/api/v1/albums/al_1" {
+                let call = callCount.update { value -> Int in
+                    value += 1
+                    return value
+                }
+                if call == 1 {
+                    gate.wait()
+                    return albumPageAnswer(trackID: "tr_A", title: "A")
+                }
+                return albumPageAnswer(trackID: "tr_B", title: "B")
+            }
+            return json("{}", status: 404)
+        }
+        defer { harness.shutdown() }
+        let store = LibraryStore(
+            accountID: "acct-sync",
+            supportDirectory: harness.supportDirectory,
+            log: quietLog()
+        )
+        let connection = ServerConnection(address: harness.server.baseURL, apiKey: "k", clientName: "hearthsound-ios-test")
+        let sync = LibrarySync(
+            native: NativeAPI(connection: connection, http: harness.client),
+            rest: RestClient(connection: connection, http: harness.client),
+            store: store,
+            clock: harness.clock
+        )
+        let reads = Locked<[String]>([])
+        sync.onSongsRead = { _, songs, _ in
+            reads.update { $0.append(contentsOf: songs.map(\.id)) }
+        }
+
+        let first = Task { await sync.refresh(.album("al_1")) }
+        await poll { callCount.get() == 1 }
+        // A key change starts a new generation and drops the running parts.
+        sync.update(
+            native: NativeAPI(connection: connection, http: harness.client),
+            rest: RestClient(connection: connection, http: harness.client)
+        )
+        _ = await sync.refresh(.album("al_1"))
+        await poll { store.songs(in: .album("al_1"))?.map(\.id) == ["tr_B"] }
+
+        gate.signal()
+        _ = await first.value
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(store.songs(in: .album("al_1"))?.map(\.id) == ["tr_B"])
+        #expect(reads.get() == ["tr_B"])
+    }
+
 }

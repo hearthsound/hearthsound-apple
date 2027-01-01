@@ -59,6 +59,10 @@ package final class LibrarySync {
     package var onUnauthorized: (() -> Void)?
     /// Called when the debounced library change refresh starts.
     package var onLibraryChanged: (() -> Void)?
+    /// Called after a song list was stored, with the collection, the songs in list order and whether the list is complete.
+    package var onSongsRead: ((SongCollection, [Song], Bool) -> Void)?
+    /// Called after the playlist list was stored.
+    package var onPlaylistsRead: (([Playlist]) -> Void)?
     /// The albums and artists the listener changed just now. An answer may be
     /// older than such a change, so it does not overwrite their stored status.
     package var unsettledIDs: () -> Set<String> = { [] }
@@ -415,15 +419,21 @@ package final class LibrarySync {
     }
 
     /// Fetches and stores one album's page and its tracks.
+    ///
+    /// The read is numbered like a song list read, so an older answer never replaces a newer one.
     private func refreshAlbumPage(_ id: String) async -> HSError? {
         guard !isStopped else { return nil }
+        let read = beginRead()
         do {
             let page = try await native.albumPage(id: id)
             await save([
                 id: EntityStatus(feedback: page.detail.feedback, inLibrary: page.detail.inLibrary),
             ])
             await store.replacePage(page.detail, key: .album(id))
-            await store.replaceSongs(page.songs, in: .album(id), revision: nil)
+            if claimStore(read, of: "album:\(id)") {
+                await store.replaceSongs(page.songs, in: .album(id), revision: nil)
+                onSongsRead?(.album(id), page.songs, false)
+            }
             return nil
         } catch {
             return report(error)
@@ -802,6 +812,7 @@ package final class LibrarySync {
             let playlists = try await rest.playlists()
             if claimStore(read, of: Self.playlistsReadKey) {
                 await store.replacePlaylists(playlists)
+                onPlaylistsRead?(playlists)
             }
             return .success(playlists)
         } catch {
@@ -850,10 +861,30 @@ package final class LibrarySync {
             }
             if claimStore(read, of: collection.key) {
                 await store.replaceSongs(songs, in: collection, revision: revision, keepsDetails: keepsDetails)
+                onSongsRead?(collection, songs, isCompleteList(collection, songs: songs))
             }
             return nil
         } catch {
             return report(error)
+        }
+    }
+
+    /// Whether a stored song list holds every song of its source.
+    ///
+    /// - Parameters:
+    ///   - collection: The list's collection.
+    ///   - songs: The songs that were stored.
+    /// - Returns: True for the liked list, and for a playlist whose stored count matches the list length;
+    ///   false for albums and every other collection.
+    private func isCompleteList(_ collection: SongCollection, songs: [Song]) -> Bool {
+        switch collection {
+        case .liked:
+            return true
+        case .playlist(let id):
+            guard let playlist = store.storedPlaylists()?.first(where: { $0.id == id }) else { return false }
+            return playlist.songCount == songs.count
+        default:
+            return false
         }
     }
 

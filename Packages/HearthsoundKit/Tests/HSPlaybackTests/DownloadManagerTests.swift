@@ -772,4 +772,103 @@ struct DownloadManagerTests {
         #expect(transfers.starts.isEmpty)
         await manager.stop()
     }
+    /// A complete playlist list replaces the source's ids; an incomplete one only adds unseen ids.
+    @Test func receivedCompleteAndIncomplete() async throws {
+        let harness = try DownloadHarness(handler: songStub())
+        harness.manager.add(.playlist("pl_1"), songs: [song("tr_1"), song("tr_2")])
+        await poll { harness.manager.sources[.playlist("pl_1")] == ["tr_1", "tr_2"] }
+
+        harness.manager.received(.playlist("pl_1"), songs: [song("tr_2"), song("tr_3")], isComplete: true)
+        await poll { harness.manager.sources[.playlist("pl_1")] == ["tr_2", "tr_3"] }
+        #expect(harness.manager.sources[.playlist("pl_1")] == ["tr_2", "tr_3"])
+
+        harness.manager.received(.playlist("pl_1"), songs: [song("tr_1"), song("tr_2")], isComplete: false)
+        await poll { harness.manager.sources[.playlist("pl_1")] == ["tr_2", "tr_3", "tr_1"] }
+        #expect(harness.manager.sources[.playlist("pl_1")] == ["tr_2", "tr_3", "tr_1"])
+
+        // A collection that is no source changes nothing.
+        harness.manager.received(.liked, songs: [song("tr_9")], isComplete: true)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(harness.manager.sources[.playlist("pl_1")] == ["tr_2", "tr_3", "tr_1"])
+        #expect(harness.manager.sources[.liked] == nil)
+        await harness.shutdown()
+    }
+
+    /// A playlist source missing from the list stays when the playlist still answers and is removed on notFound.
+    @Test func playlistMissingFromListKeepsOrRemoves() async throws {
+        let gone = Locked(false)
+        let harness = try DownloadHarness(handler: { request in
+            if request.path == "/rest/getPlaylist" {
+                if gone.get() {
+                    return StubResponse.data(
+                        Data("""
+                            {"subsonic-response":{"status":"failed","error":{"code":70,"message":"Playlist not found"}}}
+                            """.utf8),
+                        status: 200,
+                        headers: ["Content-Type": "application/json"]
+                    )
+                }
+                return StubResponse.data(
+                    Data("""
+                        {"subsonic-response":{"status":"ok","playlist":{"id":"pl_1","name":"Mix","entry":[]}}}
+                        """.utf8),
+                    status: 200,
+                    headers: ["Content-Type": "application/json"]
+                )
+            }
+            return songStub()(request)
+        })
+        harness.manager.add(.playlist("pl_1"), songs: [song("tr_1")])
+        await poll { harness.manager.sources[.playlist("pl_1")] == ["tr_1"] }
+
+        harness.manager.playlistsRead([])
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(harness.manager.sources[.playlist("pl_1")] == ["tr_1"])
+
+        gone.set(true)
+        harness.manager.playlistsRead([])
+        await poll { harness.manager.sources[.playlist("pl_1")] == nil }
+        #expect(harness.manager.sources[.playlist("pl_1")] == nil)
+        await harness.shutdown()
+    }
+
+    /// Connecting refreshes an album source older than a day and adds the new songs.
+    @Test func albumRefreshOnConnected() async throws {
+        let requested = Locked<[SongCollection]>([])
+        let harness = try DownloadHarness(handler: songStub())
+        try await harness.library.saveDownloadSource(key: "album:al_1", songs: [song("tr_1")])
+        try await harness.library.setDownloadSongs(key: "album:al_1", songIDs: ["tr_1"], checkedAt: 1)
+        harness.manager.readList = { collection in
+            requested.update { $0.append(collection) }
+            await MainActor.run {
+                harness.manager.received(collection, songs: [song("tr_1"), song("tr_2")], isComplete: false)
+            }
+            return nil
+        }
+        harness.manager.connected()
+        await poll { harness.manager.sources[.album("al_1")] == ["tr_1", "tr_2"] }
+        #expect(requested.get() == [.album("al_1")])
+        #expect(harness.manager.sources[.album("al_1")] == ["tr_1", "tr_2"])
+        await harness.shutdown()
+    }
+
+    /// Connecting re-reads the stored file of a single downloaded song and downloads it again when it changed.
+    @Test func songsFileChangeMarksOutdated() async throws {
+        let size = Locked<Int64>(400)
+        let harness = try DownloadHarness(handler: songStub(size: { size.get() }))
+        harness.manager.add(song: song("tr_1"))
+        let (_, first) = try await harness.started()
+        try await harness.complete(first, bytes: 400)
+        await poll { harness.manager.done.contains("tr_1") }
+
+        size.set(500)
+        harness.manager.connected()
+        let (_, second) = try await harness.started(2)
+        #expect(second.fileName == "tr_1-500.flac")
+        try harness.writeFile("tr_1-500.flac", bytes: 500)
+        harness.emitFinished(second, status: 200, byteCount: 500)
+        await poll { ((try? harness.library.keptSong(songID: "tr_1")) ?? nil)?.fileName == "tr_1-500.flac" }
+        await harness.shutdown()
+    }
+
 }
