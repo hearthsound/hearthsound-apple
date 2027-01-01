@@ -1103,4 +1103,56 @@ final class HearthsoundUITests: XCTestCase {
         attachment.lifetime = .keepAlways
         add(attachment)
     }
+    /// Downloads a song, waits for its mark and removes the download again.
+    func testDownload() throws {
+        continueAfterFailure = false
+        guard let serverURL = environment("HS_URL"), !serverURL.isEmpty else {
+            XCTFail("HS_URL is not set")
+            return
+        }
+        let user = environment("HS_USER") ?? "admin"
+        let password = environment("HS_PASSWORD") ?? ""
+
+        app.launchEnvironment = try signInEnvironment(serverURL: serverURL, user: user, password: password)
+        app.launch()
+        app.launchEnvironment = [:]
+        ensureSignedOut()
+        connectAndSignIn(serverURL: serverURL, user: user, password: password)
+
+        search("Tone flac")
+        let row = songRow(titled: "Tone flac")
+        XCTAssertTrue(row.waitForExistence(timeout: 15), "Tone flac row did not appear")
+        let menu = app.buttons.matching(
+            NSPredicate(format: "identifier BEGINSWITH %@", "song.menu.")
+        ).firstMatch
+        XCTAssertTrue(menu.waitForExistence(timeout: 5), "song menu missing")
+        menu.tap()
+        let download = app.buttons["song.download"]
+        XCTAssertTrue(download.waitForExistence(timeout: 5), "Download entry missing")
+        download.tap()
+
+        let mark = app.images.matching(
+            NSPredicate(format: "identifier BEGINSWITH %@", "song.downloaded.")
+        ).firstMatch
+        XCTAssertTrue(mark.waitForExistence(timeout: 30), "downloaded mark did not appear")
+        attach("download-mark")
+
+        menu.tap()
+        let remove = app.buttons["Remove Download"]
+        XCTAssertTrue(remove.waitForExistence(timeout: 5), "Remove Download entry missing")
+        remove.tap()
+        XCTAssertTrue(waitUntil(timeout: 15) { !mark.exists }, "downloaded mark did not clear")
+        attach("download-removed")
+
+        tabButton("Library").tap()
+        let downloadedRow = app.buttons["library.downloaded"]
+        XCTAssertTrue(downloadedRow.waitForExistence(timeout: 10), "Downloaded row missing")
+        downloadedRow.tap()
+        XCTAssertTrue(
+            app.staticTexts["No Downloads"].waitForExistence(timeout: 10),
+            "Downloaded screen did not empty"
+        )
+        attach("download-empty")
+    }
+
 }
