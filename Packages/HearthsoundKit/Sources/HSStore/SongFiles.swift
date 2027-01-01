@@ -2,6 +2,7 @@
 // SongFiles: songs kept on the phone for playing again, and downloads that stay until removed.
 import Foundation
 import HSModel
+import HSTransport
 
 /// A song kept on the phone for playing again without the server, or downloaded for offline use.
 package struct KeptSong: Sendable, Equatable {

@@ -3,6 +3,7 @@
 import Foundation
 import HSPlayback
 import HSStore
+import HSTransport
 
 /// The runtime services the app injects into its models.
 public struct AppDependencies {
@@ -24,6 +25,17 @@ public struct AppDependencies {
     public let isLocalNetworkDenied: @Sendable (String, Int) async -> Bool
     /// Emits whenever the network path changes.
     public let networkChanges: AsyncStream<Void>
+    /// Creates the download transfers for one account and downloads folder.
+    package var makeTransfers: @Sendable (_ accountID: String, _ directory: URL, _ trustPolicy: TrustPolicy) -> any DownloadTransferring = {
+        accountID,
+        directory,
+        trustPolicy in
+        BackgroundDownloads(
+            identifier: "app.hearthsound.downloads.\(accountID)",
+            directory: directory,
+            trustPolicy: trustPolicy
+        )
+    }
 
     /// Creates the app's dependencies.
     ///

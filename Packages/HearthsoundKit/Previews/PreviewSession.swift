@@ -154,7 +154,7 @@ final class PreviewWorld {
     /// - Returns: The dependencies.
     func dependencies(engine: FakeEngine = FakeEngine(), secrets: any SecretStore = MemorySecretStore()) -> AppDependencies {
         let denied = isLocalNetworkDenied
-        return AppDependencies(
+        var dependencies = AppDependencies(
             engine: engine,
             session: FakeSession(),
             media: FakeMediaPublisher(),
@@ -165,6 +165,8 @@ final class PreviewWorld {
             isLocalNetworkDenied: { _, _ in denied },
             networkChanges: AsyncStream { _ in }
         )
+        dependencies.makeTransfers = { _, _, _ in FakeTransfers() }
+        return dependencies
     }
 
     /// A connect model that talks to this world's server.

@@ -18,33 +18,39 @@ extension TrustPolicy {
     ///   - trust: The server trust from the challenge.
     ///   - host: The protection space host.
     ///   - port: The protection space port.
-    ///   - taskIdentifier: The URL session task the challenge belongs to.
-    /// - Returns: The challenge disposition and the credential to use, if any.
+    ///   - taskIdentifier: The URL session task the record belongs to; nil does not record it.
+    /// - Returns: The challenge disposition, the credential to use, if any, and the trust failure when there was one.
     func evaluate(
         trust: SecTrust,
         host: String,
         port: Int,
-        taskIdentifier: Int
-    ) -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+        taskIdentifier: Int?
+    ) -> (URLSession.AuthChallengeDisposition, URLCredential?, RecordedTrust?) {
         if let pin = pin(host: host, port: port) {
             guard let keyData = Self.publicKeyData(from: trust) else {
-                return (.cancelAuthenticationChallenge, nil)
+                return (.cancelAuthenticationChallenge, nil, nil)
             }
             if Self.sha256Hex(keyData) == pin {
-                return (.useCredential, URLCredential(trust: trust))
+                return (.useCredential, URLCredential(trust: trust), nil)
             }
-            if let details = Self.certificateDetails(from: trust, host: host) {
-                record(details, changed: true, forTask: taskIdentifier)
+            let recorded = Self.certificateDetails(from: trust, host: host).map {
+                RecordedTrust(details: $0, changed: true)
             }
-            return (.cancelAuthenticationChallenge, nil)
+            if let recorded, let taskIdentifier {
+                record(recorded.details, changed: true, forTask: taskIdentifier)
+            }
+            return (.cancelAuthenticationChallenge, nil, recorded)
         }
         if SecTrustEvaluateWithError(trust, nil) {
-            return (.performDefaultHandling, nil)
+            return (.performDefaultHandling, nil, nil)
         }
-        if let details = Self.certificateDetails(from: trust, host: host) {
-            record(details, changed: false, forTask: taskIdentifier)
+        let recorded = Self.certificateDetails(from: trust, host: host).map {
+            RecordedTrust(details: $0, changed: false)
         }
-        return (.cancelAuthenticationChallenge, nil)
+        if let recorded, let taskIdentifier {
+            record(recorded.details, changed: false, forTask: taskIdentifier)
+        }
+        return (.cancelAuthenticationChallenge, nil, recorded)
     }
 
     /// Returns the leaf certificate of a trust, when there is one.

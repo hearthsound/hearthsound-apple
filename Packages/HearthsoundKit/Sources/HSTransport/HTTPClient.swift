@@ -241,25 +241,7 @@ package final class HTTPClient: NSObject, @unchecked Sendable {
         if let recorded = trustPolicy.takeRecorded(forTask: taskIdentifier) {
             return .untrustedCertificate(recorded.details, changed: recorded.changed)
         }
-        let code: URLError.Code?
-        if let urlError = error as? URLError {
-            code = urlError.code
-        } else {
-            let nsError = error as NSError
-            if nsError.domain == NSURLErrorDomain {
-                code = URLError.Code(rawValue: nsError.code)
-            } else {
-                code = nil
-            }
-        }
-        switch code {
-        case .some(.notConnectedToInternet), .some(.dataNotAllowed):
-            return .offline
-        case .some(.cancelled):
-            return .cancelled
-        default:
-            return .unreachable
-        }
+        return TransportErrors.map(error)
     }
 
     /// The elapsed milliseconds since a monotonic start time.
@@ -327,7 +309,7 @@ package final class HTTPClient: NSObject, @unchecked Sendable {
     }
 
     /// Compares two URLs by scheme, host and effective port.
-    private static func sameOrigin(_ first: URL, _ second: URL) -> Bool {
+    static func sameOrigin(_ first: URL, _ second: URL) -> Bool {
         guard let firstScheme = first.scheme?.lowercased(),
               let secondScheme = second.scheme?.lowercased(),
               firstScheme == secondScheme,
@@ -462,6 +444,35 @@ extension HTTPClient: URLSessionDataDelegate {
             completionHandler(request)
         } else {
             completionHandler(nil)
+        }
+    }
+}
+
+/// Maps URL loading errors to the app's error type without keeping the URL.
+enum TransportErrors {
+    /// Maps a transport error to an `HSError`.
+    ///
+    /// - Parameter error: The error from a URL loading task.
+    /// - Returns: `.offline` without a connection, `.cancelled` when cancelled, else `.unreachable`.
+    static func map(_ error: any Error) -> HSError {
+        let code: URLError.Code?
+        if let urlError = error as? URLError {
+            code = urlError.code
+        } else {
+            let nsError = error as NSError
+            if nsError.domain == NSURLErrorDomain {
+                code = URLError.Code(rawValue: nsError.code)
+            } else {
+                code = nil
+            }
+        }
+        switch code {
+        case .some(.notConnectedToInternet), .some(.dataNotAllowed):
+            return .offline
+        case .some(.cancelled):
+            return .cancelled
+        default:
+            return .unreachable
         }
     }
 }

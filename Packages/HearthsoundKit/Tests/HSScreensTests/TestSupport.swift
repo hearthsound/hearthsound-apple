@@ -200,7 +200,7 @@ final class ScreensHarness {
         let accountStore = AccountStore(directory: supportDirectory, log: HSLog { _, _ in })
         let (networkStream, networkContinuation) = AsyncStream<Void>.makeStream()
         let denied = Locked<Set<String>>([])
-        let dependencies = AppDependencies(
+        var dependencies = AppDependencies(
             engine: engine,
             session: session,
             media: media,
@@ -213,6 +213,7 @@ final class ScreensHarness {
             },
             networkChanges: networkStream
         )
+        dependencies.makeTransfers = { _, _, _ in FakeTransfers() }
 
         self.server = server
         self.trustPolicy = trustPolicy
