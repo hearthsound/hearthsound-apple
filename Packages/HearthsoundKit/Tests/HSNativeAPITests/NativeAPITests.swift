@@ -712,6 +712,255 @@ struct NativeAPITests {
         ])
     }
 
+    /// The answer the test server gave for its services, with a browser service and an unreadable one.
+    private static let providersJSON = """
+    {"providers":[
+      {"slug":"fixdisc","displayName":"Scrobble fixture","pluginId":"com.example.scrobble-fixture",\
+      "layers":["discovery","scrobble"],"linkMethod":"config",\
+      "userConfig":{\
+      "schema":{"$schema":"http://json-schema.org/draft-07/schema#",\
+      "properties":{"token":{"title":"Token","type":"string","writeOnly":true}},\
+      "required":["token"],"type":"object"},\
+      "uiSchema":{"elements":[{"scope":"#/properties/token","type":"Control"}],"type":"VerticalLayout"}},\
+      "linked":true,"accountName":"fixture-user","linkedAt":1798792353760,\
+      "config":{"token":"[sealed]"},"pendingScrobbles":2,"failedScrobbles":1,\
+      "lastError":"The service refused the plays.",\
+      "playlistSchedule":{"frequency":"daily","time":"04:00",\
+      "allowedFrequencies":["hourly","daily","weekly","monthly","yearly"],"timePrecision":"hour"}},\
+      {"slug":"lastfm","displayName":"Last.fm","pluginId":"com.example.lastfm","layers":["scrobble"],\
+      "linkMethod":"browser","userConfig":null,"linked":false,"pendingScrobbles":0,"failedScrobbles":0},\
+      {"displayName":"No slug","linked":false,"pendingScrobbles":0,"failedScrobbles":0}\
+    ]}
+    """
+
+    /// Checks the services list maps the real body, a browser service and skips an unreadable one.
+    @Test func servicesList() async throws {
+        let server = StubServer { request in
+            if request.path == "/api/v1/me/providers" {
+                return StubResponse.data(
+                    jsonData(Self.providersJSON),
+                    status: 200,
+                    headers: ["Content-Type": "application/json"]
+                )
+            }
+            return StubResponse.data(Data(), status: 404)
+        }
+        defer { server.stop() }
+        let client = HTTPClient(log: quietLog())
+        defer { client.invalidate() }
+        let connection = ServerConnection(address: server.baseURL, apiKey: "k", clientName: "c")
+        let api = NativeAPI(connection: connection, http: client)
+
+        let services = try await api.services()
+        #expect(services.map(\.slug) == ["fixdisc", "lastfm"])
+        let fixture = try #require(services.first)
+        #expect(fixture.name == "Scrobble fixture")
+        #expect(fixture.layers == ["discovery", "scrobble"])
+        #expect(fixture.isScrobbler)
+        #expect(fixture.isDiscovery)
+        #expect(!fixture.linksInBrowser)
+        #expect(fixture.isLinked)
+        #expect(fixture.accountName == "fixture-user")
+        #expect(fixture.config == ["token": .string("[sealed]")])
+        #expect(fixture.waitingPlays == 2)
+        #expect(fixture.failedPlays == 1)
+        #expect(fixture.lastError == "The service refused the plays.")
+        let form = try #require(fixture.form)
+        #expect(form.fields.map(\.label) == ["Token"])
+        #expect(form.fields.first?.kind == .secret)
+        let schedule = try #require(fixture.schedule)
+        #expect(schedule.frequency == .daily)
+        #expect(schedule.hour == 4)
+        #expect(schedule.minute == 0)
+        #expect(!schedule.picksMinute)
+        #expect(schedule.allowed == ScheduleFrequency.allCases)
+
+        let browser = try #require(services.last)
+        #expect(browser.linksInBrowser)
+        #expect(browser.form == nil)
+        #expect(!browser.isLinked)
+        #expect(browser.schedule == nil)
+        #expect(browser.config.isEmpty)
+        let request = try #require(server.requests.first)
+        #expect(request.method == "GET")
+        #expect(request.path == "/api/v1/me/providers")
+        #expect(request.header("authorization") == "Bearer k")
+    }
+
+    /// Checks saving a service sends its whole configuration and maps the refusals.
+    @Test func saveService() async throws {
+        let calls = Counter()
+        let server = StubServer { request in
+            switch request.path {
+            case "/api/v1/me/providers/fixdisc/config":
+                if calls.next() > 1 {
+                    return StubResponse.data(
+                        jsonData(Self.linkRefusedProblem),
+                        status: 422,
+                        headers: ["Content-Type": "application/problem+json"]
+                    )
+                }
+                return StubResponse.data(
+                    jsonData(Self.savedProviderJSON),
+                    status: 200,
+                    headers: ["Content-Type": "application/json"]
+                )
+            case "/api/v1/me/providers/gone/config":
+                return StubResponse.data(
+                    jsonData(Self.notFoundProblem),
+                    status: 404,
+                    headers: ["Content-Type": "application/problem+json"]
+                )
+            case "/api/v1/me/providers/quiet/config":
+                return StubResponse.data(
+                    jsonData(Self.linkFailedProblem),
+                    status: 502,
+                    headers: ["Content-Type": "application/problem+json"]
+                )
+            default:
+                return StubResponse.data(Data(), status: 404)
+            }
+        }
+        defer { server.stop() }
+        let client = HTTPClient(log: quietLog())
+        defer { client.invalidate() }
+        let connection = ServerConnection(address: server.baseURL, apiKey: "k", clientName: "c")
+        let api = NativeAPI(connection: connection, http: client)
+
+        let saved = try await api.saveService(
+            slug: "fixdisc",
+            config: ["token": .string("good"), "extra": .object(["x": .number(1)])]
+        )
+        #expect(saved.slug == "fixdisc")
+        #expect(saved.accountName == "fixture-user")
+        let request = try #require(server.requests.first)
+        #expect(request.method == "PUT")
+        let body = try #require(try JSONSerialization.jsonObject(with: request.body) as? [String: Any])
+        let sent = try #require(body["config"] as? [String: Any])
+        #expect(sent["token"] as? String == "good")
+        #expect((sent["extra"] as? [String: Any])?["x"] as? Int == 1)
+
+        var refused: HSError?
+        do {
+            _ = try await api.saveService(slug: "fixdisc", config: [:])
+        } catch let error as HSError {
+            refused = error
+        }
+        #expect(refused == .invalid(detail: "The service did not accept the token."))
+        var gone: HSError?
+        do {
+            _ = try await api.saveService(slug: "gone", config: [:])
+        } catch let error as HSError {
+            gone = error
+        }
+        #expect(gone == .notFound)
+        var quiet: HSError?
+        do {
+            _ = try await api.saveService(slug: "quiet", config: [:])
+        } catch let error as HSError {
+            quiet = error
+        }
+        #expect(quiet == .server(status: 502))
+    }
+
+    /// Checks the schedule body: `HH:MM` for a daily time and null for hourly.
+    @Test func saveSchedule() async throws {
+        let server = StubServer { request in
+            if request.path == "/api/v1/me/providers/fixdisc/playlist-schedule" {
+                return StubResponse.data(
+                    jsonData(Self.savedProviderJSON),
+                    status: 200,
+                    headers: ["Content-Type": "application/json"]
+                )
+            }
+            return StubResponse.data(Data(), status: 404)
+        }
+        defer { server.stop() }
+        let client = HTTPClient(log: quietLog())
+        defer { client.invalidate() }
+        let connection = ServerConnection(address: server.baseURL, apiKey: "k", clientName: "c")
+        let api = NativeAPI(connection: connection, http: client)
+
+        _ = try await api.saveSchedule(slug: "fixdisc", frequency: .daily, hour: 6, minute: 0)
+        _ = try await api.saveSchedule(slug: "fixdisc", frequency: .hourly, hour: 6, minute: 0)
+        let requests = server.requests
+        #expect(requests.map(\.method) == ["PUT", "PUT"])
+        let daily = try #require(try JSONSerialization.jsonObject(with: requests[0].body) as? [String: Any])
+        #expect(daily["frequency"] as? String == "daily")
+        #expect(daily["time"] as? String == "06:00")
+        let hourly = try #require(try JSONSerialization.jsonObject(with: requests[1].body) as? [String: Any])
+        #expect(hourly["frequency"] as? String == "hourly")
+        #expect(hourly["time"] is NSNull)
+    }
+
+    /// Checks disconnecting maps 204 and 404.
+    @Test func disconnectService() async throws {
+        let server = StubServer { request in
+            if request.path == "/api/v1/me/providers/fixdisc/link" {
+                return StubResponse(status: 204, headers: [:], body: .data(Data()))
+            }
+            return StubResponse.data(
+                jsonData(Self.notFoundProblem),
+                status: 404,
+                headers: ["Content-Type": "application/problem+json"]
+            )
+        }
+        defer { server.stop() }
+        let client = HTTPClient(log: quietLog())
+        defer { client.invalidate() }
+        let connection = ServerConnection(address: server.baseURL, apiKey: "k", clientName: "c")
+        let api = NativeAPI(connection: connection, http: client)
+
+        try await api.disconnectService(slug: "fixdisc")
+        var gone: HSError?
+        do {
+            try await api.disconnectService(slug: "gone")
+        } catch let error as HSError {
+            gone = error
+        }
+        #expect(gone == .notFound)
+        #expect(server.requests.map(\.method) == ["DELETE", "DELETE"])
+        #expect(server.requests.map(\.path) == [
+            "/api/v1/me/providers/fixdisc/link",
+            "/api/v1/me/providers/gone/link",
+        ])
+    }
+
+    /// The answer for a service that linked with a token.
+    private static let savedProviderJSON = """
+    {"slug":"fixdisc","displayName":"Scrobble fixture","pluginId":"com.example.scrobble-fixture",\
+    "layers":["scrobble"],"linkMethod":"config","userConfig":null,"linked":true,\
+    "accountName":"fixture-user","config":{"token":"[sealed]"},"pendingScrobbles":0,"failedScrobbles":0}
+    """
+
+    /// The problem the server answers when a service refuses the configuration.
+    private static let linkRefusedProblem = """
+    {"type":"https://hearthsound.app/problems/invalid-config","title":"Invalid configuration",\
+    "status":422,"code":"invalid-config","detail":"The service did not accept the token."}
+    """
+
+    /// The problem the server answers when a service did not answer.
+    private static let linkFailedProblem = """
+    {"type":"https://hearthsound.app/problems/link-failed","title":"The service did not answer",\
+    "status":502,"code":"link-failed","detail":"The service did not answer."}
+    """
+
+    /// A thread-safe count of calls.
+    private final class Counter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = 0
+
+        /// Counts one call.
+        ///
+        /// - Returns: The call's number, starting at one.
+        func next() -> Int {
+            lock.withLock {
+                value += 1
+                return value
+            }
+        }
+    }
+
     /// A thread-safe flag a stub handler can wait on.
     private final class Flag: @unchecked Sendable {
         private let lock = NSLock()

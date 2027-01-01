@@ -1325,6 +1325,173 @@ package struct NativeAPI: Sendable {
         }
     }
 
+    /// Lists the services the account may link.
+    ///
+    /// The form schema and the stored configuration are read as raw JSON, because the generated client
+    /// types them as empty objects. A service whose body cannot be read is left out.
+    ///
+    /// - Returns: The services, in the server's order.
+    /// - Throws: `HSError` when the request fails.
+    package func services() async throws -> [ConnectedService] {
+        let (data, response) = try await http.data(for: connection.native("/me/providers"))
+        guard response.statusCode == 200 else {
+            throw NativeProblemMapping.error(
+                status: response.statusCode,
+                body: data,
+                retryAfter: HTTPHeaderLookup.retryAfter(in: response)
+            )
+        }
+        guard let body = try? JSONDecoder().decode(JSONValue.self, from: data) else {
+            throw HSError.decoding
+        }
+        return (body["providers"]?.array ?? []).compactMap(Self.service(from:))
+    }
+
+    /// Saves the account's configuration for a service that links with a form.
+    ///
+    /// - Parameters:
+    ///   - slug: The service's instance slug.
+    ///   - config: The whole configuration, with `[sealed]` for every secret the listener did not retype.
+    /// - Returns: The service as the server stored it.
+    /// - Throws: `HSError` when the request fails: `.invalid` with the server's reason, `.notFound` for a
+    ///   service that is gone, `.conflict` for a browser service, `.server(status: 502)` when the service
+    ///   did not answer.
+    package func saveService(slug: String, config: [String: JSONValue]) async throws -> ConnectedService {
+        let payload: Data
+        do {
+            payload = try JSONEncoder().encode(JSONValue.object(["config": .object(config)]))
+        } catch {
+            throw HSError.decoding
+        }
+        let request = connection.native(
+            "/me/providers/\(Self.pathComponent(slug))/config",
+            method: "PUT",
+            body: payload
+        )
+        let (data, response) = try await http.data(for: request)
+        guard response.statusCode == 200 else {
+            throw NativeProblemMapping.error(
+                status: response.statusCode,
+                body: data,
+                retryAfter: HTTPHeaderLookup.retryAfter(in: response)
+            )
+        }
+        return try Self.service(from: data)
+    }
+
+    /// Saves how often a linked service refreshes its generated playlists.
+    ///
+    /// - Parameters:
+    ///   - slug: The service's instance slug.
+    ///   - frequency: The chosen frequency.
+    ///   - hour: The hour of the day in the server's time zone, 0 to 23; ignored for an hourly frequency.
+    ///   - minute: The minute of the hour, 0 to 59; ignored for an hourly frequency.
+    /// - Returns: The service with its new schedule.
+    /// - Throws: `HSError` when the request fails: `.invalid` with the server's reason, `.notFound` when
+    ///   the service is gone or not linked.
+    package func saveSchedule(
+        slug: String,
+        frequency: ScheduleFrequency,
+        hour: Int,
+        minute: Int
+    ) async throws -> ConnectedService {
+        let time = PlaylistSchedule.timeText(frequency: frequency, hour: hour, minute: minute)
+        let payload: Data
+        do {
+            payload = try JSONEncoder().encode(JSONValue.object([
+                "frequency": .string(frequency.rawValue),
+                "time": time.map { JSONValue.string($0) } ?? .null,
+            ]))
+        } catch {
+            throw HSError.decoding
+        }
+        let request = connection.native(
+            "/me/providers/\(Self.pathComponent(slug))/playlist-schedule",
+            method: "PUT",
+            body: payload
+        )
+        let (data, response) = try await http.data(for: request)
+        guard response.statusCode == 200 else {
+            throw NativeProblemMapping.error(
+                status: response.statusCode,
+                body: data,
+                retryAfter: HTTPHeaderLookup.retryAfter(in: response)
+            )
+        }
+        return try Self.service(from: data)
+    }
+
+    /// Unlinks a service from the account, discarding the plays that wait for delivery.
+    ///
+    /// - Parameter slug: The service's instance slug.
+    /// - Throws: `HSError` when the request fails, `.notFound` when the service is not linked.
+    package func disconnectService(slug: String) async throws {
+        let request = connection.native(
+            "/me/providers/\(Self.pathComponent(slug))/link",
+            method: "DELETE"
+        )
+        let (data, response) = try await http.data(for: request)
+        guard response.statusCode == 204 else {
+            throw NativeProblemMapping.error(
+                status: response.statusCode,
+                body: data,
+                retryAfter: HTTPHeaderLookup.retryAfter(in: response)
+            )
+        }
+    }
+
+    /// Maps one service as its answer describes it.
+    ///
+    /// - Parameter json: The service object.
+    /// - Returns: The service, or nil when the object lacks the fields every service has.
+    static func service(from json: JSONValue) -> ConnectedService? {
+        guard let slug = json["slug"]?.string, !slug.isEmpty, let name = json["displayName"]?.string else {
+            return nil
+        }
+        let form = json["userConfig"].flatMap { config -> ServiceForm? in
+            guard let schema = config["schema"] else { return nil }
+            return ServiceForm(schema: schema, uiSchema: config["uiSchema"])
+        }
+        return ConnectedService(
+            slug: slug,
+            name: name,
+            layers: (json["layers"]?.array ?? []).compactMap(\.string),
+            linksInBrowser: json["linkMethod"]?.string != "config",
+            form: form,
+            isLinked: json["linked"]?.bool ?? false,
+            accountName: json["accountName"]?.string,
+            config: json["config"]?.object ?? [:],
+            waitingPlays: json["pendingScrobbles"]?.int ?? 0,
+            failedPlays: json["failedScrobbles"]?.int ?? 0,
+            lastError: json["lastError"]?.string,
+            schedule: json["playlistSchedule"].flatMap(PlaylistSchedule.init(json:))
+        )
+    }
+
+    /// Decodes one service's answer.
+    ///
+    /// - Parameter data: The answer body.
+    /// - Returns: The mapped service.
+    /// - Throws: `HSError.decoding` when the body is not a service this app can show.
+    private static func service(from data: Data) throws -> ConnectedService {
+        guard let body = try? JSONDecoder().decode(JSONValue.self, from: data),
+              let service = Self.service(from: body)
+        else {
+            throw HSError.decoding
+        }
+        return service
+    }
+
+    /// Percent-encodes one path component, such as a service slug.
+    ///
+    /// - Parameter component: The component to encode.
+    /// - Returns: The encoded component.
+    private static func pathComponent(_ component: String) -> String {
+        var allowed = CharacterSet.urlPathAllowed
+        allowed.remove(charactersIn: "/")
+        return component.addingPercentEncoding(withAllowedCharacters: allowed) ?? component
+    }
+
     /// Maps a generated user to the signed-in user model.
     ///
     /// - Parameter user: The generated user view.
