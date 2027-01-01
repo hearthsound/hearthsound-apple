@@ -215,29 +215,25 @@ struct RadioScreen: View {
     /// - Returns: The section.
     private func genresSection(_ genres: [Genre]) -> some View {
         VStack(alignment: .leading, spacing: ShelfHeader.contentSpacing) {
-            HStack {
-                Text("Genres", bundle: #bundle)
-                    .font(.title3)
-                    .fontWeight(.semibold)
-                    .foregroundStyle(.primary)
+            HStack(spacing: 0) {
+                ShelfHeader(title: String(localized: "Genres", bundle: #bundle))
                 Spacer()
                 Button {
                     router.open(.genres)
                 } label: {
                     HStack(spacing: 4) {
                         Text("See All", bundle: #bundle)
-                            .font(.subheadline)
                         Image(systemName: "chevron.right")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
                     }
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
                     .frame(minHeight: 44)
+                    .padding(.horizontal)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("radio.genres.all")
             }
-            .padding(.horizontal)
             GenreGrid(session: session, cards: GenreCatalog.topLevel(in: genres))
             Button {
                 router.open(.genres)

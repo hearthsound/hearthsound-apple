@@ -7,47 +7,39 @@ import SwiftUI
 
 /// The color palettes of the genre cards.
 enum GenrePalette {
-    /// The six-digit hex colors of each palette, base color first.
-    private static let hexes: [[String]] = [
-        ["9E1326", "D93442", "D55107", "B1165B", "C16907"],
-        ["941862", "CB378C", "D74F1F", "7D3AB7", "D1535E"],
-        ["8D1E72", "C33CA0", "D44673", "8636AF", "D25450"],
-        ["722F9A", "A04FD2", "C44DA3", "5E48C8", "CC527F"],
-        ["4841AF", "6A64ED", "B554BC", "005DCA", "C65491"],
-        ["5F38A7", "8859E3", "0B84E1", "952D9D", "0093AB"],
-        ["005990", "0C82CB", "1191A8", "3C53CD", "099791"],
-        ["0A6262", "008E8E", "118DBD", "017460", "3683E0"],
-        ["0A644E", "009171", "8368E4", "0D7176", "0689D7"],
-        ["036639", "039454", "139682", "0F7904", "15959B"],
-        ["1E6704", "2C9401", "778D00", "0C7554", "14978B"],
-        ["9E1614", "D9372F", "CF4887", "B51446", "CC6004"],
-        ["873D02", "C05B08", "B47003", "B71C0E", "D15264"],
-        ["813D44", "B35E67", "B36E4E", "8A4A76", "AF6C81"],
-        ["335784", "517EB6", "7C7AB6", "1C6B91", "9276A7"],
-        ["941862", "CB378C", "8368E4", "952D9D", "1F86DE"],
+    /// The sRGB colors of each palette, base color first.
+    private static let palettes: [[UInt32]] = [
+        [0x9E1326, 0xD93442, 0xD55107, 0xB1165B, 0xC16907],
+        [0x941862, 0xCB378C, 0xD74F1F, 0x7D3AB7, 0xD1535E],
+        [0x8D1E72, 0xC33CA0, 0xD44673, 0x8636AF, 0xD25450],
+        [0x722F9A, 0xA04FD2, 0xC44DA3, 0x5E48C8, 0xCC527F],
+        [0x4841AF, 0x6A64ED, 0xB554BC, 0x005DCA, 0xC65491],
+        [0x5F38A7, 0x8859E3, 0x0B84E1, 0x952D9D, 0x0093AB],
+        [0x005990, 0x0C82CB, 0x1191A8, 0x3C53CD, 0x099791],
+        [0x0A6262, 0x008E8E, 0x118DBD, 0x017460, 0x3683E0],
+        [0x0A644E, 0x009171, 0x8368E4, 0x0D7176, 0x0689D7],
+        [0x036639, 0x039454, 0x139682, 0x0F7904, 0x15959B],
+        [0x1E6704, 0x2C9401, 0x778D00, 0x0C7554, 0x14978B],
+        [0x9E1614, 0xD9372F, 0xCF4887, 0xB51446, 0xCC6004],
+        [0x873D02, 0xC05B08, 0xB47003, 0xB71C0E, 0xD15264],
+        [0x813D44, 0xB35E67, 0xB36E4E, 0x8A4A76, 0xAF6C81],
+        [0x335784, 0x517EB6, 0x7C7AB6, 0x1C6B91, 0x9276A7],
+        [0x941862, 0xCB378C, 0x8368E4, 0x952D9D, 0x1F86DE],
     ]
 
     /// The colors of one palette.
     ///
-    /// - Parameter index: The palette index.
+    /// - Parameter index: The palette index, as `GenreArt` picks it.
     /// - Returns: The five sRGB colors, base color first.
     static func colors(for index: Int) -> [Color] {
-        let clamped = min(max(index, 0), hexes.count - 1)
-        return hexes[clamped].map(color(hex:))
-    }
-
-    /// Creates an sRGB color from a six-digit hex string.
-    ///
-    /// - Parameter hex: The six-digit hex string.
-    /// - Returns: The color, or black for an unreadable value.
-    private static func color(hex: String) -> Color {
-        let value = UInt64(hex, radix: 16) ?? 0
-        return Color(
-            .sRGB,
-            red: Double((value >> 16) & 0xFF) / 255,
-            green: Double((value >> 8) & 0xFF) / 255,
-            blue: Double(value & 0xFF) / 255
-        )
+        palettes[index].map { value in
+            Color(
+                .sRGB,
+                red: Double((value >> 16) & 0xFF) / 255,
+                green: Double((value >> 8) & 0xFF) / 255,
+                blue: Double(value & 0xFF) / 255
+            )
+        }
     }
 }
 
@@ -63,7 +55,7 @@ struct GenreArtwork: View {
             let colors = GenrePalette.colors(for: art.palette)
             context.fill(Path(rect), with: .color(colors[0]))
             for cloud in art.clouds {
-                let color = colors[min(max(cloud.color, 0), colors.count - 1)]
+                let color = colors[cloud.color]
                 let stops = (0...10).map { step -> Gradient.Stop in
                     let t = Double(step) / 10
                     let opacity = 0.92 * (exp(-4.5 * t * t) - exp(-4.5)) / (1 - exp(-4.5))
@@ -108,7 +100,10 @@ struct GenreCard: View {
                     GenreTitle(title: title)
                 }
                 .overlay(alignment: .bottomTrailing) {
-                    stateMark(state)
+                    if state.failure == nil {
+                        StationStateOverlay(state: state, isCompact: true)
+                            .padding(8)
+                    }
                 }
                 .overlay(alignment: .bottom) {
                     failureStrip(state)
@@ -122,33 +117,6 @@ struct GenreCard: View {
         .accessibilityLabel(Text(verbatim: state.accessibilityText))
         .accessibilityAddTraits(.isButton)
         .accessibilityIdentifier("genre.\(seed.key)")
-    }
-
-    /// The circle shown in the corner while the station starts or plays.
-    ///
-    /// - Parameter state: The station state.
-    /// - Returns: The mark, when one applies.
-    @ViewBuilder
-    private func stateMark(_ state: StationState) -> some View {
-        if state.failure == nil {
-            if state.isStarting {
-                ProgressView()
-                    .controlSize(.small)
-                    .tint(.white)
-                    .frame(width: 28, height: 28)
-                    .background(Circle().fill(.black.opacity(0.45)))
-                    .padding(8)
-                    .accessibilityHidden(true)
-            } else if state.isPlaying {
-                Image(systemName: "waveform")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 28, height: 28)
-                    .background(Circle().fill(.black.opacity(0.45)))
-                    .padding(8)
-                    .accessibilityHidden(true)
-            }
-        }
     }
 
     /// The strip along the bottom edge when the station failed to start.

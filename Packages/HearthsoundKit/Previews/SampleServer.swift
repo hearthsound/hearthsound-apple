@@ -220,17 +220,20 @@ enum SampleServer {
     ///   - kind: The seed kind.
     ///   - title: The station title.
     ///   - seedID: The seed's client id.
+    ///   - genre: The seed genre, for a genre station.
     ///   - numbers: The sample song numbers in the first batch.
     /// - Returns: The stub answer.
     static func radioStart(
         kind: String = "track",
         title: String = "Sample Song 1 Radio",
         seedID: String = "tr_1",
+        genre: String? = nil,
         numbers: [Int]
     ) -> StubResponse {
         let items = numbers.map(radioItem).joined(separator: ",")
+        let genreValue = genre.map { "\"\($0)\"" } ?? "null"
         let body = "{\"id\":\"rs_preview\",\"kind\":\"\(kind)\",\"title\":\"\(title)\","
-            + "\"seedId\":\"\(seedID)\",\"genre\":null,\"items\":[\(items)]}"
+            + "\"seedId\":\"\(seedID)\",\"genre\":\(genreValue),\"items\":[\(items)]}"
         return json(body)
     }
 

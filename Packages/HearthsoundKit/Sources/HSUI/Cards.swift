@@ -251,6 +251,8 @@ struct CoverBadge: View {
             .frame(width: 28, height: 28)
             .background(Circle().fill(Color.hsRunning))
             .padding(8)
+            // Covers do not grow with the text, so the badge on them does not either.
+            .dynamicTypeSize(.large)
             .accessibilityHidden(true)
     }
 }

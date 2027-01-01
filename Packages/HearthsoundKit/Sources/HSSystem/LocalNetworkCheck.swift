@@ -55,8 +55,7 @@ public struct LocalNetworkCheck: Sendable {
             case .preparing:
                 continuation.yield(.checkPath)
             case .waiting:
-                let denied = connection.currentPath?.unsatisfiedReason == .localNetworkDenied
-                continuation.yield(denied ? .blocked : .connectable)
+                continuation.yield(isPathDenied(connection) ? .blocked : .connectable)
             default:
                 break
             }

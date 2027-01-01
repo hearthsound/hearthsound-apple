@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // StorageView: the storage settings for downloads and played songs.
 import Foundation
+import HSDesign
 import HSModel
 import HSScreens
 import HSStore
@@ -67,6 +68,7 @@ struct StorageView: View {
                 )) {
                     Text("Use Cellular Data", bundle: #bundle)
                 }
+                .tint(Color.hsRunning)
                 .accessibilityIdentifier("storage.cellular")
                 Button(role: .destructive) {
                     confirmingRemoveAll = true

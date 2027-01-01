@@ -170,28 +170,34 @@ struct StationState {
     }
 }
 
-/// The spinner or waveform drawn over a station cover: a spinner while the
+/// The spinner or waveform drawn over a station's cover or genre card: a spinner while the
 /// start runs and a waveform while its songs play.
 struct StationStateOverlay: View {
     /// The state to draw.
     let state: StationState
+    /// Whether the mark is small, for a corner.
+    var isCompact = false
 
     /// The mark, when one applies.
-    @ViewBuilder
     var body: some View {
-        if state.isStarting {
-            ProgressView()
-                .tint(.white)
-                .padding(10)
-                .background(Circle().fill(.black.opacity(0.45)))
-                .accessibilityHidden(true)
-        } else if state.isPlaying {
-            Image(systemName: "waveform")
-                .font(.title3.weight(.semibold))
-                .foregroundStyle(.white)
-                .padding(10)
-                .background(Circle().fill(.black.opacity(0.45)))
-                .accessibilityHidden(true)
+        if state.isStarting || state.isPlaying {
+            Group {
+                if state.isStarting {
+                    ProgressView()
+                        .controlSize(isCompact ? .small : .regular)
+                        .tint(.white)
+                } else {
+                    Image(systemName: "waveform")
+                        .font((isCompact ? Font.caption : .title3).weight(.semibold))
+                        .foregroundStyle(.white)
+                }
+            }
+            .padding(isCompact ? 0 : 10)
+            .frame(width: isCompact ? 28 : nil, height: isCompact ? 28 : nil)
+            .background(Circle().fill(.black.opacity(0.45)))
+            // Covers do not grow with the text, so the mark on them does not either.
+            .dynamicTypeSize(.large)
+            .accessibilityHidden(true)
         }
     }
 }

@@ -47,7 +47,20 @@ enum GenreCardScene: String, PreviewScene {
                 }
                 return SampleServer.answer(request)
             }
-        case .idle, .playing:
+        case .playing:
+            return .answering { request in
+                if request.path.hasSuffix("/api/v1/radio") {
+                    return SampleServer.radioStart(
+                        kind: "genre",
+                        title: GenreCardScene.title,
+                        seedID: "",
+                        genre: GenreCardScene.genre.name,
+                        numbers: [1, 2, 4]
+                    )
+                }
+                return SampleServer.answer(request)
+            }
+        case .idle:
             return .sample
         }
     }
