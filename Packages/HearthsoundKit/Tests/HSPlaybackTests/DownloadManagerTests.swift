@@ -43,6 +43,29 @@ private func songAnswer(
     )
 }
 
+
+/// An acquisition row for the fetch tests.
+private func acquisition(
+    id: String,
+    target: String,
+    state: AcquisitionState,
+    percent: Int? = nil,
+    reason: FailureReason? = nil
+) -> Acquisition {
+    Acquisition(
+        id: id,
+        targetID: target,
+        state: state,
+        percent: percent,
+        awaitingSource: false,
+        parkReason: nil,
+        fastStart: false,
+        progressive: false,
+        failureReason: reason,
+        failureDetail: nil
+    )
+}
+
 /// A stub handler answering `getSong` with the given size provider.
 private func songStub(size: @escaping @Sendable () -> Int64 = { 400 }) -> @Sendable (StubRequest) -> StubResponse {
     { request in
@@ -77,12 +100,21 @@ private final class DownloadHarness {
     let directory: URL
     let rest: RestClient
     var manager: DownloadManager!
+    /// Whether the account may ask the server to fetch songs.
+    var canAcquire: Bool
 
     /// Creates the harness around a stub handler.
     ///
     /// - Parameters:
     ///   - autoStart: Whether to create and start the manager at once; false lets the test prepare state first.
-    init(autoStart: Bool = true, handler: @escaping @Sendable (StubRequest) -> StubResponse) throws {
+    ///   - canAcquire: Whether the account may ask the server to fetch songs.
+    ///   - handler: The stub server handler.
+    init(
+        autoStart: Bool = true,
+        canAcquire: Bool = true,
+        handler: @escaping @Sendable (StubRequest) -> StubResponse
+    ) throws {
+        self.canAcquire = canAcquire
         server = StubServer(handler: handler)
         client = HTTPClient(log: HSLog { _, _ in })
         directory = FileManager.default.temporaryDirectory
@@ -119,7 +151,7 @@ private final class DownloadHarness {
             rest: rest,
             clock: ManualClockTiming(clock),
             canDownload: true,
-            canAcquire: true
+            canAcquire: canAcquire
         )
     }
 
@@ -300,9 +332,9 @@ struct DownloadManagerTests {
         await harness.shutdown()
     }
 
-    /// A song the server does not have fails as not on the server.
+    /// A song the server does not have fails as not on the server when the account may not fetch it.
     @Test func missingSongFailsNotOnServer() async throws {
-        let harness = try DownloadHarness(handler: songStub())
+        let harness = try DownloadHarness(canAcquire: false, handler: songStub())
         harness.manager.add(.liked, songs: [song("tr_cloud")])
         await poll {
             if case .failed(.notOnServer) = harness.manager.items["tr_cloud"]?.state { return true }
@@ -310,6 +342,7 @@ struct DownloadManagerTests {
         }
         #expect(harness.manager.items["tr_cloud"]?.state == .failed(.notOnServer))
         #expect(harness.transfers.starts.isEmpty)
+        #expect(!harness.server.requests.contains { $0.path.hasSuffix("/hsAcquire") })
         await harness.shutdown()
     }
 
@@ -400,9 +433,9 @@ struct DownloadManagerTests {
         await harness.shutdown()
     }
 
-    /// A song the server reports as deleted (error 70) fails as not on the server.
+    /// A song the server reports as deleted (error 70) fails as not on the server when it may not be fetched.
     @Test func lookupNotFoundIsMissing() async throws {
-        let harness = try DownloadHarness(handler: { request in
+        let harness = try DownloadHarness(canAcquire: false, handler: { request in
             if request.path == "/rest/getSong" {
                 return StubResponse.data(
                     Data("""
@@ -944,6 +977,219 @@ struct DownloadManagerTests {
         harness.transfers.emit(.progress(second, received: 200, expected: 400))
         await poll { harness.manager.summary(of: .liked).fraction == 0.75 }
         #expect(harness.manager.summary(of: .liked).fraction == 0.75)
+        await harness.shutdown()
+    }
+
+    /// Songs without a stored file are fetched in batches of fifty; a quota refusal midway waits the rest.
+    @Test func fetchBatchesAndQuotaMidList() async throws {
+        let batches = Locked<[[String]]>([])
+        let stub = songStub()
+        let forbidden = Data("""
+            {"subsonic-response":{"status":"failed","version":"1.16.1","error":
+            {"code":50,"message":"Not authorized","hearthsoundReason":"quota-exceeded"}}}
+            """.utf8)
+        let harness = try DownloadHarness(handler: { request in
+            if request.path.hasSuffix("/hsAcquire") {
+                let ids = request.formValues.filter { $0.name == "id" }.map(\.value)
+                var count = 0
+                batches.update {
+                    $0.append(ids)
+                    count = $0.count
+                }
+                if count >= 2 {
+                    return StubResponse.data(forbidden, status: 200, headers: ["Content-Type": "application/json"])
+                }
+                let list = ids.map {
+                    #"{"id":"ac_\#($0)","targetId":"\#($0)","state":"downloading","percent":10}"#
+                }.joined(separator: ",")
+                return StubResponse.data(
+                    Data(#"{"subsonic-response":{"status":"ok","acquisitions":{"acquisition":[\#(list)]}}}"#.utf8),
+                    status: 200,
+                    headers: ["Content-Type": "application/json"]
+                )
+            }
+            return stub(request)
+        })
+        let songs = (1...60).map { song(String(format: "tr_cloud_%02d", $0)) }
+        harness.manager.add(.liked, songs: songs)
+        await poll {
+            harness.manager.items.count == 60
+                && harness.manager.items.values.contains { $0.state == .waiting(.quota) }
+        }
+        #expect(batches.get().map(\.count) == [50, 10])
+        let first = try #require(batches.get().first)
+        #expect(harness.manager.items[first[0]]?.state == .fetching(percent: 10))
+        #expect(harness.manager.items[first[49]]?.state == .fetching(percent: 10))
+        #expect(harness.manager.items["tr_cloud_51"]?.state == .waiting(.quota))
+        #expect(harness.manager.items["tr_cloud_60"]?.state == .waiting(.quota))
+        let quotaAt = try #require(harness.library.setting(Int64.self, key: DownloadManager.quotaKey))
+        #expect(quotaAt > Int64(Date().timeIntervalSince1970 * 1000))
+
+        // A connect while the quota is used up sends no new request.
+        harness.manager.connected()
+        await harness.manager.waitUntilReconciled()
+        try await Task.sleep(for: .milliseconds(250))
+        #expect(batches.get().count == 2)
+
+        // Trying again asks once more.
+        harness.manager.retry(.liked)
+        await poll { batches.get().count == 3 }
+        await harness.shutdown()
+    }
+
+    /// A song that gained a stored file while the app was closed downloads as soon as a manager starts.
+    @Test func fetchStoredWhileClosed() async throws {
+        let stored = Locked(false)
+        let stub = songStub()
+        let remote = Data("""
+            {"subsonic-response":{"status":"ok","song":{"id":"tr_far","title":"Far",
+            "contentType":"","suffix":"","size":0,"duration":0,
+            "hearthsound":{"availability":"remote","inLibrary":true}}}}
+            """.utf8)
+        let harness = try DownloadHarness(handler: { request in
+            if request.path.hasSuffix("/hsAcquire") {
+                let ids = request.formValues.filter { $0.name == "id" }.map(\.value)
+                let list = ids.map {
+                    #"{"id":"ac_\#($0)","targetId":"\#($0)","state":"downloading","percent":50}"#
+                }.joined(separator: ",")
+                return StubResponse.data(
+                    Data(#"{"subsonic-response":{"status":"ok","acquisitions":{"acquisition":[\#(list)]}}}"#.utf8),
+                    status: 200,
+                    headers: ["Content-Type": "application/json"]
+                )
+            }
+            if request.path == "/rest/getSong" {
+                if stored.get() { return stub(request) }
+                return StubResponse.data(remote, status: 200, headers: ["Content-Type": "application/json"])
+            }
+            return StubResponse.data(Data(), status: 404)
+        })
+        harness.manager.add(.liked, songs: [song("tr_far")])
+        await poll { harness.manager.items["tr_far"]?.state == .fetching(percent: 50) }
+        #expect(harness.transfers.starts.isEmpty)
+
+        // The app closed and the server finished the fetch.
+        await harness.manager.stop()
+        stored.set(true)
+        let replacement = harness.makeManager()
+        let (_, job) = try await harness.started()
+        #expect(job.fileName == "tr_far-400.flac")
+        #expect(replacement.items["tr_far"]?.state == .downloading(fraction: nil))
+        await harness.shutdown()
+    }
+
+    /// A failed acquisition keeps its failure reason across a reconcile and a connect.
+    @Test func fetchFailureReasonKept() async throws {
+        let requests = Locked(0)
+        let stub = songStub()
+        let failed = Data("""
+            {"subsonic-response":{"status":"ok","acquisitions":{"acquisition":[
+            {"id":"ac_1","targetId":"tr_cloud","state":"failed","failureReason":"no-candidates",
+             "failureDetail":"Nothing found"}]}}}
+            """.utf8)
+        let harness = try DownloadHarness(handler: { request in
+            if request.path.hasSuffix("/hsAcquire") {
+                requests.update { $0 += 1 }
+                return StubResponse.data(failed, status: 200, headers: ["Content-Type": "application/json"])
+            }
+            return stub(request)
+        })
+        harness.manager.add(.liked, songs: [song("tr_cloud")])
+        await poll {
+            if case .failed(.fetchFailed) = harness.manager.items["tr_cloud"]?.state { return true }
+            return false
+        }
+        #expect(harness.manager.items["tr_cloud"]?.state == .failed(.fetchFailed("no-candidates")))
+        await harness.manager.waitUntilReconciled()
+        harness.manager.connected()
+        try await Task.sleep(for: .milliseconds(250))
+        #expect(harness.manager.items["tr_cloud"]?.state == .failed(.fetchFailed("no-candidates")))
+        #expect(requests.get() == 1)
+        #expect(harness.transfers.starts.isEmpty)
+        await harness.shutdown()
+    }
+
+    /// A live acquisition update changes the fetched song's progress and failed state.
+    @Test func acquisitionEventUpdatesFetchingSong() async throws {
+        let stub = songStub()
+        let harness = try DownloadHarness(handler: { request in
+            if request.path.hasSuffix("/hsAcquire") {
+                return StubResponse.data(
+                    Data("""
+                        {"subsonic-response":{"status":"ok","acquisitions":{"acquisition":[
+                        {"id":"ac_1","targetId":"tr_cloud","state":"searching"}]}}}
+                        """.utf8),
+                    status: 200,
+                    headers: ["Content-Type": "application/json"]
+                )
+            }
+            return stub(request)
+        })
+        harness.manager.add(.liked, songs: [song("tr_cloud")])
+        await poll { harness.manager.items["tr_cloud"]?.state == .fetching(percent: nil) }
+
+        harness.manager.apply(.acquisitionUpdated(acquisition(
+            id: "ac_1", target: "tr_cloud", state: .downloading, percent: 40
+        )))
+        #expect(harness.manager.items["tr_cloud"]?.state == .fetching(percent: 40))
+
+        harness.manager.apply(.acquisitionUpdated(acquisition(
+            id: "ac_1", target: "tr_cloud", state: .failed, reason: .verificationFailed
+        )))
+        #expect(
+            harness.manager.items["tr_cloud"]?.state == .failed(.fetchFailed(FailureReason.verificationFailed.rawValue))
+        )
+        await harness.shutdown()
+    }
+
+    /// A song with no acquisition any more is requested once more, then fails with no candidates.
+    @Test func availabilityResyncRequestsAgainThenFails() async throws {
+        let acquires = Locked(0)
+        let stub = songStub()
+        let harness = try DownloadHarness(handler: { request in
+            if request.path.hasSuffix("/hsAcquire") {
+                var count = 0
+                acquires.update {
+                    $0 += 1
+                    count = $0
+                }
+                if count >= 2 {
+                    return StubResponse.data(
+                        Data(#"{"subsonic-response":{"status":"ok","acquisitions":{"acquisition":[]}}}"#.utf8),
+                        status: 200,
+                        headers: ["Content-Type": "application/json"]
+                    )
+                }
+                return StubResponse.data(
+                    Data("""
+                        {"subsonic-response":{"status":"ok","acquisitions":{"acquisition":[
+                        {"id":"ac_1","targetId":"tr_cloud","state":"downloading","percent":30}]}}}
+                        """.utf8),
+                    status: 200,
+                    headers: ["Content-Type": "application/json"]
+                )
+            }
+            if request.path.hasSuffix("/hsGetAvailability") {
+                return StubResponse.data(
+                    Data("""
+                        {"subsonic-response":{"status":"ok","availabilities":{"availability":[
+                        {"id":"tr_cloud","state":"acquiring","inLibrary":true}]}}}
+                        """.utf8),
+                    status: 200,
+                    headers: ["Content-Type": "application/json"]
+                )
+            }
+            return stub(request)
+        })
+        harness.manager.add(.liked, songs: [song("tr_cloud")])
+        await poll { harness.manager.items["tr_cloud"]?.state == .fetching(percent: 30) }
+
+        await harness.manager.refreshNow()
+        #expect(acquires.get() == 2)
+        #expect(harness.manager.items["tr_cloud"]?.state == .fetching(percent: 30))
+        await harness.manager.refreshNow()
+        #expect(harness.manager.items["tr_cloud"]?.state == .failed(.fetchFailed("no-candidates")))
+        #expect(acquires.get() == 2)
         await harness.shutdown()
     }
 

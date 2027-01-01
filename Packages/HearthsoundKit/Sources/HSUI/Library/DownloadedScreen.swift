@@ -281,10 +281,17 @@ private struct DownloadedStatusLine: View {
             if summary.total == 0 {
                 Text(verbatim: songCount(0))
             } else if summary.failed > 0 {
-                Text(verbatim: String(
-                    format: String(localized: "%lld songs could not be downloaded", bundle: #bundle),
-                    Int64(summary.failed)
-                ))
+                if summary.notOnServer == summary.failed {
+                    Text(verbatim: String(
+                        format: String(localized: "%lld songs are not on the server", bundle: #bundle),
+                        Int64(summary.failed)
+                    ))
+                } else {
+                    Text(verbatim: String(
+                        format: String(localized: "%lld songs could not be downloaded", bundle: #bundle),
+                        Int64(summary.failed)
+                    ))
+                }
             } else if summary.isComplete {
                 Text(verbatim: songCount(summary.total))
             } else if summary.fraction != nil {

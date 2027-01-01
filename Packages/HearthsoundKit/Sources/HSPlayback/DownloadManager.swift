@@ -43,6 +43,8 @@ package struct DownloadSummary: Equatable, Sendable {
     package let done: Int
     /// How many failed.
     package let failed: Int
+    /// How many of the failed songs are not on the server.
+    package let notOnServer: Int
     /// Why the unfinished songs wait, when they wait.
     package let wait: DownloadWait?
     /// The share of the whole source that is downloaded, counting finished songs as complete,
@@ -55,12 +57,14 @@ package struct DownloadSummary: Equatable, Sendable {
         total: Int = 0,
         done: Int = 0,
         failed: Int = 0,
+        notOnServer: Int = 0,
         wait: DownloadWait? = nil,
         fraction: Double? = nil
     ) {
         self.total = total
         self.done = done
         self.failed = failed
+        self.notOnServer = notOnServer
         self.wait = wait
         self.fraction = fraction
     }
@@ -91,6 +95,8 @@ package final class DownloadManager {
     package nonisolated static let limitKey = "downloadLimit"
     /// Setting key holding when the daily fetch quota may be tried again, in unix milliseconds.
     package nonisolated static let quotaKey = "downloadQuotaAt"
+    /// How long a used-up daily fetch quota waits before it is tried again, in milliseconds.
+    private static let quotaWait: Int64 = 24 * 60 * 60 * 1000
 
     /// Unfinished songs by song id. Progress changes redraw one row.
     package private(set) var items: [String: DownloadItem] = [:]
@@ -126,6 +132,8 @@ package final class DownloadManager {
     private var hasRecovered = false
     private var isRecovering = false
     private var isRefreshingSources = false
+    private var isCheckingFetches = false
+    private var acquireRequests: [String: Int] = [:]
     private var sawDrained = false
     private var eventTask: Task<Void, Never>?
     private var stateTask: Task<Void, Never>?
@@ -211,6 +219,7 @@ package final class DownloadManager {
         let ids = sources[source] ?? []
         var doneCount = 0
         var failed = 0
+        var notOnServer = 0
         var wait: DownloadWait?
         var fractions: [Double] = []
         for id in ids {
@@ -226,12 +235,39 @@ package final class DownloadManager {
                 if wait == nil { wait = .server }
             case .downloading(let fraction):
                 fractions.append(fraction ?? 0)
-            case .failed:
+            case .failed(let failure):
                 failed += 1
+                if failure == .notOnServer { notOnServer += 1 }
             }
         }
         let whole = fractions.isEmpty ? nil : (Double(doneCount) + fractions.reduce(0, +)) / Double(ids.count)
-        return DownloadSummary(total: ids.count, done: doneCount, failed: failed, wait: wait, fraction: whole)
+        return DownloadSummary(
+            total: ids.count,
+            done: doneCount,
+            failed: failed,
+            notOnServer: notOnServer,
+            wait: wait,
+            fraction: whole
+        )
+    }
+
+    /// Whether a background refresh has work it can change: a playlist or Liked Songs source exists,
+    /// or a song waits for the server to fetch it.
+    package var needsBackgroundRefresh: Bool {
+        if sources.keys.contains(where: { source in
+            switch source {
+            case .playlist, .liked:
+                return true
+            default:
+                return false
+            }
+        }) {
+            return true
+        }
+        return items.values.contains { item in
+            if case .fetching = item.state { return true }
+            return false
+        }
     }
 
     /// How many wanted songs are still waiting or downloading.
@@ -372,6 +408,7 @@ package final class DownloadManager {
                 guard retryable else { continue }
                 didRetry = true
                 self.items.removeValue(forKey: id)
+                self.acquireRequests.removeValue(forKey: id)
                 if let attempt = try? self.library.attempt(songID: id) {
                     try? await self.library.removeAttempt(songID: id)
                     try? FileManager.default.removeItem(
@@ -473,9 +510,56 @@ package final class DownloadManager {
     ///
     /// - Parameter event: The event to apply.
     package func apply(_ event: ServerEvent) {
-        if case .trackUpgraded(let songID, _, _) = event {
+        switch event {
+        case .trackUpgraded(let songID, _, _):
             trackUpgraded(songID: songID)
+        case .acquisitionUpdated(let updated):
+            acquisitionUpdated(updated)
+        case .trackAvailability(let songID, let availability):
+            guard availability.isStored, !isStopped, isWanted(songID), !done.contains(songID),
+                  let item = items[songID], case .fetching = item.state
+            else { return }
+            item.state = .fetching(percent: 100)
+            requestReconcile()
+        default:
+            break
         }
+    }
+
+    /// Applies a live acquisition update to the song it targets, when that song is being downloaded.
+    ///
+    /// - Parameter updated: The acquisition the server reported.
+    private func acquisitionUpdated(_ updated: Acquisition) {
+        let songID = updated.targetID
+        guard !isStopped, isWanted(songID), !done.contains(songID),
+              let item = items[songID], case .fetching = item.state
+        else { return }
+        if updated.state == .completed {
+            item.state = .fetching(percent: 100)
+            acquireRequests.removeValue(forKey: songID)
+            requestReconcile()
+            return
+        }
+        if updated.state == .failed || updated.state == .cancelled {
+            item.state = .failed(Self.fetchFailure(from: updated))
+            acquireRequests.removeValue(forKey: songID)
+            return
+        }
+        item.state = .fetching(percent: updated.percent)
+    }
+
+    /// The failure of an acquisition row or update that failed or was cancelled.
+    ///
+    /// - Parameter acquisition: The row.
+    /// - Returns: The download failure to show.
+    private static func fetchFailure(from acquisition: Acquisition) -> DownloadFailure {
+        if let reason = acquisition.failureReason?.rawValue, !reason.isEmpty {
+            return .fetchFailed(reason)
+        }
+        if acquisition.state == .cancelled {
+            return .fetchFailed(FailureReason.cancelled.rawValue)
+        }
+        return .serverError
     }
 
     /// Marks a downloaded song out of date because the server has a better file.
@@ -506,9 +590,182 @@ package final class DownloadManager {
                 await self.recoverOnce()
             }
             await self.refreshStaleSources()
+            await self.resyncFetches()
             if !self.isStopped {
                 self.requestReconcile(allowRetry: true)
             }
+        }
+    }
+
+    /// Re-checks the songs being fetched and hands over whatever can be transferred now, for a
+    /// background refresh.
+    package func refreshNow() async {
+        guard !isStopped else { return }
+        await resyncFetches()
+        requestReconcile(allowRetry: true)
+        await waitUntilReconciled()
+    }
+
+    /// Checks the songs being fetched with the server.
+    ///
+    /// A stored song moves on to its transfer. A song with an active acquisition keeps its
+    /// progress; one with no acquisition is requested once more, then fails with no source.
+    private func resyncFetches() async {
+        guard !isCheckingFetches else { return }
+        isCheckingFetches = true
+        defer { isCheckingFetches = false }
+        guard canAcquire, AcquisitionService.isAvailable, !isStopped else { return }
+        let ids = items.keys.filter { id in
+            if let item = items[id], case .fetching = item.state { return true }
+            return false
+        }.sorted()
+        guard !ids.isEmpty else { return }
+        let quotaAt = library.setting(Int64.self, key: Self.quotaKey) ?? 0
+        if quotaAt > Self.milliseconds(Date()) { return }
+        var index = 0
+        while index < ids.count && !isStopped {
+            let chunk = Array(ids[index..<min(index + 100, ids.count)])
+            index += chunk.count
+            let entries: [AvailabilityEntry]
+            do {
+                entries = try await rest.availability(ids: chunk)
+            } catch let error as HSError {
+                if error == .unauthorized { onUnauthorized?() }
+                return
+            } catch {
+                return
+            }
+            guard !isStopped else { return }
+            let byID = Dictionary(entries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            var again: [String] = []
+            var stored = false
+            for id in chunk {
+                guard let item = items[id], case .fetching(let percent) = item.state else { continue }
+                guard let entry = byID[id] else {
+                    if (acquireRequests[id] ?? 0) < 2 {
+                        again.append(id)
+                    } else {
+                        item.state = .failed(.fetchFailed(FailureReason.noCandidates.rawValue))
+                        acquireRequests.removeValue(forKey: id)
+                    }
+                    continue
+                }
+                if entry.state.isStored {
+                    item.state = .fetching(percent: 100)
+                    stored = true
+                    continue
+                }
+                if let acquisitionID = entry.acquisitionID, !acquisitionID.isEmpty {
+                    item.state = .fetching(percent: entry.percent ?? percent)
+                    continue
+                }
+                if (acquireRequests[id] ?? 0) < 2 {
+                    again.append(id)
+                } else {
+                    item.state = .failed(.fetchFailed(FailureReason.noCandidates.rawValue))
+                    acquireRequests.removeValue(forKey: id)
+                }
+            }
+            if stored { requestReconcile() }
+            if !again.isEmpty { await requestAcquisitions(ids: again) }
+        }
+    }
+
+    /// Asks the server to fetch songs that have no stored file, in batches of fifty.
+    ///
+    /// A used-up quota marks the songs and every song after them as waiting for the quota and
+    /// records when to try again. Any other refusal fails them with its reason.
+    ///
+    /// - Parameter ids: The songs to request, in order.
+    private func requestAcquisitions(ids: [String]) async {
+        guard canAcquire, AcquisitionService.isAvailable, !isStopped, !ids.isEmpty else { return }
+        var index = 0
+        while index < ids.count && !isStopped {
+            let chunk = Array(ids[index..<min(index + 50, ids.count)])
+            index += chunk.count
+            for id in chunk where isWanted(id) && !done.contains(id) {
+                if let item = items[id], case .fetching = item.state { continue }
+                items[id] = DownloadItem(state: .fetching(percent: nil))
+            }
+            let rows: [Acquisition]
+            do {
+                rows = try await rest.acquire(ids: chunk, priority: .background)
+            } catch let error as HSError {
+                switch error {
+                case .unauthorized:
+                    onUnauthorized?()
+                    return
+                case .forbidden(let reason):
+                    await refuseAcquire(reason: reason, ids: Array(ids[(index - chunk.count)...]))
+                    return
+                default:
+                    let waiting: DownloadWait = error == .offline ? .connection : .server
+                    for id in chunk where isWanted(id) && !done.contains(id) {
+                        if let item = items[id], case .fetching = item.state {
+                            item.state = .waiting(waiting)
+                        }
+                    }
+                    return
+                }
+            } catch {
+                for id in chunk where isWanted(id) && !done.contains(id) {
+                    if let item = items[id], case .fetching = item.state {
+                        item.state = .waiting(.server)
+                    }
+                }
+                return
+            }
+            guard !isStopped else { return }
+            for id in chunk {
+                acquireRequests[id, default: 0] += 1
+            }
+            let byID = Dictionary(rows.map { ($0.targetID, $0) }, uniquingKeysWith: { first, _ in first })
+            for id in chunk where isWanted(id) && !done.contains(id) {
+                guard let item = items[id], case .fetching = item.state, let row = byID[id] else { continue }
+                applyAcquisition(row, to: id, item: item)
+            }
+        }
+    }
+
+    /// Applies one row of an acquire answer to a song being fetched.
+    ///
+    /// - Parameters:
+    ///   - row: The acquisition row.
+    ///   - songID: The song's client id.
+    ///   - item: The song's item.
+    private func applyAcquisition(_ row: Acquisition, to songID: String, item: DownloadItem) {
+        if row.state == .completed {
+            item.state = .fetching(percent: 100)
+            acquireRequests.removeValue(forKey: songID)
+            requestReconcile()
+            return
+        }
+        if row.state == .failed || row.state == .cancelled {
+            item.state = .failed(Self.fetchFailure(from: row))
+            acquireRequests.removeValue(forKey: songID)
+            return
+        }
+        item.state = .fetching(percent: row.percent)
+    }
+
+    /// Applies the server's refusal of an acquire request to the songs that were being requested.
+    ///
+    /// - Parameters:
+    ///   - reason: The stored refusal reason, when the server named one.
+    ///   - ids: The songs of the refused request and the requests after it.
+    private func refuseAcquire(reason: String?, ids: [String]) async {
+        if reason == FailureReason.quotaExceeded.rawValue {
+            let until = Self.milliseconds(Date()) + Self.quotaWait
+            await library.setSetting(until, key: Self.quotaKey)
+            for id in ids where isWanted(id) && !done.contains(id) {
+                items[id] = DownloadItem(state: .waiting(.quota))
+            }
+            return
+        }
+        let raw = reason.flatMap { $0.isEmpty ? nil : $0 } ?? FailureReason.permissionDenied.rawValue
+        for id in ids where isWanted(id) && !done.contains(id) {
+            items[id] = DownloadItem(state: .failed(.fetchFailed(raw)))
+            acquireRequests.removeValue(forKey: id)
         }
     }
 
@@ -735,6 +992,7 @@ package final class DownloadManager {
         let wanted = Set(snapshot.sources.flatMap(\.songIDs))
         for id in Array(items.keys) where !wanted.contains(id) {
             items.removeValue(forKey: id)
+            acquireRequests.removeValue(forKey: id)
         }
     }
 
@@ -925,6 +1183,7 @@ package final class DownloadManager {
                 // A closed store deletes nothing more.
             }
             items.removeValue(forKey: songID)
+            acquireRequests.removeValue(forKey: songID)
             done.remove(songID)
         }
     }
@@ -996,11 +1255,17 @@ package final class DownloadManager {
         let allowsCellular = library.setting(Bool.self, key: Self.cellularKey) ?? false
         let quality = DownloadQuality(rawValue: library.setting(String.self, key: Self.qualityKey) ?? "") ?? .original
         let blockedWait = pathWait(allowsCellular: allowsCellular)
+        let quotaAt = library.setting(Int64.self, key: Self.quotaKey) ?? 0
+        let quotaBlocked = quotaAt > Self.milliseconds(Date())
+        let fetchesAllowed = canAcquire && AcquisitionService.isAvailable
 
         // Wanted songs: settle what is finished, cancel what runs for nothing or cannot run, collect what needs a lookup.
         var needLookup: [String] = []
         for songID in holders.keys.sorted() {
             if let item = items[songID], case .failed = item.state, attemptsBySong[songID] == nil {
+                continue
+            }
+            if let item = items[songID], case .fetching(let percent) = item.state, percent != 100 {
                 continue
             }
             if let existing = rowsBySong[songID] {
@@ -1098,6 +1363,7 @@ package final class DownloadManager {
                 done.remove(songID)
             }
             items.removeValue(forKey: songID)
+            acquireRequests.removeValue(forKey: songID)
         }
 
         // Look up the stored file of songs that need a transfer, batched by source and four at a time.
@@ -1169,6 +1435,7 @@ package final class DownloadManager {
                 }
                 guard !isStopped else { return }
             }
+            var toAcquire: [String] = []
             for id in needLookup {
                 if let item = items[id], case .failed = item.state { continue }
                 if let lookup = lookups[id], let file = lookup.file {
@@ -1179,10 +1446,25 @@ package final class DownloadManager {
                         existingAttempts: attemptsBySong[id]?.attempts ?? 0
                     )
                 } else if missing.contains(id) {
-                    items[id] = DownloadItem(state: .failed(.notOnServer))
+                    if fetchesAllowed {
+                        if quotaBlocked {
+                            items[id] = DownloadItem(state: .waiting(.quota))
+                        } else if let item = items[id], case .fetching = item.state {
+                            // Already being fetched: its progress and events update it.
+                            _ = item
+                        } else {
+                            items[id] = DownloadItem(state: .fetching(percent: nil))
+                            toAcquire.append(id)
+                        }
+                    } else {
+                        items[id] = DownloadItem(state: .failed(.notOnServer))
+                    }
                 } else {
                     items[id] = DownloadItem(state: .waiting(networkPath.isSatisfied ? .server : .connection))
                 }
+            }
+            if !toAcquire.isEmpty, !isStopped {
+                await requestAcquisitions(ids: toAcquire)
             }
         }
         resumeDrainWaiters()

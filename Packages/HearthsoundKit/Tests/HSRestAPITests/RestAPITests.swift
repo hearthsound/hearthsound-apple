@@ -250,6 +250,36 @@ struct RestAPITests {
         #expect(secondRequest.formValues.contains { $0.name == "retry" && $0.value == "1" })
     }
 
+    /// Checks a batch acquire sends every id and the background priority.
+    @Test func acquireBatchRequest() async throws {
+        let body = """
+        {"subsonic-response":{"status":"ok","acquisitions":{"acquisition":[
+          {"id":"ac_1","targetId":"tr_1","state":"queued"},
+          {"id":"ac_2","targetId":"tr_2","state":"searching","percent":5}
+        ]}}}
+        """
+        let server = StubServer { _ in
+            StubResponse.data(jsonData(body), status: 200, headers: ["Content-Type": "application/json"])
+        }
+        defer { server.stop() }
+        let client = HTTPClient(log: quietLog())
+        defer { client.invalidate() }
+        let connection = ServerConnection(address: server.baseURL, apiKey: "k", clientName: "c")
+        let rest = RestClient(connection: connection, http: client)
+
+        let rows = try await rest.acquire(ids: ["tr_1", "tr_2"], priority: .background)
+        #expect(rows.map(\.targetID) == ["tr_1", "tr_2"])
+        #expect(rows.map(\.state) == [.queued, .searching])
+        #expect(rows[1].percent == 5)
+        let request = try #require(server.requests.first)
+        #expect(request.formValues.filter { $0.name == "id" }.map(\.value) == ["tr_1", "tr_2"])
+        #expect(request.formValues.contains { $0.name == "priority" && $0.value == "background" })
+
+        let empty = try await rest.acquire(ids: [], priority: .background)
+        #expect(empty.isEmpty)
+        #expect(server.requests.count == 1)
+    }
+
     /// Checks the stored-file mapping, including the empty content type case.
     @Test func songMapping() async throws {
         let withFile = """

@@ -53,6 +53,28 @@
         }
       }
     },
+    "%lld songs are not on the server": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld song is not on the server"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld songs are not on the server"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld songs could not be downloaded": {
       "localizations": {
         "en": {
