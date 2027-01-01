@@ -92,6 +92,8 @@ package final class SessionModel {
     package let lyrics: LyricsModel
     /// The songs and albums the server is fetching.
     package let fetches: FetchesModel
+    /// The connected services, their forms and their playlist schedules.
+    package let services: ServicesModel
     /// A counter bumped after every debounced library change refresh.
     package private(set) var libraryRevision = 0
     /// A counter per entity id, bumped when the indexer stores more about it.
@@ -289,6 +291,11 @@ package final class SessionModel {
         self.lyrics = lyrics
         let fetches = FetchesModel(native: native, rest: rest)
         self.fetches = fetches
+        let services = ServicesModel(native: native, clock: clock)
+        self.services = services
+        services.onUnauthorized = { [weak self] in
+            self?.openReauthentication()
+        }
         lyrics.onUnauthorized = { [weak self] in
             self?.openReauthentication()
         }
@@ -1282,6 +1289,7 @@ package final class SessionModel {
     package func signOut() async {
         guard !isSigningOut else { return }
         isSigningOut = true
+        await services.close()
         await actions.sendPending(timeout: 5)
         await playback.drainPendingPlaysAndWait(timeout: 5)
         playback.shutdown()
@@ -1339,6 +1347,7 @@ package final class SessionModel {
     package func close() async {
         guard !isSigningOut else { return }
         isSigningOut = true
+        await services.close()
         await actions.close()
         await playback.close()
         await endWork()
@@ -1362,6 +1371,7 @@ package final class SessionModel {
         radioPreferences.stop()
         lyrics.stop()
         fetches.stop()
+        services.stop()
         sync.stop()
         home.stop()
         entityStatusTask?.cancel()
@@ -1791,6 +1801,7 @@ package final class SessionModel {
         actions.update(rest: newRest)
         lyrics.updateRest(newRest)
         fetches.update(native: newNative, rest: newRest)
+        services.update(native: newNative)
         radioPreferences.update(native: newNative)
         playlists.update(native: newNative, rest: newRest)
         playback.updateConnection(newConnection)

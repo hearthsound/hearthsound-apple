@@ -127,6 +127,19 @@ func accountFailureText(_ error: HSError) -> String {
     return String(localized: "The server did not answer. Try again in a moment.", bundle: #bundle)
 }
 
+/// The localized message for a failed service change.
+///
+/// - Parameter error: The error the change returned.
+/// - Returns: The message shown below the fields or the list.
+func serviceFailureText(_ error: HSError) -> String {
+    switch error {
+    case .server(status: 502), .server(status: 503), .unavailable:
+        return String(localized: "The service did not answer. Try again in a moment.", bundle: #bundle)
+    default:
+        return accountFailureText(error)
+    }
+}
+
 extension PasswordModel.FieldMessage {
     /// The localized message a password field shows.
     var text: String {

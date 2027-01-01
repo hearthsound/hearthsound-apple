@@ -184,4 +184,37 @@ extension ConnectedService {
     package var isDiscovery: Bool {
         layers.contains("discovery")
     }
+
+    /// The same service with another playlist schedule.
+    ///
+    /// - Parameter schedule: The schedule to show, or nil to drop it.
+    /// - Returns: A copy of the service.
+    package func withSchedule(_ schedule: PlaylistSchedule?) -> ConnectedService {
+        ConnectedService(
+            slug: slug,
+            name: name,
+            layers: layers,
+            linksInBrowser: linksInBrowser,
+            form: form,
+            isLinked: isLinked,
+            accountName: accountName,
+            config: config,
+            waitingPlays: waitingPlays,
+            failedPlays: failedPlays,
+            lastError: lastError,
+            schedule: schedule
+        )
+    }
+
+    /// The service after the account unlinked it: no account, no configuration and no schedule.
+    package var unlinked: ConnectedService {
+        ConnectedService(
+            slug: slug,
+            name: name,
+            layers: layers,
+            linksInBrowser: linksInBrowser,
+            form: form,
+            isLinked: false
+        )
+    }
 }

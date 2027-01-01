@@ -75,6 +75,13 @@ struct AccountView: View {
                     }
                     .accessibilityIdentifier("account.appPasswords")
                     .disabled(session.isSigningOut)
+                    NavigationLink {
+                        ServicesScreen(session: session)
+                    } label: {
+                        Text("Connected Services", bundle: #bundle)
+                    }
+                    .accessibilityIdentifier("account.services")
+                    .disabled(session.isSigningOut)
                 }
                 Section {
                     NavigationLink {
