@@ -17,11 +17,10 @@ struct PlayerView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(Router.self) private var router
     @State private var showDetails = false
-    @State private var panel: Panel = .artwork
-    @State private var backgroundFrame = CGRect.zero
+    @State private var panel: Panel
 
     /// Which panel the player shows under the header.
-    private enum Panel {
+    enum Panel {
         /// The large cover with the song info.
         case artwork
         /// The lyrics.
@@ -30,13 +29,21 @@ struct PlayerView: View {
         case queue
     }
 
+    /// Creates the player.
+    ///
+    /// - Parameters:
+    ///   - session: The signed-in session.
+    ///   - panel: The panel shown first.
+    init(session: SessionModel, panel: Panel = .artwork) {
+        self.session = session
+        _panel = State(initialValue: panel)
+    }
+
     /// The background and the layout for the current song.
     var body: some View {
         ZStack {
             if let song = session.playback.currentQueueSong {
-                PlayerBackground(session: session, song: song) { frame in
-                    backgroundFrame = frame
-                }
+                PlayerBackground(session: session, song: song)
                 if verticalSizeClass == .compact {
                     landscapeLayout(song)
                 } else if dynamicTypeSize.isAccessibilitySize {
@@ -70,21 +77,26 @@ struct PlayerView: View {
         GeometryReader { proxy in
             let side = max(min(proxy.size.width - 72, proxy.size.height * 0.4), 120)
             VStack(spacing: 0) {
-                header
-                if panel == .artwork {
-                    Spacer(minLength: 8)
-                    artwork(song, side: side)
-                    Spacer(minLength: 8)
-                    info(song)
-                    Spacer(minLength: 12)
-                } else {
-                    compactHeader(song)
-                        .padding(.top, 4)
+                Group {
+                    header
+                    if panel == .artwork {
+                        Spacer(minLength: 8)
+                        artwork(song, side: side)
+                        Spacer(minLength: 8)
+                        info(song)
+                        Spacer(minLength: 12)
+                    } else {
+                        compactHeader(song)
+                            .padding(.top, 4)
+                    }
+                }
+                .padding(.horizontal, PlayerLayout.margin)
+                if panel != .artwork {
                     panelView(panel)
                 }
                 bottom(song)
+                    .padding(.horizontal, PlayerLayout.margin)
             }
-            .padding(.horizontal, 24)
             .padding(.top, 4)
             .padding(.bottom, 12)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -102,41 +114,43 @@ struct PlayerView: View {
     private func landscapeLayout(_ song: Song) -> some View {
         GeometryReader { proxy in
             let column = min(proxy.size.width * 0.42, 360)
-            HStack(spacing: 24) {
+            HStack(spacing: 0) {
                 if panel == .artwork {
                     artwork(song, side: max(min(proxy.size.height - 48, proxy.size.width * 0.4), 100),
                             draggable: !dynamicTypeSize.isAccessibilitySize)
+                        .padding(.horizontal, PlayerLayout.margin)
                 } else {
                     panelView(panel)
                 }
-                if dynamicTypeSize.isAccessibilitySize {
-                    ScrollView {
+                Group {
+                    if dynamicTypeSize.isAccessibilitySize {
+                        ScrollView {
+                            VStack(spacing: 10) {
+                                header
+                                if panel == .artwork {
+                                    info(song, draggable: false)
+                                } else {
+                                    compactHeader(song)
+                                }
+                                bottom(song)
+                            }
+                        }
+                    } else {
                         VStack(spacing: 10) {
                             header
                             if panel == .artwork {
-                                info(song, draggable: false)
+                                info(song)
                             } else {
                                 compactHeader(song)
                             }
+                            Spacer(minLength: 0)
                             bottom(song)
                         }
                     }
-                    .frame(width: panel == .queue ? column : nil)
-                } else {
-                    VStack(spacing: 10) {
-                        header
-                        if panel == .artwork {
-                            info(song)
-                        } else {
-                            compactHeader(song)
-                        }
-                        Spacer(minLength: 0)
-                        bottom(song)
-                    }
-                    .frame(width: panel == .queue ? column : nil)
                 }
+                .frame(width: panel == .queue ? column : nil)
+                .padding(.trailing, PlayerLayout.margin)
             }
-            .padding(.horizontal, 24)
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -152,12 +166,15 @@ struct PlayerView: View {
     private func accessibilityLayout(_ song: Song) -> some View {
         if panel != .artwork {
             VStack(spacing: 12) {
-                header
-                compactHeader(song)
+                Group {
+                    header
+                    compactHeader(song)
+                }
+                .padding(.horizontal, PlayerLayout.margin)
                 panelView(panel)
                 bottom(song)
+                    .padding(.horizontal, PlayerLayout.margin)
             }
-            .padding(.horizontal, 24)
             .padding(.top, 4)
             .padding(.bottom, 24)
         } else {
@@ -168,7 +185,7 @@ struct PlayerView: View {
                     info(song, draggable: false)
                     bottom(song)
                 }
-                .padding(.horizontal, 24)
+                .padding(.horizontal, PlayerLayout.margin)
                 .padding(.top, 4)
                 .padding(.bottom, 24)
             }
@@ -186,7 +203,7 @@ struct PlayerView: View {
             LyricsView(session: session)
                 .id(session.playback.queue.currentEntry?.id)
         case .queue:
-            QueueList(session: session, backgroundFrame: backgroundFrame)
+            QueueList(session: session)
         case .artwork:
             EmptyView()
         }
@@ -386,15 +403,7 @@ struct PlayerView: View {
     /// - Returns: The menu button.
     private func moreMenu(_ song: Song) -> some View {
         Menu {
-            SongMenu(
-                session: session,
-                id: song.id,
-                feedback: song.feedback,
-                inLibrary: song.inLibrary,
-                albumID: song.albumID,
-                artistID: song.artists.first?.id,
-                song: song
-            )
+            SongMenu(session: session, song: song)
         } label: {
             Image(systemName: "ellipsis")
                 .font(.title3)

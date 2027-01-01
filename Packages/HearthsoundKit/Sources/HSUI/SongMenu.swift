@@ -1,31 +1,21 @@
 // SPDX-License-Identifier: MPL-2.0
-// SongMenu: the like, dislike, rating, library and navigation entries of one entity.
+// SongMenu: the play, playlist, download, opinion, library and navigation entries of one song.
 import Foundation
 import HSModel
 import HSScreens
 import SwiftUI
 
-/// The menu entries for one song, album or artist: like, dislike, rating,
+/// The menu entries for one song: playing it next, radio, playlists, download, like, dislike, rating,
 /// library membership, and Go to Album or Artist when those are known.
 struct SongMenu: View {
     /// The signed-in session.
     let session: SessionModel
-    /// The entity's client id.
-    let id: String
-    /// The opinion shown before the tap.
-    let feedback: Feedback
-    /// Whether the library holds the entity.
-    let inLibrary: Bool
-    /// The album to open with Go to Album, when any.
-    var albumID: String?
-    /// The artist to open with Go to Artist, when any.
-    var artistID: String?
-    /// The song the menu belongs to, when it is one song; adds Play Next and Play Last.
-    var song: Song?
-    /// Removes the song from the playlist whose menu this is, when any.
+    /// The song the menu belongs to.
+    let song: Song
+    /// The name of the entry that removes the song from where the menu opened.
+    var removeTitle: LocalizedStringKey = "Remove from Playlist"
+    /// Removes the song from the playlist or queue the menu opened in, when it can be removed there.
     var onRemove: (() -> Void)?
-    /// Removes the song from the queue whose menu this is, when any.
-    var onRemoveFromQueue: (() -> Void)?
     /// Whether removing has to wait, as while another change to the playlist is being saved.
     var isRemoveDisabled = false
 
@@ -33,53 +23,44 @@ struct SongMenu: View {
 
     /// The menu entries.
     var body: some View {
-        if let song {
-            QueueButtons { next in
-                session.enqueue(song, next: next)
+        let id = song.id
+        let feedback = song.feedback
+        let inLibrary = song.inLibrary
+        let albumID = song.albumID
+        let artistID = song.artists.first?.id
+        QueueButtons { next in
+            session.enqueue(song, next: next)
+        }
+        .disabled(!session.canPlayNow(song))
+        StartRadioButton(session: session, seed: .track(id))
+            .disabled(!session.isServerReachable)
+        Button {
+            router.addition = .song(song)
+        } label: {
+            Label {
+                Text("Add to Playlist", bundle: #bundle)
+            } icon: {
+                Image(systemName: "text.badge.plus")
             }
-            .disabled(!session.canPlayNow(song))
-            StartRadioButton(session: session, seed: .track(song.id))
-                .disabled(!session.isServerReachable)
-            Button {
-                router.addition = .song(song)
+        }
+        .disabled(!session.isServerReachable)
+        if session.account.canDownload {
+            downloadButton(song: song)
+        }
+        if let onRemove {
+            Button(role: .destructive) {
+                onRemove()
             } label: {
                 Label {
-                    Text("Add to Playlist", bundle: #bundle)
+                    Text(removeTitle, bundle: #bundle)
                 } icon: {
-                    Image(systemName: "text.badge.plus")
+                    Image(systemName: "minus.circle")
                 }
             }
-            .disabled(!session.isServerReachable)
-            if session.account.canDownload {
-                downloadButton(song: song)
-            }
-            if let onRemove {
-                Button(role: .destructive) {
-                    onRemove()
-                } label: {
-                    Label {
-                        Text("Remove from Playlist", bundle: #bundle)
-                    } icon: {
-                        Image(systemName: "minus.circle")
-                    }
-                }
-                .tint(.red)
-                .disabled(isRemoveDisabled)
-            }
-            if let onRemoveFromQueue {
-                Button(role: .destructive) {
-                    onRemoveFromQueue()
-                } label: {
-                    Label {
-                        Text("Remove from Queue", bundle: #bundle)
-                    } icon: {
-                        Image(systemName: "minus.circle")
-                    }
-                }
-                .tint(.red)
-            }
-            Divider()
+            .tint(.red)
+            .disabled(isRemoveDisabled)
         }
+        Divider()
         Button {
             session.actions.toggleLike(id: id, feedback: feedback)
         } label: {
@@ -89,7 +70,7 @@ struct SongMenu: View {
                 Image(systemName: feedback.isLiked ? "heart.slash" : "heart")
             }
         }
-        Button(role: feedback.isDisliked ? nil : .destructive) {
+        Button {
             session.actions.toggleDislike(id: id, feedback: feedback)
         } label: {
             Label {
@@ -98,7 +79,6 @@ struct SongMenu: View {
                 Image(systemName: "hand.thumbsdown")
             }
         }
-        .tint(feedback.isDisliked ? nil : Color.red)
         Divider()
         RatingMenu(rating: feedback.rating) { star in
             session.actions.rate(star, id: id, feedback: feedback)
@@ -114,28 +94,27 @@ struct SongMenu: View {
             }
         }
         .tint(inLibrary ? Color.red : nil)
-        if hasAlbum || hasArtist {
-            Divider()
-        }
-        if let albumID, !albumID.isEmpty {
-            Button {
-                router.open(.album(albumID))
-            } label: {
-                Label {
-                    Text("Go to Album", bundle: #bundle)
-                } icon: {
-                    Image(systemName: "square.stack")
+        Section {
+            if let albumID, !albumID.isEmpty {
+                Button {
+                    router.open(.album(albumID))
+                } label: {
+                    Label {
+                        Text("Go to Album", bundle: #bundle)
+                    } icon: {
+                        Image(systemName: "square.stack")
+                    }
                 }
             }
-        }
-        if let artistID, !artistID.isEmpty {
-            Button {
-                router.open(.artist(artistID))
-            } label: {
-                Label {
-                    Text("Go to Artist", bundle: #bundle)
-                } icon: {
-                    Image(systemName: "music.mic")
+            if let artistID, !artistID.isEmpty {
+                Button {
+                    router.open(.artist(artistID))
+                } label: {
+                    Label {
+                        Text("Go to Artist", bundle: #bundle)
+                    } icon: {
+                        Image(systemName: "music.mic")
+                    }
                 }
             }
         }
@@ -239,17 +218,5 @@ struct SongMenu: View {
         case .songs:
             return String(localized: "Downloaded Songs", bundle: #bundle)
         }
-    }
-
-    /// Whether Go to Album is offered.
-    private var hasAlbum: Bool {
-        guard let albumID else { return false }
-        return !albumID.isEmpty
-    }
-
-    /// Whether Go to Artist is offered.
-    private var hasArtist: Bool {
-        guard let artistID else { return false }
-        return !artistID.isEmpty
     }
 }

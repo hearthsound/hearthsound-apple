@@ -49,6 +49,7 @@ struct LyricsView: View {
         case .lyrics(let value):
             if value.isSynced {
                 SyncedLyricsView(playback: session.playback, lyrics: value)
+                    .padding(.horizontal, PlayerLayout.margin)
             } else {
                 plain(value)
             }
@@ -74,9 +75,11 @@ struct LyricsView: View {
                     }
                 }
             }
-            .padding(.vertical, 8)
+            .padding(.horizontal, PlayerLayout.margin)
+            .padding(.vertical, PlayerLayout.fade)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .fadesAtEdges([.top, .bottom])
     }
 
     /// Splits plain lyrics into verses: a line that opens a verse starts a new one.

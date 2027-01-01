@@ -70,7 +70,7 @@ struct SyncedLyricsView: View {
                     .padding(.vertical, geometry.size.height / 2)
                 }
                 .scrollIndicators(.hidden)
-                .mask(edgeFade)
+                .fadesAtEdges([.top, .bottom], length: geometry.size.height * 0.12)
                 .background {
                     LyricsClock(playback: playback, lyrics: lyrics) { position in
                         follow(position, proxy: proxy)
@@ -105,20 +105,6 @@ struct SyncedLyricsView: View {
             returnTask?.cancel()
             seekTask?.cancel()
         }
-    }
-
-    /// The mask that lets lines fade in at the bottom and out at the top.
-    private var edgeFade: some View {
-        LinearGradient(
-            stops: [
-                .init(color: .clear, location: 0),
-                .init(color: .black, location: 0.12),
-                .init(color: .black, location: 0.88),
-                .init(color: .clear, location: 1),
-            ],
-            startPoint: .top,
-            endPoint: .bottom
-        )
     }
 
     /// Whether the listener may seek to a line: not while nothing is loaded, or the song resolves, waits or failed.

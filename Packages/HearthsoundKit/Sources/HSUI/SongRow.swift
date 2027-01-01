@@ -140,7 +140,7 @@ struct SongRow: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(song.title)
                             .lineLimit(1)
-                        if let failure = downloadFailureText(item) ?? session.failureText(for: song.id) {
+                        if let failure = session.songFailureText(for: song.id) {
                             Text(verbatim: failure)
                                 .font(.subheadline)
                                 .foregroundStyle(.red)
@@ -202,24 +202,10 @@ struct SongRow: View {
     private var menu: some View {
         SongMenu(
             session: session,
-            id: song.id,
-            feedback: song.feedback,
-            inLibrary: song.inLibrary,
-            albumID: song.albumID,
-            artistID: song.artists.first?.id,
             song: song,
             onRemove: onRemove,
             isRemoveDisabled: isRemoveDisabled
         )
-    }
-
-    /// The failure line of a song whose download failed, when one failed.
-    ///
-    /// - Parameter item: The song's download item, when it has one.
-    /// - Returns: The localized failure text, or nil.
-    private func downloadFailureText(_ item: DownloadItem?) -> String? {
-        guard let item, case .failed(let failure) = item.state else { return nil }
-        return failure.text
     }
 
     /// The phone mark after the server fetch mark while a download is unfinished:

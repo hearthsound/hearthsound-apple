@@ -23,9 +23,10 @@ enum PageRowLayout {
 extension View {
     /// Gives a view the insets and least height of a plain list row, for rows on a page that is not a list.
     ///
+    /// - Parameter horizontal: The inset at both sides of the row.
     /// - Returns: The view with the row's padding and least height.
-    func pageRow() -> some View {
-        padding(.horizontal, PageRowLayout.horizontal)
+    func pageRow(horizontal: CGFloat = PageRowLayout.horizontal) -> some View {
+        padding(.horizontal, horizontal)
             .padding(.vertical, PageRowLayout.vertical)
             .frame(maxWidth: .infinity, minHeight: PageRowLayout.minHeight, alignment: .leading)
     }
@@ -35,13 +36,18 @@ extension View {
     /// - Parameters:
     ///   - isShown: Whether the line is drawn; false under the last row of a group.
     ///   - leading: Where the line starts, inset from the leading edge.
+    ///   - trailing: Where the line ends, inset from the trailing edge.
     /// - Returns: The view with the line at its bottom edge.
-    func pageRowSeparator(_ isShown: Bool, leading: CGFloat = PageRowLayout.horizontal) -> some View {
+    func pageRowSeparator(
+        _ isShown: Bool,
+        leading: CGFloat = PageRowLayout.horizontal,
+        trailing: CGFloat = PageRowLayout.horizontal
+    ) -> some View {
         overlay(alignment: .bottom) {
             if isShown {
                 Divider()
                     .padding(.leading, leading)
-                    .padding(.trailing, PageRowLayout.horizontal)
+                    .padding(.trailing, trailing)
             }
         }
     }

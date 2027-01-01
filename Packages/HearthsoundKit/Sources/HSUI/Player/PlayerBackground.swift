@@ -15,29 +15,8 @@ struct PlayerBackground: View {
     let session: SessionModel
     /// The song whose cover fills the background.
     let song: Song
-    /// Called with the background's frame in the global coordinate space.
-    var onFrame: (CGRect) -> Void = { _ in }
 
     /// The background.
-    var body: some View {
-        PlayerBackgroundFill(session: session, song: song)
-            .onGeometryChange(for: CGRect.self) { proxy in
-                proxy.frame(in: .global)
-            } action: { frame in
-                onFrame(frame)
-            }
-            .ignoresSafeArea()
-    }
-}
-
-/// The blurred cover and system material the player draws behind its content.
-struct PlayerBackgroundFill: View {
-    /// The signed-in session, for the artwork loader.
-    let session: SessionModel
-    /// The song whose cover fills the background.
-    let song: Song
-
-    /// The fill.
     var body: some View {
         ZStack {
             plainBackground
@@ -61,6 +40,7 @@ struct PlayerBackgroundFill: View {
                     .fill(.regularMaterial)
             }
         }
+        .ignoresSafeArea()
         .accessibilityHidden(true)
     }
 
@@ -71,27 +51,5 @@ struct PlayerBackgroundFill: View {
         #else
         Color(nsColor: .windowBackgroundColor)
         #endif
-    }
-}
-
-/// The part of the player background behind one view, so a queue header covers
-/// the songs scrolling beneath it with the same background.
-struct PlayerBackgroundSlice: View {
-    /// The signed-in session, for the artwork loader.
-    let session: SessionModel
-    /// The song whose cover fills the background.
-    let song: Song
-    /// The full-screen frame of the player background in the global coordinate space.
-    let full: CGRect
-
-    /// The slice.
-    var body: some View {
-        GeometryReader { proxy in
-            let origin = proxy.frame(in: .global).origin
-            PlayerBackgroundFill(session: session, song: song)
-                .frame(width: full.width, height: full.height)
-                .offset(x: full.minX - origin.x, y: full.minY - origin.y)
-        }
-        .clipped()
     }
 }

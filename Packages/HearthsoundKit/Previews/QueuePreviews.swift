@@ -141,33 +141,8 @@ enum QueueScene: String, PreviewScene {
     }
 }
 
-/// The queue over the player background, as the player shows it.
-private struct QueuePreviewView<Content: View>: View {
-    /// The signed-in session.
-    let session: SessionModel
-    /// The queue, given the measured frame of the player background.
-    let content: (CGRect) -> Content
-
-    @State private var backgroundFrame = CGRect.zero
-
-    /// The player background with the queue on top of it.
-    var body: some View {
-        ZStack {
-            if let song = session.playback.currentQueueSong {
-                PlayerBackground(session: session, song: song) { frame in
-                    backgroundFrame = frame
-                }
-            }
-            content(backgroundFrame)
-                .padding(.horizontal, 24)
-        }
-    }
-}
-
 #Preview("Queue", arguments: QueueScene.allCases) { scene in
     PreviewSession(chrome: .none, server: scene.server, prepare: scene.prepare) { session in
-        QueuePreviewView(session: session) { backgroundFrame in
-            QueueList(session: session, backgroundFrame: backgroundFrame)
-        }
+        PlayerView(session: session, panel: .queue)
     }
 }

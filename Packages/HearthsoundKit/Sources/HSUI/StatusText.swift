@@ -263,6 +263,18 @@ extension SessionModel {
         }
         return nil
     }
+
+    /// The localized message a song's row shows in place of its second line, when the song's download, a like,
+    /// a rating or its station failed.
+    ///
+    /// - Parameter id: The song's client id.
+    /// - Returns: The failure text, or nil when nothing failed.
+    func songFailureText(for id: String) -> String? {
+        if case .failed(let failure)? = downloads.items[id]?.state {
+            return failure.text
+        }
+        return failureText(for: id)
+    }
 }
 
 /// Formats a number of seconds as whole minutes, at least one.

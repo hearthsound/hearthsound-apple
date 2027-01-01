@@ -83,6 +83,5 @@ private func lyricsServer(_ lyrics: String) -> PreviewServer {
 #Preview("Lyrics", arguments: LyricsScene.allCases) { scene in
     PreviewSession(server: scene.server, prepare: scene.prepare) { session in
         LyricsView(session: session)
-            .padding(.horizontal, 24)
     }
 }
