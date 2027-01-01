@@ -495,6 +495,109 @@ struct ContractTests {
         limitedConsumer.cancel()
     }
 
+    /// Checks the account settings against the live server: app passwords, the password change and the
+    /// connected services an administrator sees.
+    @Test func accountSettings() async throws {
+        guard let urlString = ContractEnvironment.urlString, let address = URL(string: urlString) else {
+            Issue.record("HS_URL is not a valid URL")
+            return
+        }
+        let http = HTTPClient(log: contractLog())
+        defer { http.invalidate() }
+        let admin = try await SignInService(http: http).signIn(
+            address: address,
+            username: ContractEnvironment.user,
+            password: ContractEnvironment.password,
+            keyName: "contract-admin-\(UUID().uuidString.prefix(8))"
+        )
+        let adminConnection = ServerConnection(address: address, apiKey: admin.1, clientName: "hearthsound-contract")
+        let adminAPI = NativeAPI(connection: adminConnection, http: http)
+
+        // A user of the test's own.
+        let username = "m7-\(UUID().uuidString.prefix(8).lowercased())"
+        let password = "pw-\(UUID().uuidString.prefix(12).lowercased())"
+        let createBody = try JSONSerialization.data(withJSONObject: [
+            "username": username,
+            "password": password,
+            "isAdmin": false,
+        ])
+        let createRequest = adminConnection.native("/admin/users", method: "POST", body: createBody)
+        let (createData, createResponse) = try await http.data(for: createRequest)
+        #expect(
+            createResponse.statusCode == 201,
+            "creating a user answered \(createResponse.statusCode): \(String(decoding: createData, as: UTF8.self))"
+        )
+
+        let signedIn = try await SignInService(http: http).signIn(
+            address: address,
+            username: username,
+            password: password,
+            keyName: "contract-user-\(UUID().uuidString.prefix(8))"
+        )
+        let connection = ServerConnection(address: address, apiKey: signedIn.1, clientName: "hearthsound-contract")
+        let native = NativeAPI(connection: connection, http: http)
+
+        // An app password is created, listed and revoked.
+        let created = try await native.createCredential(.appPassword, name: "Contract App")
+        #expect(created.credential.prefix == nil)
+        #expect(!created.secret.isEmpty)
+        let listed = try await native.credentials(.appPassword)
+        #expect(listed.contains { $0.id == created.credential.id })
+        try await native.revokeCredential(.appPassword, id: created.credential.id)
+        let afterRevoke = try await native.credentials(.appPassword)
+        #expect(!afterRevoke.contains { $0.id == created.credential.id })
+
+        // A wrong current password changes nothing.
+        do {
+            _ = try await SignInService(http: http).changePassword(
+                address: address,
+                username: username,
+                current: password + "-wrong",
+                new: password + "-2",
+                keyName: "contract-change",
+                willChange: {}
+            )
+            Issue.record("a wrong current password was accepted")
+        } catch let error as PasswordChangeError {
+            #expect(error == .wrongPassword)
+        }
+
+        // The password changes: the new key works and the old one is refused.
+        let changed = try await SignInService(http: http).changePassword(
+            address: address,
+            username: username,
+            current: password,
+            new: password + "-2",
+            keyName: "contract-changed",
+            willChange: {}
+        )
+        #expect(changed.key != signedIn.1)
+        let newConnection = ServerConnection(address: address, apiKey: changed.key, clientName: "hearthsound-contract")
+        #expect(try await NativeAPI(connection: newConnection, http: http).session().username == username)
+        do {
+            _ = try await native.session()
+            Issue.record("the old key still works after the password change")
+        } catch let error as HSError {
+            #expect(error == .unauthorized)
+        }
+
+        // As an administrator: the fixture service decodes with its form, and a wrong token is refused.
+        let services = try await adminAPI.services()
+        let fixture = try #require(services.first { $0.slug == "fixdisc" })
+        let form = try #require(fixture.form)
+        #expect(!form.fields.isEmpty)
+        do {
+            _ = try await adminAPI.saveService(slug: "fixdisc", config: ["token": .string("bad")])
+            Issue.record("the fixture service accepted a wrong token")
+        } catch let error as HSError {
+            guard case .invalid(let detail) = error else {
+                Issue.record("a wrong token answered \(error)")
+                return
+            }
+            #expect(detail?.isEmpty == false)
+        }
+    }
+
     /// Polls an acquisition until the predicate matches or the timeout passes.
     @MainActor
     private func waitForAcquisition(

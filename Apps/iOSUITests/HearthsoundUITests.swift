@@ -1103,6 +1103,142 @@ final class HearthsoundUITests: XCTestCase {
         attachment.lifetime = .keepAlways
         add(attachment)
     }
+
+    /// Adds the limited account, changes its password, checks its keys, switches back to admin, signs
+    /// out and returns through Saved Accounts.
+    func testAccounts() throws {
+        continueAfterFailure = false
+        guard let serverURL = environment("HS_URL"), !serverURL.isEmpty else {
+            XCTFail("HS_URL is not set")
+            return
+        }
+        let user = environment("HS_USER") ?? "admin"
+        let password = environment("HS_PASSWORD") ?? ""
+        try launchSignedIn(serverURL: serverURL, user: user, password: password)
+        attach("accounts-admin-home")
+
+        // Settings, Accounts, Add Account, sign in as limited.
+        openAccounts()
+        let add = app.buttons["accounts.add"].firstMatch
+        scrollToHittable(add, maxSwipes: 10)
+        XCTAssertTrue(add.exists, "Add Account row missing")
+        add.tap()
+        connect(to: serverURL)
+        _ = waitForSignInOrCertificate()
+        signIn(username: "limited", password: "hearthsound-test")
+        XCTAssertTrue(accountButton.waitForExistence(timeout: 30), "adding limited did not sign in")
+        attach("accounts-limited-home")
+
+        // Change limited's password.
+        openSettings()
+        let passwordRow = app.buttons["account.password"].firstMatch
+        XCTAssertTrue(passwordRow.waitForExistence(timeout: 10), "Password row missing")
+        passwordRow.tap()
+        let current = app.secureTextFields["password.current"]
+        XCTAssertTrue(current.waitForExistence(timeout: 10), "password form missing")
+        current.tap()
+        current.typeText("hearthsound-test")
+        app.secureTextFields["password.new"].tap()
+        app.secureTextFields["password.new"].typeText("hearthsound-test-2")
+        app.secureTextFields["password.repeat"].tap()
+        app.secureTextFields["password.repeat"].typeText("hearthsound-test-2")
+        app.buttons["password.submit"].tap()
+        XCTAssertTrue(app.buttons["password.done"].waitForExistence(timeout: 20), "the password did not change")
+        attach("accounts-password-changed")
+        app.buttons["password.done"].tap()
+
+        // The account has one API key, the app's own.
+        let apiKeys = app.buttons["account.apiKeys"].firstMatch
+        scrollToHittable(apiKeys, maxSwipes: 6)
+        XCTAssertTrue(apiKeys.exists, "API Keys row missing")
+        apiKeys.tap()
+        let ownKeys = app.staticTexts.matching(
+            NSPredicate(format: "identifier BEGINSWITH 'credentials.row.' AND label CONTAINS 'This Device'")
+        )
+        XCTAssertTrue(ownKeys.firstMatch.waitForExistence(timeout: 15), "no key is marked This Device")
+        Thread.sleep(forTimeInterval: 0.5)
+        XCTAssertEqual(ownKeys.count, 1, "expected exactly one key marked This Device")
+        let allKeys = app.staticTexts.matching(NSPredicate(format: "identifier BEGINSWITH 'credentials.row.'"))
+        XCTAssertEqual(allKeys.count, 1, "expected exactly one API key after the password change")
+        attach("accounts-api-keys")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+
+        // Switch back to admin and find its playlist.
+        let accounts = app.buttons["account.accounts"].firstMatch
+        scrollToHittable(accounts, maxSwipes: 6)
+        XCTAssertTrue(accounts.exists, "Accounts row missing")
+        accounts.tap()
+        // Accounts of earlier test runs stay listed, and a new account joins the end of the list, so
+        // the admin of this run is the last admin row.
+        for _ in 0..<12 {
+            app.swipeUp(velocity: .fast)
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        let adminRows = app.buttons.matching(
+            NSPredicate(format: "identifier BEGINSWITH 'accounts.row.' AND label CONTAINS %@", user)
+        )
+        XCTAssertGreaterThan(adminRows.count, 0, "admin row missing")
+        let admin = adminRows.element(boundBy: adminRows.count - 1)
+        scrollToHittable(admin, maxSwipes: 12)
+        admin.tap()
+        XCTAssertTrue(accountButton.waitForExistence(timeout: 30), "switching back to admin did not finish")
+        tabButton("Library").tap()
+        let playlists = app.buttons["Playlists"].firstMatch
+        XCTAssertTrue(playlists.waitForExistence(timeout: 15), "Playlists row missing")
+        playlists.tap()
+        let playlist = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS 'Test Playlist'")).firstMatch
+        XCTAssertTrue(playlist.waitForExistence(timeout: 20), "Test Playlist missing for admin")
+        attach("accounts-admin-library")
+
+        // Sign out, pick limited under Saved Accounts, and arrive signed in.
+        signOut()
+        let saved = app.buttons.matching(
+            NSPredicate(format: "identifier BEGINSWITH 'connect.saved.' AND label CONTAINS 'limited'")
+        ).firstMatch
+        for _ in 0..<12 {
+            if saved.exists, saved.isHittable {
+                break
+            }
+            app.swipeUp(velocity: .fast)
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        XCTAssertTrue(saved.exists, "limited missing under Saved Accounts")
+        saved.tap()
+        XCTAssertTrue(accountButton.waitForExistence(timeout: 30), "picking limited did not sign in")
+        attach("accounts-limited-again")
+    }
+
+    /// Scrolls down until the element can be tapped, up to the given number of swipes.
+    private func scrollToHittable(_ element: XCUIElement, maxSwipes: Int = 8) {
+        for _ in 0..<maxSwipes {
+            if element.exists, element.isHittable {
+                return
+            }
+            app.swipeUp(velocity: .fast)
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+    }
+
+    /// Opens Settings from the tabs.
+    private func openSettings() {
+        let home = tabButton("Home")
+        if home.exists {
+            home.tap()
+        }
+        let account = accountButton
+        XCTAssertTrue(account.waitForExistence(timeout: 15), "account button missing")
+        account.tap()
+    }
+
+    /// Opens Settings, then Accounts.
+    private func openAccounts() {
+        openSettings()
+        let accounts = app.buttons["account.accounts"].firstMatch
+        scrollToHittable(accounts, maxSwipes: 6)
+        XCTAssertTrue(accounts.exists, "Accounts row missing")
+        accounts.tap()
+    }
     /// Downloads a song, waits for its mark and removes the download again.
     func testDownload() throws {
         continueAfterFailure = false
