@@ -140,11 +140,12 @@ struct CredentialsView: View {
             .accessibilityIdentifier("credentials.row.\(credential.id)")
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                 if !own {
-                    Button(role: .destructive) {
+                    Button {
                         confirming = credential
                     } label: {
                         Text("Revoke", bundle: #bundle)
                     }
+                    .tint(.red)
                 }
             }
             .contextMenu {
@@ -181,7 +182,7 @@ struct CredentialsView: View {
     private var footerText: LocalizedStringKey {
         kind == .apiKey
             ? "An API key lets another program use your account. The key of this device goes away when you sign out."
-            : "Other music apps sign in with an app password instead of their account password."
+            : "Other music apps sign in with an app password instead of your account password."
     }
 
     /// The question the revoke confirmation asks.
@@ -366,6 +367,19 @@ struct CreateCredentialSheet: View {
             }
             .navigationTitle(Text(title, bundle: #bundle))
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if !model.isCreated {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button {
+                            onDone()
+                        } label: {
+                            Text("Cancel", bundle: #bundle)
+                        }
+                        .disabled(model.phase == .creating)
+                        .accessibilityIdentifier("credentials.cancel")
+                    }
+                }
+            }
         }
         .interactiveDismissDisabled(model.phase == .creating || model.isCreated)
     }

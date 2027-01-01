@@ -833,13 +833,13 @@
         }
       }
     },
-    "Other music apps sign in with an app password instead of their account password.": {
+    "Other music apps sign in with an app password instead of your account password.": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Other music apps sign in with an app password instead of their account password."
+            "value": "Other music apps sign in with an app password instead of your account password."
           }
         }
       }
