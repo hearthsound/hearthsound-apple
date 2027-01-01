@@ -890,16 +890,6 @@
         }
       }
     },
-    "Connecting..." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Connecting..."
-          }
-        }
-      }
-    },
     "Continue" : {
       "localizations" : {
         "en" : {

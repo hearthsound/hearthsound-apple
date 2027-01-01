@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // AccountView: account details and sign out confirmation.
 import Foundation
+import HSDesign
 import HSModel
 import HSScreens
 import SwiftUI
@@ -161,16 +162,14 @@ struct AccountView: View {
                         confirmingSignOut = true
                     }
                 } label: {
-                    HStack(spacing: 8) {
+                    BusyLabel(isBusy: session.isSigningOut || preparingSignOut) {
                         Text("Sign Out", bundle: #bundle)
-                        if session.isSigningOut || preparingSignOut {
-                            ProgressView()
-                        }
                     }
                 }
                 .secondaryPill()
                 .tint(.red)
                 .disabled(session.isSigningOut || preparingSignOut)
+                .accessibilityLabel(Text("Sign Out", bundle: #bundle))
                 .accessibilityIdentifier("account.signOut")
             }
             .navigationTitle(Text("Settings", bundle: #bundle))

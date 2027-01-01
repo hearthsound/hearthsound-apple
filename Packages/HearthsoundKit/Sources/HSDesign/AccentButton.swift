@@ -15,7 +15,7 @@ public struct AccentButton: View {
     /// - Parameters:
     ///   - title: The button label.
     ///   - systemImage: The SF Symbol before the label, when any.
-    ///   - isBusy: Whether a small progress spinner shows before the label.
+    ///   - isBusy: Whether a small progress spinner replaces the label.
     ///   - action: The action run when the button is tapped.
     public init(
         _ title: Text,
@@ -36,6 +36,7 @@ public struct AccentButton: View {
         }
         .buttonStyle(.borderedProminent)
         .tint(Color.hsRunning)
+        .accessibilityLabel(title)
     }
 }
 
@@ -49,15 +50,8 @@ private struct AccentButtonLabel: View {
 
     /// The label with accent-contrast text, or secondary text when disabled.
     var body: some View {
-        Group {
-            if isBusy {
-                HStack(spacing: 8) {
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(isEnabled ? Color.hsOnAccent : Color.secondary)
-                    title
-                }
-            } else if let systemImage {
+        BusyLabel(isBusy: isBusy) {
+            if let systemImage {
                 Label {
                     title
                 } icon: {
@@ -68,6 +62,38 @@ private struct AccentButtonLabel: View {
             }
         }
         .foregroundStyle(isEnabled ? Color.hsOnAccent : Color.secondary)
+        .tint(isEnabled ? Color.hsOnAccent : Color.secondary)
+    }
+}
+
+/// A label that fades out and shows a small progress spinner in its place
+/// while busy, keeping the same size.
+public struct BusyLabel<Content: View>: View {
+    private let isBusy: Bool
+    private let content: Content
+
+    /// Creates a busy label.
+    ///
+    /// - Parameters:
+    ///   - isBusy: Whether the spinner shows in place of the content.
+    ///   - content: The content shown while not busy.
+    public init(isBusy: Bool, @ViewBuilder content: () -> Content) {
+        self.isBusy = isBusy
+        self.content = content()
+    }
+
+    /// The content, or a spinner over the same space, crossfading when busy changes.
+    public var body: some View {
+        content
+            .opacity(isBusy ? 0 : 1)
+            .overlay {
+                if isBusy {
+                    ProgressView()
+                        .controlSize(.small)
+                        .transition(.opacity)
+                }
+            }
+            .animation(.easeInOut(duration: 0.2), value: isBusy)
     }
 }
 
@@ -76,10 +102,10 @@ extension View {
     ///
     /// - Returns: The button styled as a full-width primary pill.
     public func primaryPill() -> some View {
-        controlSize(.extraLarge)
+        controlSize(.large)
             .buttonSizing(.flexible)
             .buttonBorderShape(.capsule)
-            .font(.title3.weight(.semibold))
+            .font(.body)
     }
 
     /// Makes a bordered button span the available width as a pill.
@@ -90,5 +116,6 @@ extension View {
             .controlSize(.large)
             .buttonSizing(.flexible)
             .buttonBorderShape(.capsule)
+            .font(.body)
     }
 }

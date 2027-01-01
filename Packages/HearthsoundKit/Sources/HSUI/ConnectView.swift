@@ -91,7 +91,7 @@ struct ConnectView: View {
         }
         .formActions {
             AccentButton(
-                Text(model.phase == .probing ? "Connecting..." : "Connect", bundle: #bundle),
+                Text("Connect", bundle: #bundle),
                 isBusy: model.phase == .probing
             ) {
                 connect()

@@ -390,16 +390,14 @@ struct ServiceView: View {
             Button(role: .destructive) {
                 confirmingDisconnect = true
             } label: {
-                HStack(spacing: 8) {
+                BusyLabel(isBusy: isDisconnecting) {
                     Text("Disconnect", bundle: #bundle)
-                    if isDisconnecting {
-                        ProgressView()
-                    }
                 }
             }
             .secondaryPill()
             .tint(.red)
             .disabled(isDisconnecting || isOffline)
+            .accessibilityLabel(Text("Disconnect", bundle: #bundle))
             .accessibilityIdentifier("service.disconnect")
         }
     }
