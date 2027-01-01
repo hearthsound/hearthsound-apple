@@ -261,6 +261,61 @@ struct HSStoreTests {
         #expect(await store.accounts.map(\.id) == ["account-first", "account-other"])
     }
 
+    /// Merging a saved user at the same address with a new pin keeps it, and gives it to the other account on that server.
+    @Test func saveKeepsANewPinForTheWholeServer() async throws {
+        let directory = try makeTemporaryDirectory()
+        let store = AccountStore(directory: directory, log: HSLog { _, _ in })
+        let address = try #require(URL(string: "https://music.example.test"))
+        let first = Account(
+            id: "account-first",
+            address: address,
+            userID: "us_1",
+            username: "admin",
+            displayName: "Admin",
+            keyID: "ak_1",
+            isAdmin: true,
+            canAcquire: true,
+            canDownload: true,
+            pinnedKeySHA256: "oldPin",
+            serverVersion: ServerVersion.minimum
+        )
+        let second = Account(
+            id: "account-second",
+            address: address,
+            userID: "us_2",
+            username: "listener",
+            displayName: "Listener",
+            keyID: "ak_2",
+            isAdmin: false,
+            canAcquire: true,
+            canDownload: true,
+            pinnedKeySHA256: "oldPin",
+            serverVersion: ServerVersion.minimum
+        )
+        _ = try await store.save(first)
+        _ = try await store.save(second, makeActive: false)
+
+        let again = Account(
+            id: "account-new",
+            address: address,
+            userID: "us_1",
+            username: "admin",
+            displayName: "Admin",
+            keyID: "ak_3",
+            isAdmin: true,
+            canAcquire: true,
+            canDownload: true,
+            pinnedKeySHA256: "newPin",
+            serverVersion: ServerVersion.minimum
+        )
+        let merged = try await store.save(again, makeActive: false)
+        #expect(merged.id == "account-first")
+        #expect(merged.pinnedKeySHA256 == "newPin")
+        let accounts = await store.accounts
+        #expect(accounts.first { $0.id == "account-first" }?.pinnedKeySHA256 == "newPin")
+        #expect(accounts.first { $0.id == "account-second" }?.pinnedKeySHA256 == "newPin")
+    }
+
     /// Making another saved account active changes the active id, and an unknown id is ignored.
     @Test func setActiveChoosesSavedAccount() async throws {
         let directory = try makeTemporaryDirectory()

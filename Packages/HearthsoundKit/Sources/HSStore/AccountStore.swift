@@ -92,7 +92,9 @@ package actor AccountStore {
     ///
     /// An account with the same id is replaced. A new account with the user id of an existing
     /// account reuses that account's id and keeps both address lists: there is one account per
-    /// server user.
+    /// server user. A pin carried by the saved account replaces the stored pin of the same
+    /// address, and applies to every saved account on that server, because one certificate pin
+    /// serves the whole server.
     ///
     /// - Parameters:
     ///   - account: The account to save.
@@ -102,14 +104,20 @@ package actor AccountStore {
     @discardableResult
     package func save(_ account: Account, makeActive: Bool = true) throws -> Account {
         var current = workingState()
-        let saved: Account
+        let savedIndex: Int
         if let index = current.accounts.firstIndex(where: { $0.id == account.id }) {
             current.accounts[index] = account
-            saved = account
+            savedIndex = index
         } else if let index = current.accounts.firstIndex(where: { $0.userID == account.userID }) {
             var kept = current.accounts[index].addresses
-            for endpoint in account.addresses where !kept.contains(where: { $0.address == endpoint.address }) {
-                kept.append(endpoint)
+            for endpoint in account.addresses {
+                if let at = kept.firstIndex(where: { $0.address == endpoint.address }) {
+                    if let pin = endpoint.pinnedKeySHA256 {
+                        kept[at].pinnedKeySHA256 = pin
+                    }
+                } else {
+                    kept.append(endpoint)
+                }
             }
             let merged = Account(
                 id: current.accounts[index].id,
@@ -126,11 +134,23 @@ package actor AccountStore {
                 addresses: kept
             )
             current.accounts[index] = merged
-            saved = merged
+            savedIndex = index
         } else {
             current.accounts.append(account)
-            saved = account
+            savedIndex = current.accounts.count - 1
         }
+        if let host = account.address.host, let pin = account.pinnedKeySHA256 {
+            let port = TrustPolicy.port(of: account.address)
+            for index in current.accounts.indices {
+                for endpointIndex in current.accounts[index].addresses.indices {
+                    let endpoint = current.accounts[index].addresses[endpointIndex]
+                    if endpoint.address.host == host, TrustPolicy.port(of: endpoint.address) == port {
+                        current.accounts[index].addresses[endpointIndex].pinnedKeySHA256 = pin
+                    }
+                }
+            }
+        }
+        let saved = current.accounts[savedIndex]
         if makeActive {
             current.activeID = saved.id
         }
