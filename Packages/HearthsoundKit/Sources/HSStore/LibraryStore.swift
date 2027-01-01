@@ -88,6 +88,10 @@ package struct KeptSongRow: Sendable, Equatable {
     package let file: StoredFile
     /// When the song was last played, in milliseconds since the reference date.
     package let lastPlayedAt: Int64
+    /// Whether the row is a download rather than a kept copy for playing again.
+    package let isDownload: Bool
+    /// Whether a download is out of date and should be fetched again.
+    package let isOutdated: Bool
 
     /// Creates a kept-song row.
     ///
@@ -98,13 +102,17 @@ package struct KeptSongRow: Sendable, Equatable {
     ///   - isTranscode: Whether the kept file is a transcode.
     ///   - file: The stored file the song had when it was kept.
     ///   - lastPlayedAt: When the song was last played, in milliseconds.
+    ///   - isDownload: Whether the row is a download.
+    ///   - isOutdated: Whether the download should be fetched again.
     package init(
         songID: String,
         fileName: String,
         byteCount: Int64,
         isTranscode: Bool,
         file: StoredFile,
-        lastPlayedAt: Int64
+        lastPlayedAt: Int64,
+        isDownload: Bool = false,
+        isOutdated: Bool = false
     ) {
         self.songID = songID
         self.fileName = fileName
@@ -112,6 +120,8 @@ package struct KeptSongRow: Sendable, Equatable {
         self.isTranscode = isTranscode
         self.file = file
         self.lastPlayedAt = lastPlayedAt
+        self.isDownload = isDownload
+        self.isOutdated = isOutdated
     }
 }
 
@@ -130,10 +140,14 @@ package final class LibraryStore: Sendable {
 
     private let accountDirectory: URL
     private let log: HSLog
-    private let writer: any DatabaseWriter
+    let writer: any DatabaseWriter
     private let pool: DatabasePool?
     private let queue: DatabaseQueue?
-    private let lifecycle = Lifecycle()
+    let lifecycle = Lifecycle()
+    /// Whether the database file was damaged and replaced or kept in memory.
+    package let wasRecreated: Bool
+    /// Whether the store runs in memory because no database file could be opened.
+    package let isInMemory: Bool
 
     /// The collection keys whose presence marks a list as read at least once.
     private enum ListKey {
@@ -160,6 +174,8 @@ package final class LibraryStore: Sendable {
         self.writer = opened.writer
         self.pool = opened.pool
         self.queue = opened.queue
+        self.wasRecreated = opened.wasRecreated
+        self.isInMemory = opened.isInMemory
     }
 
     // MARK: - List writes
@@ -799,7 +815,7 @@ package final class LibraryStore: Sendable {
             try Row.fetchAll(
                 db,
                 sql: """
-                    SELECT songID, fileName, byteCount, isTranscode, file, lastPlayedAt
+                    SELECT songID, fileName, byteCount, isTranscode, file, lastPlayedAt, isDownload, isOutdated
                     FROM keptSong ORDER BY lastPlayedAt, songID
                     """
             )
@@ -817,7 +833,7 @@ package final class LibraryStore: Sendable {
             try Row.fetchOne(
                 db,
                 sql: """
-                    SELECT songID, fileName, byteCount, isTranscode, file, lastPlayedAt
+                    SELECT songID, fileName, byteCount, isTranscode, file, lastPlayedAt, isDownload, isOutdated
                     FROM keptSong WHERE songID = ?
                     """,
                 arguments: [songID]
@@ -836,14 +852,16 @@ package final class LibraryStore: Sendable {
             try await writer.write { db in
                 try db.execute(
                     sql: """
-                        INSERT INTO keptSong (songID, fileName, byteCount, isTranscode, file, lastPlayedAt)
-                        VALUES (:songID, :fileName, :byteCount, :isTranscode, :file, :lastPlayedAt)
+                        INSERT INTO keptSong (songID, fileName, byteCount, isTranscode, file, lastPlayedAt, isDownload, isOutdated)
+                        VALUES (:songID, :fileName, :byteCount, :isTranscode, :file, :lastPlayedAt, :isDownload, :isOutdated)
                         ON CONFLICT(songID) DO UPDATE SET
                             fileName = excluded.fileName,
                             byteCount = excluded.byteCount,
                             isTranscode = excluded.isTranscode,
                             file = excluded.file,
-                            lastPlayedAt = excluded.lastPlayedAt
+                            lastPlayedAt = excluded.lastPlayedAt,
+                            isDownload = excluded.isDownload,
+                            isOutdated = excluded.isOutdated
                         """,
                     arguments: [
                         "songID": row.songID,
@@ -852,6 +870,8 @@ package final class LibraryStore: Sendable {
                         "isTranscode": row.isTranscode,
                         "file": file,
                         "lastPlayedAt": row.lastPlayedAt,
+                        "isDownload": row.isDownload,
+                        "isOutdated": row.isOutdated,
                     ]
                 )
             }
@@ -890,7 +910,7 @@ package final class LibraryStore: Sendable {
     ///
     /// - Parameter row: The row read from the `keptSong` table.
     /// - Returns: The row, or nil when its stored file cannot be decoded.
-    private static func keptSongRow(_ row: Row) -> KeptSongRow? {
+    static func keptSongRow(_ row: Row) -> KeptSongRow? {
         let encoded: String = row["file"]
         guard let data = encoded.data(using: .utf8),
               let file = try? JSONDecoder().decode(StoredFile.self, from: data)
@@ -901,7 +921,9 @@ package final class LibraryStore: Sendable {
             byteCount: row["byteCount"],
             isTranscode: row["isTranscode"],
             file: file,
-            lastPlayedAt: row["lastPlayedAt"]
+            lastPlayedAt: row["lastPlayedAt"],
+            isDownload: row["isDownload"],
+            isOutdated: row["isOutdated"]
         )
     }
 
@@ -909,9 +931,18 @@ package final class LibraryStore: Sendable {
     ///
     /// - Parameter file: The stored file.
     /// - Returns: The JSON text, or nil when encoding fails.
-    private static func encodeStoredFile(_ file: StoredFile) -> String? {
+    static func encodeStoredFile(_ file: StoredFile) -> String? {
         guard let data = try? JSONEncoder().encode(file) else { return nil }
         return String(decoding: data, as: UTF8.self)
+    }
+
+    /// Decodes a stored file from its JSON text.
+    ///
+    /// - Parameter text: The JSON text from the database.
+    /// - Returns: The stored file, or nil when decoding fails.
+    static func decodeStoredFile(_ text: String) -> StoredFile? {
+        guard let data = text.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(StoredFile.self, from: data)
     }
 
     /// Stores a counted play before it is sent to the server.
@@ -1003,7 +1034,7 @@ package final class LibraryStore: Sendable {
     ///
     /// Equal consecutive values are dropped, so a write that does not change
     /// what a screen shows does not redraw it.
-    private func observe<Value: Equatable & Sendable>(
+    func observe<Value: Equatable & Sendable>(
         _ fetch: @escaping @Sendable (Database) throws -> Value
     ) -> AsyncStream<Value> {
         guard !lifecycle.isClosed else {
@@ -1044,6 +1075,8 @@ package final class LibraryStore: Sendable {
         let writer: any DatabaseWriter
         let pool: DatabasePool?
         let queue: DatabaseQueue?
+        let wasRecreated: Bool
+        let isInMemory: Bool
     }
 
     /// Opens the database, recreating it once when it is damaged, and falling
@@ -1051,21 +1084,21 @@ package final class LibraryStore: Sendable {
     private static func open(directory: URL, log: HSLog) -> Opened {
         let fileURL = directory.appendingPathComponent(fileName)
         if let pool = attemptOpen(fileURL: fileURL, directory: directory) {
-            return Opened(writer: pool, pool: pool, queue: nil)
+            return Opened(writer: pool, pool: pool, queue: nil, wasRecreated: false, isInMemory: false)
         }
         log.error("Library database could not be opened; recreating it")
         removeDatabaseFiles(at: fileURL)
         if let pool = attemptOpen(fileURL: fileURL, directory: directory) {
-            return Opened(writer: pool, pool: pool, queue: nil)
+            return Opened(writer: pool, pool: pool, queue: nil, wasRecreated: true, isInMemory: false)
         }
         log.error("Library database could not be recreated; using memory")
         do {
             let queue = try DatabaseQueue()
             try migrate(queue)
-            return Opened(writer: queue, pool: nil, queue: queue)
+            return Opened(writer: queue, pool: nil, queue: queue, wasRecreated: true, isInMemory: true)
         } catch {
             let queue = try! DatabaseQueue()
-            return Opened(writer: queue, pool: nil, queue: queue)
+            return Opened(writer: queue, pool: nil, queue: queue, wasRecreated: true, isInMemory: true)
         }
     }
 
@@ -1271,6 +1304,36 @@ package final class LibraryStore: Sendable {
             try db.execute(sql: "ALTER TABLE playlist ADD COLUMN isPublic INTEGER NOT NULL DEFAULT 0")
             try db.execute(sql: "ALTER TABLE playlist ADD COLUMN isTemporary INTEGER NOT NULL DEFAULT 0")
         }
+        migrator.registerMigration("v6") { db in
+            try db.execute(sql: "ALTER TABLE keptSong ADD COLUMN isDownload INTEGER NOT NULL DEFAULT 0")
+            try db.execute(sql: "ALTER TABLE keptSong ADD COLUMN isOutdated INTEGER NOT NULL DEFAULT 0")
+            try db.execute(sql: """
+                CREATE TABLE downloadSource (
+                    key TEXT PRIMARY KEY NOT NULL,
+                    addedAt INTEGER NOT NULL,
+                    checkedAt INTEGER
+                )
+                """)
+            try db.execute(sql: """
+                CREATE TABLE downloadSourceSong (
+                    key TEXT NOT NULL REFERENCES downloadSource(key) ON DELETE CASCADE,
+                    position INTEGER NOT NULL,
+                    songID TEXT NOT NULL,
+                    PRIMARY KEY (key, position)
+                )
+                """)
+            try db.execute(sql: "CREATE INDEX downloadSourceSong_song ON downloadSourceSong(songID)")
+            try db.execute(sql: """
+                CREATE TABLE downloadAttempt (
+                    songID TEXT PRIMARY KEY NOT NULL,
+                    fileName TEXT NOT NULL,
+                    file TEXT NOT NULL,
+                    isTranscode INTEGER NOT NULL,
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    failure TEXT
+                )
+                """)
+        }
         try migrator.migrate(writer)
     }
 
@@ -1422,7 +1485,7 @@ package final class LibraryStore: Sendable {
     ///   - keepsDetails: Whether the conflict update leaves the stored explicit
     ///     flag alone; library membership is always written.
     /// - Returns: The statement ready for binding.
-    private static func upsertStatement(_ db: Database, keepsDetails: Bool) throws -> Statement {
+    static func upsertStatement(_ db: Database, keepsDetails: Bool) throws -> Statement {
         let details = keepsDetails ? "" : ",\n                isExplicit = excluded.isExplicit"
         return try db.cachedStatement(sql: """
             INSERT INTO song
@@ -1452,7 +1515,7 @@ package final class LibraryStore: Sendable {
     ///   - song: The song to store.
     ///   - statement: The statement from `upsertStatement(_:keepsDetails:)`.
     ///   - encoder: The JSON encoder shared by one store call.
-    private static func upsertSong(_ song: Song, using statement: Statement, encoder: JSONEncoder) throws {
+    static func upsertSong(_ song: Song, using statement: Statement, encoder: JSONEncoder) throws {
         let artistsData = try encoder.encode(song.artists)
         try statement.execute(arguments: [
             "id": song.id,
@@ -1478,7 +1541,8 @@ package final class LibraryStore: Sendable {
             db,
             sql: """
                 SELECT key FROM page
-                WHERE key LIKE 'album:%' OR key LIKE 'artist:%'
+                WHERE (key LIKE 'album:%' OR key LIKE 'artist:%')
+                  AND key NOT IN (SELECT key FROM downloadSource)
                 ORDER BY storedAt DESC, rowid DESC
                 LIMIT -1 OFFSET 200
                 """
@@ -1513,11 +1577,13 @@ package final class LibraryStore: Sendable {
         )
     }
 
-    /// Deletes songs no song list refers to any more.
-    private static func deleteOrphanSongs(_ db: Database) throws {
+    /// Deletes songs no song list or download source refers to any more.
+    static func deleteOrphanSongs(_ db: Database) throws {
         try db.execute(sql: """
             DELETE FROM song WHERE NOT EXISTS (
                 SELECT 1 FROM collectionSong WHERE collectionSong.songID = song.id
+            ) AND NOT EXISTS (
+                SELECT 1 FROM downloadSourceSong WHERE downloadSourceSong.songID = song.id
             )
             """)
     }
@@ -1679,13 +1745,13 @@ package final class LibraryStore: Sendable {
     }
 
     /// Converts a date to unix milliseconds.
-    private static func milliseconds(_ date: Date) -> Int64 {
+    static func milliseconds(_ date: Date) -> Int64 {
         Int64((date.timeIntervalSince1970 * 1000).rounded())
     }
 }
 
 /// A thread-safe closed flag so a store stops touching a closed database.
-private final class Lifecycle: @unchecked Sendable {
+final class Lifecycle: @unchecked Sendable {
     private let lock = NSLock()
     private var closed = false
 
