@@ -142,6 +142,8 @@ package final class DownloadManager {
     private var isRefreshingSources = false
     private var isCheckingFetches = false
     private var acquireRequests: [String: Int] = [:]
+    private var appliedCellular: Bool
+    private var blockedFiles: [String: StoredFile] = [:]
     private var retriedIDs: Set<String> = []
     private var sourceWriteTail: Task<Void, Never>?
     private var sawDrained = false
@@ -177,6 +179,7 @@ package final class DownloadManager {
         self.rest = rest
         self.clock = clock
         self.availableBytes = availableBytes
+        self.appliedCellular = library.setting(Bool.self, key: Self.cellularKey) ?? false
         self.canDownload = canDownload
         self.canAcquire = canAcquire
         self.revision = library.setting(Int.self, key: Self.revisionKey) ?? 0
@@ -393,6 +396,17 @@ package final class DownloadManager {
     /// changed network rule.
     package func settingsChanged() {
         guard !isStopped else { return }
+        let allowsCellular = library.setting(Bool.self, key: Self.cellularKey) ?? false
+        if allowsCellular != appliedCellular {
+            appliedCellular = allowsCellular
+            // Running transfers carry the old network permission on their requests: restart them.
+            Task { [weak self] in
+                guard let self else { return }
+                let running = await self.transfers.running()
+                guard !running.isEmpty else { return }
+                await self.transfers.cancel(songIDs: Set(running.map(\.songID)))
+            }
+        }
         requestReconcile()
     }
 
@@ -472,6 +486,7 @@ package final class DownloadManager {
         guard !isStopped, !library.isInMemory else { return }
         let matching = sources.filter { $0.key.collection == collection }.map(\.key)
         guard !matching.isEmpty else { return }
+        blockedFiles.removeAll()
         let previous = sourceWriteTail
         sourceWriteTail = Task { [weak self] in
             await previous?.value
@@ -522,6 +537,7 @@ package final class DownloadManager {
             return false
         }
         guard !missingSources.isEmpty else { return }
+        blockedFiles.removeAll()
         let previous = sourceWriteTail
         sourceWriteTail = Task { [weak self] in
             await previous?.value
@@ -646,6 +662,7 @@ package final class DownloadManager {
     /// - Parameter songID: The song's client id.
     package func trackUpgraded(songID: String) {
         guard !isStopped else { return }
+        blockedFiles.removeValue(forKey: songID)
         Task { [weak self] in
             guard let self, !self.isStopped else { return }
             if await self.files.outdated(songID: songID) {
@@ -660,6 +677,7 @@ package final class DownloadManager {
     /// refreshes old album sources and checks the stored files of single songs, then reconciles again.
     package func connected() {
         guard !isStopped else { return }
+        blockedFiles.removeAll()
         Task { [weak self] in
             guard let self else { return }
             self.requestReconcile(allowRetry: true)
@@ -1321,6 +1339,9 @@ package final class DownloadManager {
     /// Cancels the transfers of songs and deletes their rows, attempts and files at once.
     private func removeFilesNow(_ songIDs: [String]) async {
         guard !songIDs.isEmpty else { return }
+        for songID in songIDs {
+            blockedFiles.removeValue(forKey: songID)
+        }
         await transfers.cancel(songIDs: Set(songIDs))
         for songID in songIDs {
             do {
@@ -1407,16 +1428,21 @@ package final class DownloadManager {
         let quotaBlocked = quotaAt > Self.milliseconds(Date())
         let fetchesAllowed = canAcquire && AcquisitionService.isAvailable
         let limit = library.setting(Int64.self, key: Self.limitKey) ?? Self.defaultLimit
-        let usedBytes = (try? library.downloadBytes()) ?? 0
-        var reservedBytes: Int64 = 0
-        for songID in runningIDs {
-            guard let attempt = attemptsBySong[songID] else { continue }
-            reservedBytes += Self.expectedBytes(file: attempt.file, isTranscode: attempt.isTranscode)
-        }
 
         // Wanted songs: settle what is finished, cancel what runs for nothing or cannot run, collect what needs a lookup.
         var needLookup: [String] = []
+        var blocked: [String] = []
         for songID in holders.keys.sorted() {
+            if let item = items[songID], let cached = blockedFiles[songID] {
+                switch item.state {
+                case .waiting(.limit), .waiting(.space):
+                    blocked.append(songID)
+                    continue
+                default:
+                    blockedFiles.removeValue(forKey: songID)
+                    _ = cached
+                }
+            }
             if let item = items[songID], case .failed = item.state, attemptsBySong[songID] == nil {
                 continue
             }
@@ -1534,7 +1560,7 @@ package final class DownloadManager {
         }
 
         // Look up the stored file of songs that need a transfer, batched by source and four at a time.
-        if !needLookup.isEmpty {
+        if !needLookup.isEmpty || !blocked.isEmpty {
             var lookups: [String: SongLookup] = [:]
             /// Songs that exist on the server without a stored file.
             var missing: Set<String> = []
@@ -1626,20 +1652,36 @@ package final class DownloadManager {
                 }
                 if stop { break }
             }
+            let usedBytes: Int64
+            do {
+                usedBytes = try library.downloadBytes()
+            } catch {
+                resumeDrainWaiters()
+                return
+            }
+            var reservedBytes: Int64 = 0
+            for songID in runningIDs {
+                guard let attempt = attemptsBySong[songID] else { continue }
+                reservedBytes += Self.expectedBytes(file: attempt.file, isTranscode: attempt.isTranscode)
+            }
             var toAcquire: [String] = []
-            for id in needLookup {
+            for id in blocked + needLookup {
                 if let item = items[id], case .failed = item.state { continue }
-                if let lookup = lookups[id], let file = lookup.file {
+                let file = blockedFiles[id] ?? lookups[id]?.file
+                if let file {
                     let delivery = FormatPolicy.downloadDelivery(for: file, quality: quality)
                     let expected = Self.expectedBytes(file: file, isTranscode: delivery == .transcode)
                     if limit > 0, usedBytes + reservedBytes + expected > limit {
                         items[id] = DownloadItem(state: .waiting(.limit))
+                        blockedFiles[id] = file
                         continue
                     }
                     if availableBytes() - (reservedBytes + expected) <= Self.minimumFreeBytes {
                         items[id] = DownloadItem(state: .waiting(.space))
+                        blockedFiles[id] = file
                         continue
                     }
+                    blockedFiles.removeValue(forKey: id)
                     reservedBytes += expected
                     await startTransfer(
                         songID: id,
@@ -1647,6 +1689,8 @@ package final class DownloadManager {
                         quality: quality,
                         existingAttempts: attemptsBySong[id]?.attempts ?? 0
                     )
+                } else if blockedFiles[id] != nil {
+                    continue
                 } else if gone.contains(id) {
                     items[id] = DownloadItem(state: .failed(.notOnServer))
                 } else if missing.contains(id) {

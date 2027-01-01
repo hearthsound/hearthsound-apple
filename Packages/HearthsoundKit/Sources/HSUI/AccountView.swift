@@ -3,7 +3,6 @@
 import Foundation
 import HSModel
 import HSScreens
-import HSStore
 import SwiftUI
 
 /// The account sheet showing the user, server, version and Sign Out.
@@ -181,23 +180,6 @@ struct AccountView: View {
             StorageView.sizeText(used)
         )
         return "\(base) \(extra)"
-    }
-
-    /// The name of one storage limit.
-    ///
-    /// - Parameter limit: The limit in bytes; zero is Off.
-    /// - Returns: The localized name.
-    private static func limitLabel(_ limit: Int64) -> LocalizedStringKey {
-        switch limit {
-        case 0: "Off"
-        case 500_000_000: "500 MB"
-        case 1_000_000_000: "1 GB"
-        case 2_000_000_000: "2 GB"
-        case 5_000_000_000: "5 GB"
-        case 10_000_000_000: "10 GB"
-        case 20_000_000_000: "20 GB"
-        default: "Off"
-        }
     }
 
     /// The app's short version string from its bundle.

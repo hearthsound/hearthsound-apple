@@ -385,9 +385,11 @@ package final class SessionModel {
         search.canPlay = { [weak self] song in self?.canPlayNow(song) ?? false }
         downloads.onFinished = { [weak self] songID in
             self?.saveDownloadExtras(songID: songID)
+            Task { [weak self] in await self?.refreshDownloadUsage() }
         }
         downloads.onRemoved = { [weak self] songIDs in
             self?.downloadsRemoved(songIDs)
+            Task { [weak self] in await self?.refreshDownloadUsage() }
         }
         lyrics.stored = { [weak library] songID in
             library?.storedPage(StoredLyrics.self, key: .lyrics(songID))
@@ -810,8 +812,6 @@ package final class SessionModel {
         }
         if started {
             sceneBecameActive()
-        } else {
-            checkConnection()
         }
     }
 
