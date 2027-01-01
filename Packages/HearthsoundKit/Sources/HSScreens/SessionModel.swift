@@ -125,6 +125,10 @@ package final class SessionModel {
     private var onDeviceTask: Task<Void, Never>?
     private var refreshPending = false
     private var refreshed = false
+    /// Whether a new key is being adopted, so a 401 of the old key is expected and opens nothing.
+    private var isRenewingKey = false
+    /// Whether a key was adopted in this session, so a 401 is checked against the current key first.
+    private var hasAdoptedKey = false
     private var started = false
     private var downloadsStarted = false
     /// The latest network path the system reported.
@@ -1443,7 +1447,7 @@ package final class SessionModel {
                 readContentNow()
             }
         case .unauthorized:
-            openReauthentication()
+            requireReauthentication()
         }
     }
 
@@ -1519,7 +1523,7 @@ package final class SessionModel {
     private func handleStartError(_ error: HSError) {
         switch error {
         case .unauthorized:
-            openReauthentication()
+            requireReauthentication()
         case .unreachable, .untrustedCertificate:
             connectionStatus = .unreachable
         default:
@@ -1527,9 +1531,36 @@ package final class SessionModel {
         }
     }
 
-    /// Opens the re-authentication sheet with the server and username filled in.
+    /// Opens the Sign In sheet at once, for a 401 of the current key: the session, the event stream or a key check.
+    private func requireReauthentication() {
+        guard reauthentication == nil, !isSigningOut, !isRenewingKey else { return }
+        presentReauthentication()
+    }
+
+    /// Opens the Sign In sheet, or checks the current key first once a key was adopted in this session.
+    ///
+    /// After a key was adopted, a 401 may be the late answer of a request sent with the old key, so the
+    /// current key is asked first instead of showing a sign-in that is not needed.
     private func openReauthentication() {
-        guard reauthentication == nil, !isSigningOut else { return }
+        guard reauthentication == nil, !isSigningOut, !isRenewingKey else { return }
+        if hasAdoptedKey {
+            checkKey()
+            return
+        }
+        presentReauthentication()
+    }
+
+    /// Asks the session endpoint whether the current key still works, after a 401 once a key was adopted.
+    ///
+    /// A 401 of the current key opens Sign In; any other answer refreshes the session as usual.
+    private func checkKey() {
+        guard !isSigningOut, !isRenewingKey else { return }
+        refreshed = false
+        startRefresh()
+    }
+
+    /// Builds the Sign In sheet with the server and username filled in.
+    private func presentReauthentication() {
         let model = SignInModel(
             address: account.address,
             serverVersion: account.serverVersion,
@@ -1561,12 +1592,31 @@ package final class SessionModel {
             sheet?.fail(.differentUser(username: account.username))
             return
         }
-        do {
-            try dependencies.secrets.setSecret(key, for: account.id)
-        } catch {
+        guard await adoptKey(user: user, key: key, keyID: keyID) else {
+            guard !isSigningOut else {
+                sheet?.discard(key: key, keyID: keyID)
+                return
+            }
             sheet?.discard(key: key, keyID: keyID)
             sheet?.fail(.keyNotSaved)
             return
+        }
+        reauthentication = nil
+    }
+
+    /// Stores a new key for this device and reconnects the clients and the event stream with it.
+    ///
+    /// - Parameters:
+    ///   - user: The signed-in user the key belongs to.
+    ///   - key: The new API key.
+    ///   - keyID: The new key's id, when known.
+    /// - Returns: True when the key was stored and adopted; false when the Keychain refused it or the session ended.
+    private func adoptKey(user: SignedInUser, key: String, keyID: String?) async -> Bool {
+        guard !isSigningOut else { return false }
+        do {
+            try dependencies.secrets.setSecret(key, for: account.id)
+        } catch {
+            return false
         }
         var updated = account
         updated.apply(user: user)
@@ -1575,23 +1625,16 @@ package final class SessionModel {
         apiKey = key
         search.canAcquire = user.canAcquire
         playback.canAcquire = user.canAcquire
-        if let saved = try? await accountStore.save(updated, makeActive: false) {
-            guard !isSigningOut else {
-                sheet?.discard(key: key, keyID: keyID)
-                return
-            }
+        if let saved = try? await accountStore.save(updated, makeActive: false), !isSigningOut {
             account = saved
         }
-        guard !isSigningOut else {
-            sheet?.discard(key: key, keyID: keyID)
-            return
-        }
-        reauthentication = nil
+        guard !isSigningOut else { return false }
         refreshed = false
-
+        hasAdoptedKey = true
         downloads.canAcquire = user.canAcquire
         downloads.canDownload = user.canDownload
         await replaceConnection(address: account.address, key: key)
+        return true
     }
 
     /// Replaces the REST, native, playback and event-stream connection for an address and key.

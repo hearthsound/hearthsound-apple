@@ -132,6 +132,7 @@ package final class DownloadManager {
     private var revision: Int
     private var networkPath = NetworkPath(isSatisfied: true, isExpensive: false)
     private var isStopped = false
+    private var isPaused = false
     private var isReconciling = false
     private var reconcileAgain = false
     private var pendingAllowRetry = false
@@ -1101,6 +1102,25 @@ package final class DownloadManager {
         await waitUntilReconciled()
     }
 
+    /// Cancels the running transfers and starts none until `resume()`.
+    ///
+    /// Called while the account's key changes: many transfers are handed to the system at once, and
+    /// each would be refused within milliseconds with the old key.
+    package func pause() async {
+        guard !isPaused else { return }
+        isPaused = true
+        let running = Set((await transfers.running()).map(\.songID))
+        guard !running.isEmpty else { return }
+        await transfers.cancel(songIDs: running)
+    }
+
+    /// Lets the downloads go on after `pause()`.
+    package func resume() {
+        guard isPaused, !isStopped else { return }
+        isPaused = false
+        requestReconcile()
+    }
+
     /// Stops the manager and invalidates the transfer runner, for sign-out.
     package func stop() async {
         guard !isStopped else { return }
@@ -1393,7 +1413,7 @@ package final class DownloadManager {
     /// A failed read stops the pass and changes nothing. Signing out during a pass stops it before it
     /// touches the store or the transfers again.
     private func reconcile(allowRetry: Bool) async {
-        guard !isStopped, !library.isInMemory, !isRecovering else { return }
+        guard !isStopped, !isPaused, !library.isInMemory, !isRecovering else { return }
         let dbSources: [DownloadSourceRow]
         let doneRows: [KeptSongRow]
         let attempts: [DownloadAttempt]
@@ -1741,7 +1761,7 @@ package final class DownloadManager {
         quality: DownloadQuality,
         existingAttempts: Int
     ) async {
-        guard !isStopped else { return }
+        guard !isStopped, !isPaused else { return }
         let delivery = FormatPolicy.downloadDelivery(for: file, quality: quality)
         let isTranscode = delivery == .transcode
         guard let fileName = downloadFileName(songID: songID, file: file, isTranscode: isTranscode) else {
@@ -1769,7 +1789,7 @@ package final class DownloadManager {
         } catch {
             return
         }
-        guard !isStopped else { return }
+        guard !isStopped, !isPaused else { return }
         let expected: Int64? = isTranscode ? nil : file.size
         let request = isTranscode
             ? rest.transcodeDownloadRequest(id: songID, limitsToStereo: FormatPolicy.limitsToStereo(channels: file.channels))
