@@ -142,9 +142,11 @@ enum QueueScene: String, PreviewScene {
 }
 
 /// The queue over the player background, as the player shows it.
-private struct QueuePreviewView: View {
+private struct QueuePreviewView<Content: View>: View {
     /// The signed-in session.
     let session: SessionModel
+    /// The queue, given the measured frame of the player background.
+    let content: (CGRect) -> Content
 
     @State private var backgroundFrame = CGRect.zero
 
@@ -156,7 +158,7 @@ private struct QueuePreviewView: View {
                     backgroundFrame = frame
                 }
             }
-            QueueList(session: session, backgroundFrame: backgroundFrame)
+            content(backgroundFrame)
                 .padding(.horizontal, 24)
         }
     }
@@ -164,6 +166,8 @@ private struct QueuePreviewView: View {
 
 #Preview("Queue", arguments: QueueScene.allCases) { scene in
     PreviewSession(chrome: .none, server: scene.server, prepare: scene.prepare) { session in
-        QueuePreviewView(session: session)
+        QueuePreviewView(session: session) { backgroundFrame in
+            QueueList(session: session, backgroundFrame: backgroundFrame)
+        }
     }
 }

@@ -76,28 +76,15 @@ enum GenreCardScene: String, PreviewScene {
     }
 }
 
-/// One genre card on a plain background.
-private struct GenreCardPreview: View {
-    /// The state to show.
-    let scene: GenreCardScene
-    /// The signed-in session.
-    let session: SessionModel
-
-    /// The card.
-    var body: some View {
+#Preview("Genre Card", arguments: GenreCardScene.allCases) { scene in
+    PreviewSession(chrome: .none, server: scene.server, prepare: scene.prepare) { session in
         GenreCard(
             session: session,
             title: GenreCardScene.title,
             genre: GenreCardScene.genre
         )
         .frame(width: 170)
-    }
-}
-
-#Preview("Genre Card", arguments: GenreCardScene.allCases) { scene in
-    PreviewSession(chrome: .none, server: scene.server, prepare: scene.prepare) { session in
-        GenreCardPreview(scene: scene, session: session)
-            .padding(24)
+        .padding(24)
     }
 }
 

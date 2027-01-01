@@ -279,38 +279,41 @@ enum ServiceScene: String, PreviewScene {
 }
 
 /// The service page over a draft of its own, as the screen holds it.
-private struct ServicePagePreview: View {
+private struct ServicePagePreview<Content: View>: View {
     let scene: ServiceScene
+    @ViewBuilder let content: (ServiceScene, Binding<ServiceDraft?>) -> Content
     @State private var draft: ServiceDraft?
 
     /// The page with its draft.
     var body: some View {
         let service = scene.service
-        ServiceView(
-            service: service,
-            draft: $draft,
-            saveFailure: scene.saveFailure,
-            scheduleFailure: nil,
-            disconnectFailure: nil,
-            isSaving: false,
-            isDisconnecting: false,
-            isOffline: false,
-            onSave: {},
-            onOpenBrowser: {},
-            onSetSchedule: { _, _, _ in },
-            onDisconnect: {}
-        )
-        .task(id: service.isLinked) {
-            draft = service.form.map { form in
-                ServiceDraft(form: form, config: service.config, isLinked: service.isLinked)
+        content(scene, $draft)
+            .task(id: service.isLinked) {
+                draft = service.form.map { form in
+                    ServiceDraft(form: form, config: service.config, isLinked: service.isLinked)
+                }
             }
-        }
     }
 }
 
 #Preview("Service Page", arguments: ServiceScene.allCases) { scene in
     NavigationStack {
-        ServicePagePreview(scene: scene)
+        ServicePagePreview(scene: scene) { scene, draft in
+            ServiceView(
+                service: scene.service,
+                draft: draft,
+                saveFailure: scene.saveFailure,
+                scheduleFailure: nil,
+                disconnectFailure: nil,
+                isSaving: false,
+                isDisconnecting: false,
+                isOffline: false,
+                onSave: {},
+                onOpenBrowser: {},
+                onSetSchedule: { _, _, _ in },
+                onDisconnect: {}
+            )
+        }
     }
     .appStyle()
 }
