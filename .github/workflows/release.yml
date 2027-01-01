@@ -1,0 +1,167 @@
+# SPDX-License-Identifier: MPL-2.0
+# Puts a tagged version on TestFlight and creates its GitHub release. The tag's message is the changelog of both.
+#
+# The app-store environment holds what Apple needs. The certificate and the profile expire after a year.
+#   Secrets:   DISTRIBUTION_CERTIFICATE (.p12, Base64), DISTRIBUTION_CERTIFICATE_PASSWORD,
+#              PROVISIONING_PROFILE (.mobileprovision, Base64), APP_STORE_CONNECT_KEY (text of the .p8 file)
+#   Variables: APP_STORE_CONNECT_KEY_ID, APP_STORE_CONNECT_ISSUER_ID
+name: Release
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  notes:
+    runs-on: ubuntu-latest
+    outputs:
+      text: ${{ steps.notes.outputs.text }}
+    steps:
+      # Asks GitHub instead of a checkout, which may replace an annotated tag with its commit.
+      - name: Check the tag and read its changelog
+        id: notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          state=$(gh api "repos/$GH_REPO/compare/main...$GITHUB_REF_NAME" --jq .status)
+          if [ "$state" != identical ] && [ "$state" != behind ]; then
+            echo "::error::$GITHUB_REF_NAME is not on main"
+            exit 1
+          fi
+          object=$(gh api "repos/$GH_REPO/git/ref/tags/$GITHUB_REF_NAME" --jq '.object | "\(.type) \(.sha)"')
+          if [ "${object% *}" = tag ]; then
+            text=$(gh api "repos/$GH_REPO/git/tags/${object#* }" --jq .message | sed -E '/^-----BEGIN (.*SIGNATURE|SIGNED MESSAGE)-----$/,$d')
+          else
+            text=$(gh release view "$GITHUB_REF_NAME" --json body --jq .body || true)
+          fi
+          if ! grep -qE '^[-*] ' <<< "$text"; then
+            echo "::error::$GITHUB_REF_NAME has no changelog. List the changes as '- ' lines in the message of git tag -a, or in its GitHub release"
+            exit 1
+          fi
+          if [ "${#text}" -gt 4000 ]; then
+            echo "::error::TestFlight takes at most 4000 characters; this changelog has ${#text}"
+            exit 1
+          fi
+          if LC_ALL=C.UTF-8 grep -qP '[\x{2400}-\x{2BFF}\x{E000}-\x{F8FF}\x{FE00}-\x{FE0F}\x{10000}-\x{10FFFF}]' <<< "$text"; then
+            echo "::error::TestFlight refuses emoji and symbols in the changelog"
+            exit 1
+          fi
+          end="end-$RANDOM$RANDOM$RANDOM"
+          printf 'text<<%s\n%s\n%s\n' "$end" "$text" "$end" >> "$GITHUB_OUTPUT"
+
+  test:
+    needs: notes
+    uses: ./.github/workflows/ci.yml
+
+  testflight:
+    needs: test
+    runs-on: xcode-27
+    timeout-minutes: 60
+    environment: app-store
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+      BUILD: ${{ github.run_number }}.${{ github.run_attempt }}
+    outputs:
+      build: ${{ github.run_number }}.${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install the certificate and the profile
+        env:
+          CERTIFICATE: ${{ secrets.DISTRIBUTION_CERTIFICATE }}
+          CERTIFICATE_PASSWORD: ${{ secrets.DISTRIBUTION_CERTIFICATE_PASSWORD }}
+          PROFILE: ${{ secrets.PROVISIONING_PROFILE }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password=$(uuidgen)
+          printf '%s' "$CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/distribution.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 7200 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/distribution.p12" -P "$CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+          security set-key-partition-list -S apple-tool:,apple: -k "$password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+
+          printf '%s' "$PROFILE" | base64 --decode > "$RUNNER_TEMP/profile.mobileprovision"
+          security cms -D -i "$RUNNER_TEMP/profile.mobileprovision" > "$RUNNER_TEMP/profile.plist"
+          uuid=$(plutil -extract UUID raw "$RUNNER_TEMP/profile.plist")
+          team=$(plutil -extract TeamIdentifier.0 raw "$RUNNER_TEMP/profile.plist")
+          profiles="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
+          mkdir -p "$profiles"
+          cp "$RUNNER_TEMP/profile.mobileprovision" "$profiles/$uuid.mobileprovision"
+
+          cat > Config/Local.xcconfig <<END
+          DEVELOPMENT_TEAM = $team
+          CODE_SIGN_STYLE = Manual
+          CODE_SIGN_IDENTITY = Apple Distribution
+          PROVISIONING_PROFILE_SPECIFIER = $uuid
+          END
+          cat > "$RUNNER_TEMP/export.json" <<END
+          {
+            "method": "app-store-connect",
+            "teamID": "$team",
+            "signingStyle": "manual",
+            "signingCertificate": "Apple Distribution",
+            "provisioningProfiles": { "app.hearthsound.Hearthsound": "$uuid" },
+            "manageAppVersionAndBuildNumber": false
+          }
+          END
+          plutil -convert xml1 -o "$RUNNER_TEMP/export.plist" "$RUNNER_TEMP/export.json"
+      - name: Archive the app
+        run: >
+          xcodebuild archive -project Hearthsound.xcodeproj -scheme Hearthsound -configuration Release
+          -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/Hearthsound.xcarchive"
+          -derivedDataPath DerivedData -skipPackagePluginValidation -onlyUsePackageVersionsFromResolvedFile
+          COMPILER_INDEX_STORE_ENABLE=NO MARKETING_VERSION="${GITHUB_REF_NAME#v}" CURRENT_PROJECT_VERSION="$BUILD"
+      - name: Export the app
+        run: >
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/Hearthsound.xcarchive"
+          -exportOptionsPlist "$RUNNER_TEMP/export.plist" -exportPath "$RUNNER_TEMP/export"
+      - name: Upload to TestFlight
+        env:
+          KEY: ${{ secrets.APP_STORE_CONNECT_KEY }}
+          KEY_ID: ${{ vars.APP_STORE_CONNECT_KEY_ID }}
+          ISSUER_ID: ${{ vars.APP_STORE_CONNECT_ISSUER_ID }}
+        run: |
+          printf '%s\n' "$KEY" > "$RUNNER_TEMP/AuthKey_$KEY_ID.p8"
+          xcrun altool --upload-package "$RUNNER_TEMP"/export/*.ipa \
+            --api-key "$KEY_ID" --api-issuer "$ISSUER_ID" --p8-file-path "$RUNNER_TEMP/AuthKey_$KEY_ID.p8"
+
+  publish:
+    needs: [notes, testflight]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: app-store
+    permissions:
+      contents: write
+    env:
+      NOTES: ${{ needs.notes.outputs.text }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Wait for Apple and set the TestFlight notes
+        env:
+          KEY: ${{ secrets.APP_STORE_CONNECT_KEY }}
+          KEY_ID: ${{ vars.APP_STORE_CONNECT_KEY_ID }}
+          ISSUER_ID: ${{ vars.APP_STORE_CONNECT_ISSUER_ID }}
+          BUILD: ${{ needs.testflight.outputs.build }}
+        run: VERSION="${GITHUB_REF_NAME#v}" node .github/scripts/testflight.mjs
+      # GitHub adds the source code to every release. A release that was written on GitHub is already there.
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if ! gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" --verify-tag --title "${GITHUB_REF_NAME#v}" --notes "$NOTES"
+          fi
