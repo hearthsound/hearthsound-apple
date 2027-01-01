@@ -96,6 +96,14 @@ struct AccountRow: View {
     }
 }
 
+/// One Add Account sheet: the connect model and the id that presents it.
+private struct AddAccountSheet: Identifiable {
+    /// The sheet's identity.
+    let id = UUID()
+    /// The connect model of the sheet.
+    let model: ConnectModel
+}
+
 /// The Accounts page of Settings: the saved accounts, switching and the Add Account sheet.
 struct AccountsScreen: View {
     /// The signed-in session.
@@ -105,8 +113,7 @@ struct AccountsScreen: View {
     @Environment(\.dismiss) private var dismiss
     @State private var showsFailure = false
     @State private var switching = false
-    @State private var showsAdd = false
-    @State private var addModel: ConnectModel?
+    @State private var add: AddAccountSheet?
 
     /// The saved accounts, with the open session's copy of the active account in place of the stored one.
     private var accounts: [Account] {
@@ -125,10 +132,8 @@ struct AccountsScreen: View {
             },
             onAdd: { presentAdd() }
         )
-        .sheet(isPresented: $showsAdd, onDismiss: closeAdd) {
-            if let addModel {
-                ConnectView(model: addModel, onCancel: { showsAdd = false })
-            }
+        .sheet(item: $add, onDismiss: closeAdd) { sheet in
+            ConnectView(model: sheet.model, onCancel: { add = nil })
         }
     }
 
@@ -150,15 +155,13 @@ struct AccountsScreen: View {
 
     /// Presents the Add Account sheet with its own connect model, which lists no saved accounts.
     private func presentAdd() {
-        addModel = app?.makeAddAccountModel()
-        if addModel != nil {
-            showsAdd = true
-        }
+        guard let app else { return }
+        add = AddAccountSheet(model: app.makeAddAccountModel())
     }
 
     /// Stops the Add Account model once the sheet closed, however it closed.
     private func closeAdd() {
-        addModel?.stop()
-        addModel = nil
+        add?.model.stop()
+        add = nil
     }
 }
