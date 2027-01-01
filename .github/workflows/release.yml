@@ -50,8 +50,8 @@ jobs:
             echo "::error::TestFlight takes at most 4000 characters; this changelog has ${#text}"
             exit 1
           fi
-          if LC_ALL=C.UTF-8 grep -qP '[\x{2400}-\x{2BFF}\x{E000}-\x{F8FF}\x{FE00}-\x{FE0F}\x{10000}-\x{10FFFF}]' <<< "$text"; then
-            echo "::error::TestFlight refuses emoji and symbols in the changelog"
+          if LC_ALL=C.UTF-8 grep -qP '[\x{2400}-\x{2BFF}<\x{20D0}-\x{20FF}\x{E000}-\x{F8FF}\x{FE00}-\x{FE0F}\x{FFFD}\x{10000}-\x{10FFFF}]' <<< "$text"; then
+            echo "::error::TestFlight refuses emoji, symbols and '<' in the changelog"
             exit 1
           fi
           end="end-$RANDOM$RANDOM$RANDOM"
