@@ -3,7 +3,7 @@
 import Foundation
 
 /// One line of a song's lyrics.
-public struct LyricsLine: Hashable, Sendable, Identifiable {
+public struct LyricsLine: Codable, Hashable, Sendable, Identifiable {
     /// The line's position in the lyrics, starting at 0.
     public let id: Int
     /// The line's text; empty in synced lyrics for a short gap.
@@ -29,7 +29,7 @@ public struct LyricsLine: Hashable, Sendable, Identifiable {
 }
 
 /// A song's lyrics: synced lines with start times, or plain lines grouped into verses.
-public struct Lyrics: Hashable, Sendable {
+public struct Lyrics: Codable, Hashable, Sendable {
     /// Whether the lines carry times.
     public let isSynced: Bool
     /// The lines in reading order.
@@ -82,5 +82,18 @@ public struct Lyrics: Hashable, Sendable {
     /// - Returns: The first line start after the position, or nil after the last one and for plain lyrics.
     public func nextStart(after position: TimeInterval) -> TimeInterval? {
         lines.lazy.compactMap(\.start).first { $0 > position }
+    }
+}
+
+/// The answer stored for a downloaded song: its lyrics, or nil when the server had none.
+public struct StoredLyrics: Codable, Hashable, Sendable {
+    /// The song's lyrics, or nil when the server has none.
+    public var lyrics: Lyrics?
+
+    /// Creates a stored lyrics answer.
+    ///
+    /// - Parameter lyrics: The song's lyrics, or nil when the server has none.
+    public init(lyrics: Lyrics?) {
+        self.lyrics = lyrics
     }
 }

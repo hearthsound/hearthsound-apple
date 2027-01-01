@@ -40,7 +40,7 @@ struct FetchesScreen: View {
     ///
     /// - Parameter fetches: The fetches model.
     private func content(_ fetches: FetchesModel) -> some View {
-        let online = session.connectionStatus == .online
+        let online = session.connectionStatus == .online || session.connectionStatus == .checking
         let canCancel = online && fetches.error == nil && fetches.pageError == nil
         return List {
             Section {
@@ -73,6 +73,7 @@ struct FetchesScreen: View {
         .listStyle(.plain)
         .pageBottomSpace(endsWithListRow: true)
         .refreshable {
+            await session.reconnectIfNeeded()
             await fetches.refresh()
         }
     }

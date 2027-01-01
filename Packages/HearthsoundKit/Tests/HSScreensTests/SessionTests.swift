@@ -1074,4 +1074,120 @@ struct SessionTests {
         gate.signal()
         await session.signOut()
     }
+    /// The connection check reports offline without a path, unreachable for a server that never
+    /// answers, and online again when it answers.
+    @MainActor
+    @Test func connectionCheckStatuses() async throws {
+        let answers = Locked(true)
+        let harness = try ScreensHarness { request in
+            if request.path.hasSuffix("/rest/getOpenSubsonicExtensions") {
+                if answers.get() {
+                    return restEnvelope(#""type":"hearthsound","version":"1.16.1","serverVersion":"0.7.2""#)
+                }
+                return StubResponse(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: .chunks([.init(Data("{\"subsonic-response\":".utf8), delay: .seconds(30))])
+                )
+            }
+            return json("{}", status: 404)
+        }
+        defer { harness.shutdown() }
+        let account = sampleAccount(address: harness.server.baseURL)
+        _ = try await harness.accountStore.save(account)
+        try harness.secrets.setSecret("hs_key", for: account.id)
+        let session = SessionModel(
+            account: account,
+            key: "hs_key",
+            clientName: "hearthsound-ios-test",
+            dependencies: harness.dependencies,
+            http: harness.client,
+            trustPolicy: harness.trustPolicy,
+            accountStore: harness.accountStore,
+            clock: harness.clock
+        )
+        #expect(session.connectionStatus == .checking)
+
+        session.networkChanged(NetworkPath(isSatisfied: false, isExpensive: false))
+        #expect(session.connectionStatus == .offline)
+
+        session.networkChanged(NetworkPath(isSatisfied: true, isExpensive: false))
+        await poll { session.connectionStatus == .online }
+
+        // A server that never answers is unreachable after the five second limit.
+        answers.set(false)
+        session.networkChanged(NetworkPath(isSatisfied: false, isExpensive: false))
+        #expect(session.connectionStatus == .offline)
+        session.networkChanged(NetworkPath(isSatisfied: true, isExpensive: false))
+        await poll { session.connectionStatus == .unreachable }
+
+        // A pull to refresh checks again and comes back online.
+        answers.set(true)
+        await session.reconnectIfNeeded()
+        #expect(session.connectionStatus == .online)
+    }
+
+    /// A downloaded album starts from the stored list without asking the server for it.
+    @MainActor
+    @Test func downloadedAlbumStartsWithoutRequest() async throws {
+        let albumRequests = Locked(0)
+        let harness = try ScreensHarness { request in
+            switch request.path {
+            case "/api/v1/albums/al_1":
+                albumRequests.update { $0 += 1 }
+                return json("{}", status: 404)
+            case "/api/v1/auth/session":
+                return json(sessionResponseJSON)
+            case "/api/v1/system/info":
+                return json(systemInfoJSON())
+            case "/api/v1/events":
+                return StubResponse(
+                    status: 200,
+                    headers: ["Content-Type": "text/event-stream"],
+                    body: .chunks([
+                        .init(Data(": keepalive\n\n".utf8)),
+                        .init(Data(": keepalive\n\n".utf8), delay: .seconds(30)),
+                    ])
+                )
+            case "/rest/getSong":
+                return restEnvelope(
+                    #""song":{"id":"tr_1","title":"One","contentType":"audio/flac","suffix":"flac","size":123,"duration":120,"hearthsound":{"availability":"local","inLibrary":true}}"#
+                )
+            case "/rest/stream":
+                return StubResponse.data(
+                    Data(repeating: 1, count: 1024),
+                    status: 200,
+                    headers: ["Content-Type": "audio/flac"]
+                )
+            default:
+                return restEnvelope("")
+            }
+        }
+        defer { harness.shutdown() }
+        let account = sampleAccount(address: harness.server.baseURL)
+        _ = try await harness.accountStore.save(account)
+        try harness.secrets.setSecret("hs_key", for: account.id)
+        let session = SessionModel(
+            account: account,
+            key: "hs_key",
+            clientName: "hearthsound-ios-test",
+            dependencies: harness.dependencies,
+            http: harness.client,
+            trustPolicy: harness.trustPolicy,
+            accountStore: harness.accountStore,
+            clock: harness.clock
+        )
+        let song = Song(id: "tr_1", title: "One", artists: [], duration: 30, availability: .local)
+        await session.library.replaceSongs([song], in: .album("al_1"), revision: nil, keepsDetails: true)
+        try await session.library.saveDownloadSource(key: "album:al_1", songs: [song])
+        session.start()
+        await poll { session.connectionStatus == .online }
+
+        let error = await session.play(.album("al_1"), shuffled: false)
+        #expect(error == nil)
+        #expect(session.playback.queue.songs.map(\.id) == ["tr_1"])
+        #expect(albumRequests.get() == 0)
+        await session.signOut()
+    }
+
 }

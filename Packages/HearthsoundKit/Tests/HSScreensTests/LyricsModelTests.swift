@@ -349,4 +349,37 @@ struct LyricsModelTests {
             Issue.record("the new lyrics were lost")
         }
     }
+    /// A failed read shows the answer stored for a download.
+    @Test func failedReadShowsStoredAnswer() async throws {
+        let server = StubServer { _ in
+            json(#"{"subsonic-response":{"status":"failed","error":{"code":0,"message":"boom"}}}"#)
+        }
+        defer { server.stop() }
+        let client = HTTPClient(log: HSLog { _, _ in })
+        defer { client.invalidate() }
+        let rest = RestClient(
+            connection: ServerConnection(address: server.baseURL, apiKey: "k", clientName: "c"),
+            http: client
+        )
+        let model = LyricsModel(rest: rest)
+        model.stored = { _ in
+            StoredLyrics(lyrics: Lyrics(
+                isSynced: false,
+                lines: [LyricsLine(id: 0, text: "saved line", start: nil, opensVerse: false)]
+            ))
+        }
+        model.moved(current: "tr_1", ahead: nil)
+        await poll {
+            if case .lyrics(let lyrics) = model.state {
+                return lyrics.lines.first?.text == "saved line"
+            }
+            return false
+        }
+        if case .lyrics(let lyrics) = model.state {
+            #expect(lyrics.lines.first?.text == "saved line")
+        } else {
+            Issue.record("expected the stored lyrics")
+        }
+    }
+
 }

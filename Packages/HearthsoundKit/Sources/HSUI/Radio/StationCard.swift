@@ -49,6 +49,7 @@ struct StationCard: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(!session.isServerReachable)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: accessibilityText))
         .accessibilityAddTraits(.isButton)

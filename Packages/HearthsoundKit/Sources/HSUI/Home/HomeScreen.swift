@@ -82,6 +82,7 @@ struct HomeScreen: View {
         }
         .pageBottomSpace()
         .refreshable {
+            await session.reconnectIfNeeded()
             await session.home.refresh(includingRandom: true)
         }
     }

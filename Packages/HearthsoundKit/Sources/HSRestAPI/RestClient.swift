@@ -251,21 +251,22 @@ package struct RestClient: Sendable {
 
     /// Identifies a server and reports a redirect without following it.
     ///
-    /// Calls `getOpenSubsonicExtensions` with GET and no API key and a 10
-    /// second timeout, the probe's timeout. A 3xx answer returns its resolved
+    /// Calls `getOpenSubsonicExtensions` with GET and no API key. A 3xx answer returns its resolved
     /// `Location` in `redirect`.
     ///
     /// - Parameters:
     ///   - address: The server base address.
     ///   - http: The HTTP client to use.
+    ///   - timeout: How long the request may take, in seconds; ten by default.
     /// - Returns: The type, version and optional redirect.
     package static func identifyDetailed(
         address: URL,
-        http: HTTPClient
+        http: HTTPClient,
+        timeout: TimeInterval = 10
     ) async throws -> IdentifyOutcome {
         let connection = ServerConnection(address: address, apiKey: nil, clientName: "hearthsound-ios")
         var request = connection.media("getOpenSubsonicExtensions", [])
-        request.timeoutInterval = 10
+        request.timeoutInterval = timeout
         let (data, response) = try await http.data(for: request)
         if (300..<400).contains(response.statusCode) {
             if let location = HTTPHeaderLookup.value("Location", in: response),

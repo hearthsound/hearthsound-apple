@@ -64,6 +64,8 @@ package final class LyricsModel {
 
     /// Called when the server rejects the API key.
     package var onUnauthorized: (() -> Void)?
+    /// Reads the lyrics answer stored for a download, shown when reading from the server fails.
+    package var stored: ((String) async -> StoredLyrics?)?
 
     /// Creates the model.
     ///
@@ -228,12 +230,17 @@ package final class LyricsModel {
         requestSequence += 1
         let sequence = requestSequence
         let rest = self.rest
+        let stored = self.stored
         let task = Task { [weak self] in
             let result: Result<Lyrics?, HSError>
             do {
                 result = .success(try await rest.lyrics(id: id))
             } catch let error as HSError {
-                result = .failure(error)
+                if let stored, let answer = await stored(id) {
+                    result = .success(answer.lyrics)
+                } else {
+                    result = .failure(error)
+                }
             } catch {
                 result = .failure(.server(status: 0))
             }

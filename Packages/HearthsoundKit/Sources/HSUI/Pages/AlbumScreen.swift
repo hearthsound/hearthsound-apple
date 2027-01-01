@@ -174,7 +174,7 @@ private struct AlbumContent: View {
 
     /// Whether Play and Shuffle may start playback.
     private var playable: Bool {
-        songs.contains { session.isPlayable($0) }
+        songs.contains { session.canPlayNow($0) }
     }
 
     /// The message under the buttons: a failed change first, then a failed play.

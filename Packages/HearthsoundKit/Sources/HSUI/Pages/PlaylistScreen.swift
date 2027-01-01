@@ -94,7 +94,7 @@ private struct PlaylistContent: View {
                     subtitle: detailsText(playlist),
                     note: noteText(playlist),
                     message: actionFailure ?? session.failureText(for: page.playlist.id) ?? playFailureText(playError),
-                    playable: !songs.isEmpty && songs.contains { session.isPlayable($0) },
+                    playable: !songs.isEmpty && songs.contains { session.canPlayNow($0) },
                     onPlay: { play(shuffled: false) },
                     onShuffle: { play(shuffled: true) }
                 ) {
@@ -211,6 +211,7 @@ private struct PlaylistContent: View {
                             Image(systemName: "text.badge.plus")
                         }
                     }
+                    .disabled(!session.isServerReachable)
                     if session.owns(playlist) {
                         Divider()
                         Button {
@@ -222,7 +223,7 @@ private struct PlaylistContent: View {
                                 Image(systemName: "pencil")
                             }
                         }
-                        .disabled(actionRunning || page.songs == nil)
+                        .disabled(actionRunning || page.songs == nil || !session.isServerReachable)
                         .accessibilityIdentifier("playlist.edit")
                         Button {
                             requestShare(playlist)
@@ -233,7 +234,7 @@ private struct PlaylistContent: View {
                                 Image(systemName: playlist.isPublic ? "person.crop.circle.badge.minus" : "person.2")
                             }
                         }
-                        .disabled(actionRunning)
+                        .disabled(actionRunning || !session.isServerReachable)
                         .accessibilityIdentifier("playlist.share")
                         if playlist.isTemporary {
                             Button {
@@ -245,7 +246,7 @@ private struct PlaylistContent: View {
                                     Image(systemName: "pin")
                                 }
                             }
-                            .disabled(actionRunning)
+                            .disabled(actionRunning || !session.isServerReachable)
                             .accessibilityIdentifier("playlist.keep")
                         }
                         Divider()
@@ -258,7 +259,7 @@ private struct PlaylistContent: View {
                                 Image(systemName: "trash")
                             }
                         }
-                        .disabled(isDeleting || actionRunning)
+                        .disabled(isDeleting || actionRunning || !session.isServerReachable)
                     }
                 } label: {
                     Image(systemName: "ellipsis")

@@ -63,19 +63,25 @@ struct SearchScreen: View {
                 }
             }
         case .failed:
-            ContentUnavailableView {
-                Label {
-                    Text("Could Not Search", bundle: #bundle)
-                } icon: {
-                    Image(systemName: "exclamationmark.triangle")
+            if session.isServerReachable {
+                ContentUnavailableView {
+                    Label {
+                        Text("Could Not Search", bundle: #bundle)
+                    } icon: {
+                        Image(systemName: "exclamationmark.triangle")
+                    }
+                } description: {
+                    Text("The server did not answer. Try again in a moment.", bundle: #bundle)
+                } actions: {
+                    Button {
+                        retrySearch()
+                    } label: {
+                        Text("Try Again", bundle: #bundle)
+                    }
                 }
-            } description: {
-                Text("The server did not answer. Try again in a moment.", bundle: #bundle)
-            } actions: {
-                Button {
+            } else {
+                PartFailureView(session: session) {
                     retrySearch()
-                } label: {
-                    Text("Try Again", bundle: #bundle)
                 }
             }
         }

@@ -76,6 +76,7 @@ struct PartView<Value: Sendable, Content: View>: View {
             case .content(let value):
                 content(value)
                     .refreshable {
+                        await session.reconnectIfNeeded()
                         await part.refresh()
                     }
             }
@@ -97,30 +98,59 @@ struct PartView<Value: Sendable, Content: View>: View {
 
     /// The failure view with Try Again.
     private var failureView: some View {
-        PartFailureView {
+        PartFailureView(session: session) {
             Task { await part.refresh() }
         }
     }
 }
 
-/// The failure view of a page whose load failed, with Try Again.
+/// The failure view of a page whose load failed, with Try Again, and Show Downloads when the
+/// server cannot be reached.
 struct PartFailureView: View {
+    /// The signed-in session.
+    let session: SessionModel
     /// What Try Again does.
     let retry: () -> Void
 
+    @Environment(Router.self) private var router
+
     /// The failure view.
     var body: some View {
-        ContentUnavailableView {
-            Label {
-                Text("Could Not Load This Page", bundle: #bundle)
-            } icon: {
-                Image(systemName: "exclamationmark.triangle")
+        if session.isServerReachable {
+            ContentUnavailableView {
+                Label {
+                    Text("Could Not Load This Page", bundle: #bundle)
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle")
+                }
+            } description: {
+                Text("The server did not answer. Try again in a moment.", bundle: #bundle)
+            } actions: {
+                Button(action: retry) {
+                    Text("Try Again", bundle: #bundle)
+                }
             }
-        } description: {
-            Text("The server did not answer. Try again in a moment.", bundle: #bundle)
-        } actions: {
-            Button(action: retry) {
-                Text("Try Again", bundle: #bundle)
+        } else {
+            ContentUnavailableView {
+                Label {
+                    Text(
+                        session.connectionStatus == .offline ? "You Are Offline" : "Server Not Reachable",
+                        bundle: #bundle
+                    )
+                } icon: {
+                    Image(systemName: "wifi.slash")
+                }
+            } description: {
+                Text("Connect to your server to see this page.", bundle: #bundle)
+            } actions: {
+                Button {
+                    router.open(.downloaded)
+                } label: {
+                    Text("Show Downloads", bundle: #bundle)
+                }
+                Button(action: retry) {
+                    Text("Try Again", bundle: #bundle)
+                }
             }
         }
     }

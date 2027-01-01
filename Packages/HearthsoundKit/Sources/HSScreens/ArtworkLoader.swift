@@ -44,6 +44,7 @@ package actor ArtworkLoader {
 
     private let fetch: @Sendable (String, Int) async throws -> Data?
     private let directory: URL?
+    private let downloads: URL?
     private let now: @Sendable () -> Date
     private var cache: [Key: Data] = [:]
     private var order: [Key] = []
@@ -57,15 +58,19 @@ package actor ArtworkLoader {
     ///   - fetch: Fetches the bytes of an image id at a pixel size.
     ///   - directory: The directory holding one cached file per image and size,
     ///     or nil for a memory-only loader.
+    ///   - downloads: The directory holding the 600 pixel covers of downloaded music,
+    ///     served when the cache has no copy and the fetch fails.
     ///   - now: The current time, for disk freshness and the missing-image
     ///     memory.
     package init(
         fetch: @escaping @Sendable (String, Int) async throws -> Data?,
         directory: URL? = nil,
+        downloads: URL? = nil,
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.fetch = fetch
         self.directory = directory
+        self.downloads = downloads
         self.now = now
     }
 
@@ -106,10 +111,14 @@ package actor ArtworkLoader {
         prepareDiskIfNeeded()
         let fetch = self.fetch
         let directory = self.directory
+        let downloads = self.downloads
         let now = self.now
         let task = Task<LoadResult, Never> {
             guard let directory, let file = Self.fileURL(for: key, in: directory) else {
-                return await Self.fetchOutcome(id: id, size: normalized, fetch: fetch)
+                let fetched = await Self.fetchOutcome(id: id, size: normalized, fetch: fetch)
+                if case .image = fetched { return fetched }
+                if let saved = Self.downloaded(id: id, in: downloads) { return .image(saved) }
+                return fetched
             }
             if let data = try? Data(contentsOf: file) {
                 let attributes = try? FileManager.default.attributesOfItem(atPath: file.path)
@@ -127,7 +136,10 @@ package actor ArtworkLoader {
                 )
             }
             let outcome = await Self.fetchOutcome(id: id, size: normalized, fetch: fetch)
-            guard case .image(let fresh) = outcome else { return outcome }
+            guard case .image(let fresh) = outcome else {
+                if let saved = Self.downloaded(id: id, in: downloads) { return .image(saved) }
+                return outcome
+            }
             try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             try? fresh.write(to: file, options: .atomic)
             return outcome
@@ -173,6 +185,45 @@ package actor ArtworkLoader {
             return .missing
         } catch {
             return .failed
+        }
+    }
+
+    /// The 600 pixel cover saved for a download, when the server has one saved.
+    ///
+    /// - Parameters:
+    ///   - id: The entity's client id.
+    ///   - directory: The downloads cover folder, when there is one.
+    /// - Returns: The bytes, or nil when no cover was saved.
+    private static func downloaded(id: String, in directory: URL?) -> Data? {
+        guard let directory, !id.isEmpty, !id.contains("/") else { return nil }
+        let file = directory.appendingPathComponent("\(id)-600", isDirectory: false)
+        return try? Data(contentsOf: file)
+    }
+
+    /// Saves the 600 pixel cover of a downloaded song or collection beside the downloads so it
+    /// stays readable without the server.
+    ///
+    /// - Parameter id: The entity's client id.
+    package func saveForDownload(id: String) async {
+        guard let downloads, !id.isEmpty, !id.contains("/") else { return }
+        guard let data = await image(for: id, size: 600) else { return }
+        try? FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
+        let file = downloads.appendingPathComponent("\(id)-600", isDirectory: false)
+        try? data.write(to: file, options: .atomic)
+    }
+
+    /// Deletes the saved covers of downloads that are no longer wanted.
+    ///
+    /// - Parameter ids: The cover ids still wanted, such as song artwork, album and playlist ids.
+    package func removeDownloads(except ids: Set<String>) {
+        guard let downloads else { return }
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: downloads.path)) ?? []
+        for name in names {
+            guard let dash = name.lastIndex(of: "-") else { continue }
+            let id = String(name[..<dash])
+            if !ids.contains(id) {
+                try? FileManager.default.removeItem(at: downloads.appendingPathComponent(name))
+            }
         }
     }
 

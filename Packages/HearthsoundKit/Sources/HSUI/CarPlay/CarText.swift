@@ -23,6 +23,12 @@ extension CarText {
             return String(localized: "Albums", bundle: #bundle)
         case .likedSongs:
             return String(localized: "Liked Songs", bundle: #bundle)
+        case .songs:
+            return String(localized: "Songs", bundle: #bundle)
+        case .downloaded:
+            return String(localized: "Downloaded", bundle: #bundle)
+        case .noDownloads:
+            return String(localized: "No Downloads", bundle: #bundle)
         case .allSongs:
             return String(localized: "All Songs", bundle: #bundle)
         case .shuffle:

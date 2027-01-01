@@ -28,6 +28,8 @@ private final class WeakSearchList {
 package final class SessionModel {
     /// The session's view of the server connection.
     package enum ConnectionStatus: Sendable, Equatable {
+        /// Whether the server can be reached; the state until the first check answers.
+        case checking
         /// The server is reachable.
         case online
         /// The device has no network connection.
@@ -39,7 +41,7 @@ package final class SessionModel {
     /// The signed-in account.
     package private(set) var account: Account
     /// The connection status line.
-    package private(set) var connectionStatus: ConnectionStatus = .online
+    package private(set) var connectionStatus: ConnectionStatus = .checking
     /// The sign-in sheet shown after an unauthorized answer.
     package private(set) var reauthentication: SignInModel?
     /// Whether the app must stop with an update message for the native API version.
@@ -117,6 +119,8 @@ package final class SessionModel {
     private var downloadsStarted = false
     /// The latest network path the system reported.
     private var networkPath = NetworkPath(isSatisfied: true, isExpensive: false)
+    /// Whether a connection check is asking the server right now.
+    private var isCheckingConnection = false
     /// Whether the event stream is connected, so that a change after a read is heard of.
     private var isConnected = false
     /// The content read that waits for the event stream, with its time limit.
@@ -125,6 +129,8 @@ package final class SessionModel {
     /// How long a content read waits for the event stream, in seconds.
     private static let connectionPatience: TimeInterval = 2
     private var searchLists: [WeakSearchList] = []
+    /// The songs whose saved covers or lyrics still have to be stored or read again.
+    private var pendingExtras: Set<String> = []
 
     /// Creates a session.
     ///
@@ -223,11 +229,16 @@ package final class SessionModel {
             .appendingPathComponent(account.id, isDirectory: true)
             .appendingPathComponent("images", isDirectory: true)
         self.imagesDirectory = imagesDirectory
+        let coversDirectory = dependencies.supportDirectory
+            .appendingPathComponent("accounts", isDirectory: true)
+            .appendingPathComponent(account.id, isDirectory: true)
+            .appendingPathComponent("covers", isDirectory: true)
         let artwork = ArtworkLoader(
             fetch: { id, size in
                 try await native.image(id: id, size: size)
             },
-            directory: imagesDirectory
+            directory: imagesDirectory,
+            downloads: coversDirectory
         )
         self.artwork = artwork
         let search = SearchModel(
@@ -342,6 +353,122 @@ package final class SessionModel {
                 self.onDevice = ids
             }
         }
+        playback.playability = Playability(
+            canPlay: { [weak self] song in self?.canPlayNow(song) ?? false },
+            isOnPhone: { [weak self] songID in self?.onDevice.contains(songID) ?? false },
+            isServerReachable: { [weak self] in self?.isServerReachable ?? false }
+        )
+        playback.onServerLost = { [weak self] in
+            self?.checkConnection()
+        }
+        search.canPlay = { [weak self] song in self?.canPlayNow(song) ?? false }
+        downloads.onFinished = { [weak self] songID in
+            self?.saveDownloadExtras(songID: songID)
+        }
+        downloads.onRemoved = { [weak self] songIDs in
+            self?.downloadsRemoved(songIDs)
+        }
+        lyrics.stored = { [weak library] songID in
+            library?.storedPage(StoredLyrics.self, key: .lyrics(songID))
+        }
+    }
+
+    /// Saves the cover and lyrics of a finished download.
+    ///
+    /// - Parameter songID: The song's client id.
+    private func saveDownloadExtras(songID: String) {
+        Task { [weak self] in
+            await self?.storeExtras(for: songID)
+        }
+    }
+
+    /// Stores the covers and lyrics of one downloaded song, or remembers to try again at the
+    /// next connection.
+    ///
+    /// - Parameter songID: The song's client id.
+    private func storeExtras(for songID: String) async {
+        guard !isSigningOut else { return }
+        guard let lookup = try? await rest.song(id: songID) else {
+            pendingExtras.insert(songID)
+            return
+        }
+        let song = lookup.song
+        let holders = downloads.holders(of: songID)
+        var coverIDs: Set<String> = [song.artworkID]
+        for source in holders {
+            switch source {
+            case .album(let id):
+                coverIDs.insert(id)
+            case .playlist(let id):
+                coverIDs.insert(id)
+                if let playlist = library.storedPlaylists()?.first(where: { $0.id == id }) {
+                    coverIDs.formUnion(playlist.covers)
+                }
+            default:
+                break
+            }
+        }
+        for id in coverIDs {
+            await artwork.saveForDownload(id: id)
+        }
+        do {
+            let lyrics = try await rest.lyrics(id: songID)
+            guard !isSigningOut else { return }
+            await library.replacePage(StoredLyrics(lyrics: lyrics), key: .lyrics(songID))
+            pendingExtras.remove(songID)
+        } catch {
+            pendingExtras.insert(songID)
+        }
+    }
+
+    /// Tries again to save the covers and lyrics of downloads that could not be read before.
+    private func retryPendingExtras() {
+        guard !pendingExtras.isEmpty else { return }
+        for songID in Array(pendingExtras) {
+            Task { [weak self] in
+                await self?.storeExtras(for: songID)
+            }
+        }
+    }
+
+    /// Removes the saved covers and lyrics of downloads whose files were removed.
+    ///
+    /// - Parameter songIDs: The removed songs' client ids.
+    private func downloadsRemoved(_ songIDs: [String]) {
+        Task { [weak self] in
+            guard let self else { return }
+            for songID in songIDs {
+                self.pendingExtras.remove(songID)
+                await self.library.removePage(.lyrics(songID))
+            }
+            await self.artwork.removeDownloads(except: self.downloadedCoverIDs())
+        }
+    }
+
+    /// The cover ids the downloads still need: album and playlist ids, playlist mosaics and the
+    /// artwork of wanted songs.
+    ///
+    /// - Returns: The cover ids to keep.
+    private func downloadedCoverIDs() -> Set<String> {
+        var ids: Set<String> = []
+        let playlists = library.storedPlaylists() ?? []
+        for (source, songIDs) in downloads.sources {
+            switch source {
+            case .album(let id):
+                ids.insert(id)
+            case .playlist(let id):
+                ids.insert(id)
+                if let playlist = playlists.first(where: { $0.id == id }) {
+                    ids.formUnion(playlist.covers)
+                }
+            default:
+                break
+            }
+            for song in library.songs(ids: songIDs) {
+                ids.insert(song.artworkID)
+            }
+        }
+        return ids
     }
 
     /// Refreshes one list at the server's request, for the download manager's album and single-song checks.
@@ -372,6 +499,7 @@ package final class SessionModel {
         started = true
         downloadsStarted = true
         downloads.launch()
+        checkConnection()
         let events = self.events
         startTask = Task { [weak self] in
             guard let self else { return }
@@ -427,18 +555,35 @@ package final class SessionModel {
         return playlist.owner.caseInsensitiveCompare(account.username) == .orderedSame
     }
 
-    /// Whether a song may start playback.
+    /// The rule for whether a song can start playing now: on the phone, before anything else;
+    /// then without the server only a song on the phone; with the server a stored song, or a
+    /// remote one when the account may ask the server to fetch it.
+    package var playabilityRule: PlayabilityRule {
+        PlayabilityRule(
+            onDevice: onDevice,
+            isReachable: isServerReachable,
+            canAcquire: account.canAcquire && AcquisitionService.isAvailable
+        )
+    }
+
+    /// Whether the server can be reached right now: online, or not yet told otherwise.
+    package var isServerReachable: Bool {
+        connectionStatus == .online || connectionStatus == .checking
+    }
+
+    /// Applies a connection status directly, for previews and tests of an offline screen.
     ///
-    /// A stored song plays at once; a remote song needs the acquisition
-    /// permission and a build with on-demand acquisition.
+    /// - Parameter status: The status to show.
+    package func applyConnectionStatus(_ status: ConnectionStatus) {
+        connectionStatus = status
+    }
+
+    /// Whether a song may start playback now.
     ///
     /// - Parameter song: The song to test.
     /// - Returns: True when the song may start playing now.
-    package func isPlayable(_ song: Song) -> Bool {
-        if song.availability.isStored {
-            return true
-        }
-        return account.canAcquire && AcquisitionService.isAvailable
+    package func canPlayNow(_ song: Song) -> Bool {
+        playabilityRule.canPlay(song)
     }
 
     /// Reads a collection and plays it, or shuffles it.
@@ -464,10 +609,10 @@ package final class SessionModel {
         guard playback.pickGeneration == generation else { return nil }
         guard !list.isEmpty else { return .notFound }
         if shuffled {
-            guard list.contains(where: isPlayable) else { return .notFound }
+            guard list.contains(where: canPlayNow) else { return .notFound }
             playback.shuffle(list, source: collection.playSource(startingAt: nil))
         } else {
-            guard let start = list.firstIndex(where: isPlayable) else { return .notFound }
+            guard let start = list.firstIndex(where: canPlayNow) else { return .notFound }
             playback.play(
                 list,
                 startingAt: start,
@@ -490,7 +635,7 @@ package final class SessionModel {
         let list: [Song]
         switch await songs(in: collection) {
         case .success(let read):
-            list = read.filter(isPlayable)
+            list = read.filter(canPlayNow)
         case .failure(let error):
             return error
         }
@@ -527,6 +672,17 @@ package final class SessionModel {
     private func songs(in collection: SongCollection) async -> Result<[Song], HSError> {
         if case .downloaded = collection {
             return .success(library.songs(in: collection) ?? [])
+        }
+        let stored = library.songs(in: collection)
+        if connectionStatus != .online {
+            guard let stored else {
+                return .failure(connectionStatus == .offline ? .offline : .unreachable)
+            }
+            return .success(stored)
+        }
+        if let stored, stored.contains(where: { downloads.isWanted($0.id) }) {
+            // A list with a download in it starts from the stored list without asking the server.
+            return .success(stored)
         }
         do {
             return .success(try await native.songs(in: collection))
@@ -593,7 +749,7 @@ package final class SessionModel {
         }
     }
 
-    /// The scene became active: start the events and reconnect at once.
+    /// The scene became active: start the events, check the connection and reconnect at once.
     package func sceneBecameActive() {
         guard !isSigningOut, !requiresUpdate else { return }
         Task { [weak self] in
@@ -601,18 +757,79 @@ package final class SessionModel {
             await self.events.start()
             await self.events.wake()
         }
+        checkConnection()
         readContent(includingRandom: false)
         playback.refreshCurrentSong()
     }
 
-    /// The network path changed: update the downloads and reconnect when a connection is back.
+    /// The network path changed: update the downloads, note a lost connection at once and
+    /// reconnect when a connection is back.
     ///
     /// - Parameter path: The new path.
     package func networkChanged(_ path: NetworkPath) {
         networkPath = path
         downloads.networkChanged(path)
-        if path.isSatisfied, started {
+        if !path.isSatisfied {
+            connectionStatus = .offline
+            return
+        }
+        if started {
             sceneBecameActive()
+        } else {
+            checkConnection()
+        }
+    }
+
+    /// Checks whether the server answers, unless it is known to answer, for a pull to refresh.
+    package func reconnectIfNeeded() async {
+        guard connectionStatus != .online else { return }
+        await checkConnectionNow()
+    }
+
+    /// Starts one connection check unless one is already running.
+    ///
+    /// The status is `.offline` at once when the path is down; otherwise the server is asked
+    /// with a five second limit, and `.online` wakes the event stream when it is not connected.
+    package func checkConnection() {
+        guard !isSigningOut, !requiresUpdate else { return }
+        guard networkPath.isSatisfied else {
+            connectionStatus = .offline
+            return
+        }
+        guard !isCheckingConnection else { return }
+        Task { [weak self] in
+            await self?.checkConnectionNow()
+        }
+    }
+
+    /// Asks the server whether it answers and applies the answer to the connection status.
+    private func checkConnectionNow() async {
+        guard !isSigningOut, !requiresUpdate else { return }
+        guard networkPath.isSatisfied else {
+            connectionStatus = .offline
+            return
+        }
+        guard !isCheckingConnection else { return }
+        isCheckingConnection = true
+        let address = account.address
+        let http = self.http
+        let outcome: ConnectionStatus
+        do {
+            let identified = try await RestClient.identifyDetailed(address: address, http: http, timeout: 5)
+            outcome = identified.type == "hearthsound" ? .online : .unreachable
+        } catch let error as HSError {
+            outcome = error == .offline ? .offline : .unreachable
+        } catch {
+            outcome = .unreachable
+        }
+        isCheckingConnection = false
+        guard !isSigningOut, !requiresUpdate else { return }
+        let wasOnline = connectionStatus == .online
+        connectionStatus = outcome
+        if outcome == .online, !wasOnline, !isConnected {
+            Task { [weak self] in
+                await self?.events.wake()
+            }
         }
     }
 
@@ -791,6 +1008,7 @@ package final class SessionModel {
             startRefresh()
             readContentNow()
             downloads.connected()
+            retryPendingExtras()
             playback.drainPendingPlays()
             lyrics.reconnected()
             playback.resumeStation()
@@ -802,14 +1020,7 @@ package final class SessionModel {
             if waitingRead != nil {
                 readContentNow()
             }
-            do {
-                try await rest.ping()
-                connectionStatus = .online
-            } catch let error as HSError {
-                connectionStatus = error == .offline ? .offline : .unreachable
-            } catch {
-                connectionStatus = .unreachable
-            }
+            await checkConnectionNow()
         case .event(let event):
             acquisitions.apply(event)
             fetches.apply(event)

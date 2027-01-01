@@ -153,7 +153,7 @@ private struct SongsOrderView: View {
 
     /// The sectioned list with Play and Shuffle in the first row.
     private func songsList(_ list: SongList) -> some View {
-        let playable = list.songs.contains { session.isPlayable($0) }
+        let playable = list.songs.contains { session.canPlayNow($0) }
         return List {
             Section {
                 HStack(spacing: 12) {

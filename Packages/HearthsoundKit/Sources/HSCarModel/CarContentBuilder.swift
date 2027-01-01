@@ -44,6 +44,13 @@ package enum CarContentBuilder {
                 opensList: true,
                 action: .open(.songs(.liked, title: ""))
             ),
+            CarContent.Row(
+                id: "library:downloaded",
+                title: .downloaded,
+                artwork: .symbol("arrow.down.circle.fill"),
+                opensList: true,
+                action: .open(.downloaded)
+            ),
         ]
         return .sections([CarContent.Section(rows: Array(rows.prefix(limits.maximumItemCount)))])
     }
@@ -194,7 +201,9 @@ package enum CarContentBuilder {
         _ collection: SongCollection,
         songs: [Song]?,
         playback: CarPlaybackState,
-        limits: CarLimits
+        limits: CarLimits,
+        canPlay: (Song) -> Bool = { $0.availability.isStored },
+        isOnPhone: (String) -> Bool = { _ in false }
     ) -> CarContent {
         guard let songs else { return .loading }
         if songs.isEmpty { return .empty(.noSongs) }
@@ -210,9 +219,76 @@ package enum CarContentBuilder {
             ))
         }
         for (index, song) in songs.enumerated() where rows.count < limits.maximumItemCount {
-            rows.append(songRow(song, listIndex: index, playback: playback))
+            rows.append(songRow(
+                song,
+                listIndex: index,
+                playback: playback,
+                canPlay: canPlay,
+                isOnPhone: isOnPhone
+            ))
         }
         return .sections([CarContent.Section(rows: rows)])
+    }
+
+    /// The downloaded screen: Songs, Liked Songs when it is a source, then playlists and albums.
+    ///
+    /// - Parameters:
+    ///   - sources: The download sources.
+    ///   - playlists: The stored playlist list, or nil when never read.
+    ///   - albumTitles: The stored titles of downloaded albums, by album id.
+    ///   - limits: The car's list limits.
+    /// - Returns: The downloaded content.
+    package static func downloaded(
+        sources: [DownloadSource],
+        playlists: [Playlist]?,
+        albumTitles: [String: String],
+        limits: CarLimits
+    ) -> CarContent {
+        if sources.isEmpty { return .empty(.noDownloads) }
+        var rows: [CarContent.Row] = [
+            CarContent.Row(
+                id: "downloaded:songs",
+                title: .songs,
+                artwork: .symbol("music.note"),
+                opensList: true,
+                action: .open(.songs(.downloaded, title: ""))
+            ),
+        ]
+        if sources.contains(.liked) {
+            rows.append(CarContent.Row(
+                id: "downloaded:liked",
+                title: .likedSongs,
+                artwork: .symbol("heart.fill"),
+                opensList: true,
+                action: .open(.songs(.liked, title: ""))
+            ))
+        }
+        let storedPlaylists = playlists ?? []
+        for source in sources {
+            if case .playlist(let id) = source {
+                let name = storedPlaylists.first { $0.id == id }?.name ?? "Playlist"
+                rows.append(CarContent.Row(
+                    id: "downloaded:playlist:\(id)",
+                    title: .literal(name),
+                    artwork: .remote(id: id, placeholder: "music.note.list"),
+                    opensList: true,
+                    action: .open(.songs(.playlist(id), title: name))
+                ))
+            }
+        }
+        for source in sources {
+            if case .album(let id) = source {
+                let name = albumTitles[id] ?? "Album"
+                rows.append(CarContent.Row(
+                    id: "downloaded:album:\(id)",
+                    title: .literal(name),
+                    artwork: .remote(id: id, placeholder: "square.stack"),
+                    opensList: true,
+                    action: .open(.songs(.album(id), title: name))
+                ))
+            }
+        }
+        return .sections([CarContent.Section(rows: Array(rows.prefix(limits.maximumItemCount)))])
     }
 
     /// The songs after the playing one.
@@ -224,7 +300,12 @@ package enum CarContentBuilder {
     ///   - playback: The playback state.
     ///   - limits: The car's list limits.
     /// - Returns: The Up Next content.
-    package static func queue(playback: CarPlaybackState, limits: CarLimits) -> CarContent {
+    package static func queue(
+        playback: CarPlaybackState,
+        limits: CarLimits,
+        canPlay: (Song) -> Bool = { $0.availability.isStored },
+        isOnPhone: (String) -> Bool = { _ in false }
+    ) -> CarContent {
         guard let current = playback.currentIndex,
               playback.queue.indices.contains(current)
         else { return .empty(.noSongs) }
@@ -241,8 +322,8 @@ package enum CarContentBuilder {
                 title: .literal(song.title),
                 detail: detail,
                 artwork: songArtwork(song),
-                isCloud: !stored,
-                isEnabled: stored || playback.canAcquire,
+                isCloud: !stored && !isOnPhone(song.id),
+                isEnabled: canPlay(song),
                 opensList: false,
                 action: .queueIndex(index)
             ))
@@ -443,7 +524,9 @@ package enum CarContentBuilder {
     private static func songRow(
         _ song: Song,
         listIndex: Int,
-        playback: CarPlaybackState
+        playback: CarPlaybackState,
+        canPlay: (Song) -> Bool,
+        isOnPhone: (String) -> Bool
     ) -> CarContent.Row {
         let stored = song.availability.isStored
         let pending = playback.pendingPick?.songID == song.id
@@ -455,8 +538,8 @@ package enum CarContentBuilder {
             detail: songDetail(song, pending: pending),
             artwork: songArtwork(song),
             isPlaying: playback.currentSongID == song.id,
-            isCloud: !stored,
-            isEnabled: stored || playback.canAcquire,
+            isCloud: !stored && !isOnPhone(song.id),
+            isEnabled: canPlay(song),
             opensList: false,
             action: .play(startIndex: listIndex)
         )

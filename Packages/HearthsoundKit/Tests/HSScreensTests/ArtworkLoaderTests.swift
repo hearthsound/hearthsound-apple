@@ -175,4 +175,44 @@ struct ArtworkLoaderTests {
         #expect(second == .image(Data("cover".utf8)))
         #expect(fetches.get() == 2)
     }
+    /// A saved download cover answers when the cache has no copy and the fetch fails.
+    @Test func downloadedCoverAnswersWhenFetchFails() async throws {
+        let cache = try makeImagesDirectory()
+        let downloads = try makeImagesDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: cache)
+            try? FileManager.default.removeItem(at: downloads)
+        }
+        let bytes = Data("saved".utf8)
+        let saved = downloads.appendingPathComponent("al_1-600")
+        try bytes.write(to: saved)
+
+        let loader = ArtworkLoader(
+            fetch: { _, _ in throw HSError.offline },
+            directory: cache,
+            downloads: downloads
+        )
+        #expect(await loader.image(for: "al_1", size: 96) == bytes)
+        await loader.removeDownloads(except: [])
+        #expect(!FileManager.default.fileExists(atPath: saved.path))
+    }
+
+    /// Saving a download cover stores the 600 pixel image for later offline use.
+    @Test func saveForDownloadStoresTheCover() async throws {
+        let cache = try makeImagesDirectory()
+        let downloads = try makeImagesDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: cache)
+            try? FileManager.default.removeItem(at: downloads)
+        }
+        let bytes = Data("cover".utf8)
+        let loader = ArtworkLoader(
+            fetch: { _, _ in bytes },
+            directory: cache,
+            downloads: downloads
+        )
+        await loader.saveForDownload(id: "al_1")
+        #expect(try Data(contentsOf: downloads.appendingPathComponent("al_1-600")) == bytes)
+    }
+
 }

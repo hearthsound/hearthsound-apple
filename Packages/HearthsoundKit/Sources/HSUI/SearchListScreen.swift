@@ -181,8 +181,20 @@ struct SearchListScreen: View {
         }
     }
 
-    /// The view when the first page failed.
+    /// The view when the first page failed, or the offline view when the server cannot be reached.
+    @ViewBuilder
     private var failureView: some View {
+        if !session.isServerReachable {
+            PartFailureView(session: session) {
+                Task { await model.retry() }
+            }
+        } else {
+            unreachableView
+        }
+    }
+
+    /// The view when the first page failed while the server answers.
+    private var unreachableView: some View {
         ContentUnavailableView {
             Label {
                 Text("Could Not Load This Page", bundle: #bundle)

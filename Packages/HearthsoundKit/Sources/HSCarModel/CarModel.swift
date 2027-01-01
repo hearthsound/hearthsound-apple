@@ -23,6 +23,8 @@ package enum CarRoute: Hashable, Sendable {
     case songs(SongCollection, title: String)
     /// The songs after the playing one.
     case queue
+    /// The downloaded playlists, Liked Songs, albums and songs.
+    case downloaded
 }
 
 /// A piece of text shown in CarPlay.
@@ -44,6 +46,12 @@ package enum CarText: Equatable, Sendable {
     case albums
     /// The caller's liked songs.
     case likedSongs
+    /// The songs row and screen of the downloads.
+    case songs
+    /// The downloaded lists and albums screen.
+    case downloaded
+    /// The empty downloaded screen.
+    case noDownloads
     /// All of one artist's songs.
     case allSongs
     /// The shuffle row.
@@ -281,8 +289,6 @@ package struct CarPlaybackState: Equatable, Sendable {
     package let currentIndex: Int?
     /// The playing song's id, when there is one.
     package let currentSongID: String?
-    /// Whether the account may acquire remote songs.
-    package let canAcquire: Bool
     /// The song picked while another plays, when one is pending.
     package let pendingPick: PendingPick?
 
@@ -292,19 +298,16 @@ package struct CarPlaybackState: Equatable, Sendable {
     ///   - queue: The queue in play order.
     ///   - currentIndex: The playing song's index.
     ///   - currentSongID: The playing song's id.
-    ///   - canAcquire: Whether the account may acquire remote songs.
     ///   - pendingPick: The pending pick.
     package init(
         queue: [Song] = [],
         currentIndex: Int? = nil,
         currentSongID: String? = nil,
-        canAcquire: Bool = false,
         pendingPick: PendingPick? = nil
     ) {
         self.queue = queue
         self.currentIndex = currentIndex
         self.currentSongID = currentSongID
-        self.canAcquire = canAcquire
         self.pendingPick = pendingPick
     }
 
@@ -319,7 +322,6 @@ package struct CarPlaybackState: Equatable, Sendable {
         self.queue = items
         self.currentIndex = valid
         self.currentSongID = valid.map { items[$0].id }
-        self.canAcquire = playback.canAcquire && AcquisitionService.isAvailable
         self.pendingPick = playback.pendingPick
     }
 

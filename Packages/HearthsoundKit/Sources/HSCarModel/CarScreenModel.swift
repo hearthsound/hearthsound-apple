@@ -43,6 +43,13 @@ package final class CarScreenModel {
         case artists([Artist]?)
         case albums([Album]?)
         case songs([Song]?)
+        case downloaded(DownloadedState?)
+    }
+
+    /// What the downloaded screen shows: its sources and the stored playlist list.
+    private struct DownloadedState {
+        let sources: [DownloadSource]
+        let playlists: [Playlist]?
     }
 
     /// Creates a screen model for a route.
@@ -80,9 +87,13 @@ package final class CarScreenModel {
         case .artist(let artist):
             return .literal(artist.name)
         case .songs(let collection, let title):
-            return collection == .liked ? .likedSongs : .literal(title)
+            if collection == .liked { return .likedSongs }
+            if collection == .downloaded { return .downloaded }
+            return .literal(title)
         case .queue:
             return .upNext
+        case .downloaded:
+            return .downloaded
         }
     }
 
@@ -103,6 +114,8 @@ package final class CarScreenModel {
             consume(store.albums(byArtist: artist.id)) { .albums($0) }
         case .songs(let collection, _):
             consume(store.songStream(in: collection)) { .songs($0) }
+        case .downloaded:
+            consumeDownloaded()
         case .library, .queue:
             break
         }
@@ -160,7 +173,7 @@ package final class CarScreenModel {
                   let songs = stored,
                   !songs.isEmpty
             else { return nil }
-            let start = PlaybackController.shuffleStart(in: songs)
+            guard let start = playback.shuffleStart(in: songs) else { return nil }
             return await playback.pick(
                 songs,
                 startingAt: start,
@@ -187,8 +200,41 @@ package final class CarScreenModel {
             return .albums
         case .songs(let collection, _):
             return .songs(collection)
-        case .library, .queue:
+        case .library, .queue, .downloaded:
             return nil
+        }
+    }
+
+    /// Follows the download sources and the stored playlist list for the downloaded screen.
+    private func consumeDownloaded() {
+        streamTask?.cancel()
+        let snapshots = AsyncStream<DownloadSnapshot?> { continuation in
+            let task = Task { [store] in
+                for await snapshot in store.downloadState() {
+                    continuation.yield(snapshot)
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in
+                task.cancel()
+            }
+        }
+        let combined: AsyncStream<DownloadedState?> = LibraryStreams.combine(
+            snapshots,
+            store.playlists()
+        ) { snapshot, playlists -> DownloadedState? in
+            guard let snapshot else { return nil }
+            return DownloadedState(
+                sources: snapshot.sources.compactMap(\.source),
+                playlists: playlists
+            )
+        }
+        streamTask = Task { [weak self] in
+            for await value in combined {
+                guard !Task.isCancelled, let self else { return }
+                self.latest = .downloaded(value)
+                self.rebuild()
+            }
         }
     }
 
@@ -217,6 +263,7 @@ package final class CarScreenModel {
             _ = playback.canAcquire
             _ = playback.pendingPick
             _ = session.connectionStatus
+            _ = session.onDevice
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self, self.isActive else { return }
@@ -275,6 +322,9 @@ package final class CarScreenModel {
         guard isActive else { return }
         let carLimits = limits()
         let playbackState = CarPlaybackState(playback: playback)
+        let rule = session.playabilityRule
+        let canPlay: (Song) -> Bool = { rule.canPlay($0) }
+        let isOnPhone: (String) -> Bool = { rule.isOnPhone($0) }
         var built: CarContent
         switch route {
         case .home:
@@ -294,10 +344,34 @@ package final class CarScreenModel {
                 collection,
                 songs: latestSongs,
                 playback: playbackState,
-                limits: carLimits
+                limits: carLimits,
+                canPlay: canPlay,
+                isOnPhone: isOnPhone
             )
         case .queue:
-            built = CarContentBuilder.queue(playback: playbackState, limits: carLimits)
+            built = CarContentBuilder.queue(
+                playback: playbackState,
+                limits: carLimits,
+                canPlay: canPlay,
+                isOnPhone: isOnPhone
+            )
+        case .downloaded:
+            var sources: [DownloadSource] = []
+            var playlists: [Playlist]?
+            if case .downloaded(let value) = latest, let value {
+                sources = value.sources
+                playlists = value.playlists
+            }
+            let albumIDs: [String] = sources.compactMap { source in
+                if case .album(let id) = source { return id }
+                return nil
+            }
+            built = CarContentBuilder.downloaded(
+                sources: sources,
+                playlists: playlists,
+                albumTitles: store.albumTitles(ids: albumIDs),
+                limits: carLimits
+            )
         }
         // A list that was never stored shows why it cannot load instead of spinning forever.
         if case .loading = built.state, let error = refreshError {
@@ -305,7 +379,7 @@ package final class CarScreenModel {
         }
         let header: CarConnectionHeader?
         switch session.connectionStatus {
-        case .online:
+        case .online, .checking:
             header = nil
         case .offline:
             header = .offline
@@ -338,6 +412,8 @@ package final class CarScreenModel {
             return .noArtists
         case .albums:
             return .noAlbums
+        case .downloaded:
+            return .noDownloads
         case .library, .songs, .queue:
             return .noSongs
         }

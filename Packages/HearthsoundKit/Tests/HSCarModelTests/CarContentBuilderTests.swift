@@ -111,7 +111,7 @@ struct CarContentBuilderTests {
         let liked = CarContentBuilder.songs(
             .liked,
             songs: manySongs,
-            playback: CarPlaybackState(canAcquire: true),
+            playback: CarPlaybackState(),
             limits: twelve
         )
         let likedRows = rows(liked)
@@ -121,7 +121,7 @@ struct CarContentBuilderTests {
         let artistSongs = CarContentBuilder.songs(
             .artist("ar_1"),
             songs: manySongs,
-            playback: CarPlaybackState(canAcquire: true),
+            playback: CarPlaybackState(),
             limits: twelve
         )
         let artistSongRows = rows(artistSongs)
@@ -133,8 +133,7 @@ struct CarContentBuilderTests {
             playback: CarPlaybackState(
                 queue: manySongs,
                 currentIndex: 0,
-                currentSongID: manySongs[0].id,
-                canAcquire: true
+                currentSongID: manySongs[0].id
             ),
             limits: twelve
         )
@@ -235,10 +234,15 @@ struct CarContentBuilderTests {
             queue: [playing],
             currentIndex: 0,
             currentSongID: playing.id,
-            canAcquire: true,
             pendingPick: PendingPick(songID: fetchingID, state: .waiting(searching))
         )
-        let content = CarContentBuilder.songs(.liked, songs: songs, playback: playback, limits: limits)
+        let content = CarContentBuilder.songs(
+            .liked,
+            songs: songs,
+            playback: playback,
+            limits: limits,
+            canPlay: { _ in true }
+        )
         let songRows = rows(content)
         #expect(songRows.first?.action == .shuffle)
         // Stored: no cloud, enabled, detail is the artist line.
@@ -263,13 +267,13 @@ struct CarContentBuilderTests {
                 queue: [playing],
                 currentIndex: 0,
                 currentSongID: playing.id,
-                canAcquire: true,
                 pendingPick: PendingPick(
                     songID: failedID,
                     state: .failed(.acquisition(reason: .noCandidates, detail: nil))
                 )
             ),
-            limits: limits
+            limits: limits,
+            canPlay: { _ in true }
         )
         #expect(rows(failedContent)[5].detail == .status(.acquisitionFailed(reason: .noCandidates)))
 
@@ -277,7 +281,7 @@ struct CarContentBuilderTests {
         let forbidden = CarContentBuilder.songs(
             .playlist("pl_1"),
             songs: [stored, remote],
-            playback: CarPlaybackState(canAcquire: false),
+            playback: CarPlaybackState(),
             limits: limits
         )
         let forbiddenRows = rows(forbidden)
@@ -411,7 +415,7 @@ struct CarContentBuilderTests {
         )
         let visible = CarPlaybackState.visibleSongs(in: queue)
         #expect(visible.map(\.id) == ["tr_1"])
-        let state = CarPlaybackState(queue: visible, currentIndex: 0, currentSongID: "tr_1", canAcquire: true)
+        let state = CarPlaybackState(queue: visible, currentIndex: 0, currentSongID: "tr_1")
         let content = CarContentBuilder.queue(playback: state, limits: limits)
         #expect(content.state == .empty(.noSongs))
     }
@@ -420,9 +424,15 @@ struct CarContentBuilderTests {
     @Test func librarySectionsAndHeader() {
         let libraryRows = rows(CarContentBuilder.library(limits: limits))
         let libraryTitles: [CarText] = libraryRows.map(\.title)
-        #expect(libraryTitles == [CarText.playlists, CarText.artists, CarText.albums, CarText.likedSongs])
+        #expect(libraryTitles == [
+            CarText.playlists,
+            CarText.artists,
+            CarText.albums,
+            CarText.likedSongs,
+            CarText.downloaded,
+        ])
         let lastAction: CarAction? = libraryRows.last?.action
-        #expect(lastAction == CarAction.open(CarRoute.songs(SongCollection.liked, title: "")))
+        #expect(lastAction == CarAction.open(CarRoute.downloaded))
         var allOpen = true
         for row in libraryRows where !row.opensList {
             allOpen = false
@@ -473,14 +483,13 @@ struct CarContentBuilderTests {
         let before = CarContentBuilder.songs(
             .liked,
             songs: songs,
-            playback: CarPlaybackState(canAcquire: true),
+            playback: CarPlaybackState(),
             limits: limits
         )
         let after = CarContentBuilder.songs(
             .liked,
             songs: songs,
             playback: CarPlaybackState(
-                canAcquire: true,
                 pendingPick: PendingPick(
                     songID: "tr_1",
                     state: .waiting(Acquisition(id: "ac_1", targetID: "tr_1", state: .searching))
@@ -494,9 +503,57 @@ struct CarContentBuilderTests {
         let rebuilt = CarContentBuilder.songs(
             .liked,
             songs: [song("tr_2")],
-            playback: CarPlaybackState(canAcquire: true),
+            playback: CarPlaybackState(),
             limits: limits
         )
         #expect(!before.hasSameRowStructure(as: rebuilt))
     }
+    /// The library menu has a Downloaded row, and the downloaded screen lists its sources.
+    @Test func downloadedRowsAndScreen() {
+        let library = CarContentBuilder.library(limits: limits)
+        #expect(rows(library).contains { $0.title == .downloaded && $0.action == .open(.downloaded) })
+
+        let empty = CarContentBuilder.downloaded(
+            sources: [],
+            playlists: nil,
+            albumTitles: [:],
+            limits: limits
+        )
+        #expect(empty.state == .empty(.noDownloads))
+
+        let content = CarContentBuilder.downloaded(
+            sources: [.liked, .playlist("pl_1"), .album("al_1"), .songs],
+            playlists: [playlist("pl_1", name: "Road Trip")],
+            albumTitles: ["al_1": "First Album"],
+            limits: limits
+        )
+        let downloaded = rows(content)
+        #expect(downloaded.map(\.title) == [
+            .songs,
+            .likedSongs,
+            .literal("Road Trip"),
+            .literal("First Album"),
+        ])
+        #expect(downloaded[0].action == .open(.songs(.downloaded, title: "")))
+        #expect(downloaded[1].action == .open(.songs(.liked, title: "")))
+        #expect(downloaded[2].action == .open(.songs(.playlist("pl_1"), title: "Road Trip")))
+        #expect(downloaded[3].action == .open(.songs(.album("al_1"), title: "First Album")))
+    }
+
+    /// A downloaded song row has no cloud mark and plays offline.
+    @Test func downloadedSongRowIsNotCloud() {
+        let remote = song("tr_1", availability: .remote)
+        let content = CarContentBuilder.songs(
+            .downloaded,
+            songs: [remote],
+            playback: CarPlaybackState(),
+            limits: limits,
+            canPlay: { _ in true },
+            isOnPhone: { _ in true }
+        )
+        let row = rows(content)[1]
+        #expect(!row.isCloud)
+        #expect(row.isEnabled)
+    }
+
 }

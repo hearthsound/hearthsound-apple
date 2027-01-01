@@ -9,6 +9,33 @@ import HSStore
 import HSTransport
 import Observation
 
+/// The rules playback uses to decide whether a song can play now, whether it is on the phone and
+/// whether the server can be reached. The session sets them; the defaults keep the plain rule.
+package struct Playability {
+    /// Whether a song may start playing now.
+    package var canPlay: @MainActor (Song) -> Bool
+    /// Whether a song's id has a file on the phone.
+    package var isOnPhone: @MainActor (String) -> Bool
+    /// Whether the server can be reached.
+    package var isServerReachable: @MainActor () -> Bool
+
+    /// Creates the rules.
+    ///
+    /// - Parameters:
+    ///   - canPlay: Whether a song may start playing now.
+    ///   - isOnPhone: Whether a song's id has a file on the phone.
+    ///   - isServerReachable: Whether the server can be reached.
+    package init(
+        canPlay: @escaping @MainActor (Song) -> Bool,
+        isOnPhone: @escaping @MainActor (String) -> Bool,
+        isServerReachable: @escaping @MainActor () -> Bool
+    ) {
+        self.canPlay = canPlay
+        self.isOnPhone = isOnPhone
+        self.isServerReachable = isServerReachable
+    }
+}
+
 /// The playback state machine, queue, acquisition flow and system surfaces.
 ///
 /// The controller is created without a scene; the engine, audio session and
@@ -222,9 +249,9 @@ public final class PlaybackController: MediaCommandHandling {
         feeder.isRunning || (station.map { !$0.isExhausted } ?? false)
     }
 
-    /// Whether a song can be played right now: stored, or acquirable with permission.
+    /// Whether a song can be played right now, by the session's rule.
     private func isPlayable(_ song: Song) -> Bool {
-        song.availability.isStored || (canAcquire && AcquisitionService.isAvailable)
+        playability.canPlay(song)
     }
 
     /// Called when the server's description of a song was read, for the current song or the prepared next song.
@@ -233,6 +260,14 @@ public final class PlaybackController: MediaCommandHandling {
     package var onQueueMoved: ((_ current: Song?, _ next: Song?) -> Void)?
     /// Called when the server rejects the API key during playback work.
     package var onUnauthorized: (() -> Void)?
+    /// Called when a lookup finds the server unreachable while playback moved on by itself.
+    package var onServerLost: (() -> Void)?
+    /// The rules for what can play now, with a plain default until the session sets them.
+    package var playability = Playability(
+        canPlay: { song in song.availability.isStored || AcquisitionService.isAvailable },
+        isOnPhone: { _ in false },
+        isServerReachable: { true }
+    )
     /// Whether a song is wanted for download, so its acquisition must not be abandoned when playback skips it.
     package var isWantedDownload: (String) -> Bool = { _ in false }
     /// Called when a downloaded song was marked out of date because the server has a new file.
@@ -443,6 +478,11 @@ public final class PlaybackController: MediaCommandHandling {
         let settings = library.playerSettings()
         self.isShuffled = settings.isShuffled
         self.repeatMode = settings.repeatMode
+        self.playability.canPlay = { [weak self] song in
+            if song.availability.isStored { return true }
+            guard let self else { return false }
+            return self.canAcquire && AcquisitionService.isAvailable
+        }
 
         self.acquisition.onChange = { [weak self] status in
             self?.acquisitionChanged(status)
@@ -498,18 +538,42 @@ public final class PlaybackController: MediaCommandHandling {
     ///   - source: Where the queue came from, for Recently Played.
     package func shuffle(_ songs: [Song], source: PlaySource?) {
         guard !songs.isEmpty else { return }
-        play(songs, startingAt: Self.shuffleStart(in: songs), shuffled: true, source: source)
+        guard let start = shuffleStart(in: songs) else { return }
+        play(songs, startingAt: start, shuffled: true, source: source)
     }
 
-    /// The song a shuffled queue starts at: a random stored song, or a random
-    /// song of the list when none is stored.
+    /// The song a shuffled queue starts at.
+    ///
+    /// Without the server it is a random song on the phone, or none when no song is on the phone.
+    /// With the server it is a random stored or on-phone song, or a random song of the list when
+    /// none is stored.
     ///
     /// - Parameter songs: The songs to draw from.
-    /// - Returns: The drawn index, or zero for an empty list.
-    package static func shuffleStart(in songs: [Song]) -> Int {
-        let stored = songs.indices.filter { songs[$0].availability.isStored }
-        let pool = stored.isEmpty ? Array(songs.indices) : stored
-        return pool.randomElement() ?? 0
+    /// - Returns: The drawn index, or nil when no song may play.
+    package func shuffleStart(in songs: [Song]) -> Int? {
+        guard !songs.isEmpty else { return nil }
+        let pool: [Int]
+        if !playability.isServerReachable() {
+            pool = songs.indices.filter { playability.isOnPhone(songs[$0].id) }
+        } else {
+            let stored = songs.indices.filter {
+                songs[$0].availability.isStored || playability.isOnPhone(songs[$0].id)
+            }
+            pool = stored.isEmpty ? Array(songs.indices) : stored
+        }
+        return pool.randomElement()
+    }
+
+    /// The entry that follows the given one, by the server's order or the next song on the phone.
+    ///
+    /// - Parameter index: The current entry's index; -1 before the first entry.
+    /// - Returns: The next entry's index, or nil when none follows.
+    private func nextIndex(after index: Int) -> Int? {
+        let entries = queue.entries
+        let from = min(max(index + 1, 0), entries.count)
+        guard from < entries.count else { return nil }
+        if playability.isServerReachable() { return from }
+        return entries.indices.dropFirst(from).first { playability.canPlay(entries[$0].song) }
     }
 
     /// Starts a queue, applying shuffle, reporting the pick and starting its song.
@@ -1155,12 +1219,12 @@ public final class PlaybackController: MediaCommandHandling {
     public func next() {
         guard !queue.entries.isEmpty else { return }
         let current = queue.currentIndex ?? -1
-        let nextIndex = current + 1
-        if case .findingSongs = phase, nextIndex >= queue.entries.count {
+        let nextIndex = self.nextIndex(after: current)
+        if case .findingSongs = phase, nextIndex == nil {
             return
         }
         origin = .advanced
-        if nextIndex < queue.entries.count {
+        if let nextIndex {
             queue.currentIndex = nextIndex
             isPlayRequested = true
             startCurrentSong(acquisitionRetry: false)
@@ -1183,12 +1247,27 @@ public final class PlaybackController: MediaCommandHandling {
     /// Restarts the queue at its first song, reshuffling when shuffle is on.
     private func wrapToStart() {
         guard !queue.entries.isEmpty else { return }
+        let starts: [QueueEntry]
         if isShuffled {
             let pool = unshuffled ?? queue.entries
-            let reordered = shuffleOrder(Array(pool.indices)).map { pool[$0] }
-            queue = Queue(entries: reordered, currentIndex: 0)
+            starts = shuffleOrder(Array(pool.indices)).map { pool[$0] }
         } else {
-            queue.currentIndex = 0
+            starts = queue.entries
+        }
+        let first: Int
+        if playability.isServerReachable() {
+            first = 0
+        } else if let playable = starts.firstIndex(where: { playability.canPlay($0.song) }) {
+            first = playable
+        } else {
+            // Nothing on the phone: the queue ends when it has no song to play.
+            endPlayback()
+            return
+        }
+        if isShuffled {
+            queue = Queue(entries: starts, currentIndex: first)
+        } else {
+            queue.currentIndex = first
         }
         isPlayRequested = true
         resumePosition = nil
@@ -1203,7 +1282,15 @@ public final class PlaybackController: MediaCommandHandling {
         }
         origin = .picked
         skippedCount = 0
-        let targetIndex = (position > 3 || index == 0) ? index : index - 1
+        let targetIndex: Int
+        if position > 3 || index == 0 {
+            targetIndex = index
+        } else if playability.isServerReachable() {
+            targetIndex = index - 1
+        } else {
+            targetIndex = queue.entries.indices[..<index].last { playability.canPlay(queue.entries[$0].song) }
+                ?? index
+        }
         queue.currentIndex = targetIndex
         isPlayRequested = true
         // A restarted song plays from the beginning, not from a restored position.
@@ -1799,6 +1886,7 @@ public final class PlaybackController: MediaCommandHandling {
     /// the listener presses play.
     private func maintainStation() {
         guard phase != .idle else { return }
+        guard playability.isServerReachable() else { return }
         guard !feeder.isRunning else { return }
         if let station {
             guard !station.isExhausted else { return }
@@ -2097,6 +2185,12 @@ public final class PlaybackController: MediaCommandHandling {
             if error == .unauthorized {
                 onUnauthorized?()
                 finalFailure(token: expected, .playback(error))
+            } else if Self.isUnreachableLookupError(error), origin == .advanced, let jump = laterOnPhoneIndex() {
+                // The server is gone while playback moved on: skip at once to the next song on the phone.
+                onServerLost?()
+                queue.currentIndex = jump
+                isPlayRequested = true
+                startCurrentSong(acquisitionRetry: false)
             } else if Self.isTransientLookupError(error) {
                 scheduleRecovery(error: error, token: expected, target: .lookup)
             } else {
@@ -2669,12 +2763,14 @@ public final class PlaybackController: MediaCommandHandling {
         if repeatMode == .one {
             return queue.entries[index]
         }
-        if index + 1 < queue.entries.count {
-            return queue.entries[index + 1]
+        if let next = nextIndex(after: index) {
+            return queue.entries[next]
         }
         if repeatMode == .all {
             // At the end the order is drawn again when shuffled, so nothing can be prepared.
-            return isShuffled ? nil : queue.entries[0]
+            if isShuffled { return nil }
+            if playability.isServerReachable() { return queue.entries[0] }
+            return queue.entries.first { playability.canPlay($0.song) }
         }
         return nil
     }
@@ -2891,8 +2987,8 @@ public final class PlaybackController: MediaCommandHandling {
         if repeatMode == .one {
             isPlayRequested = true
             startCurrentSong(acquisitionRetry: false)
-        } else if let index = queue.currentIndex, index + 1 < queue.entries.count {
-            queue.currentIndex = index + 1
+        } else if let index = queue.currentIndex, let next = nextIndex(after: index) {
+            queue.currentIndex = next
             isPlayRequested = true
             startCurrentSong(acquisitionRetry: false)
         } else if repeatMode == .all {
@@ -3055,6 +3151,29 @@ public final class PlaybackController: MediaCommandHandling {
                 guard self.isCurrent(expected) else { return }
                 self.scheduleRecovery(error: streamingError, token: expected, target: .growingFromStart)
             }
+        }
+    }
+
+    /// The first entry after the current one whose song is on the phone.
+    ///
+    /// - Returns: The entry's index, or nil when none is on the phone.
+    private func laterOnPhoneIndex() -> Int? {
+        guard let index = queue.currentIndex else { return nil }
+        return queue.entries.indices.dropFirst(index + 1).first {
+            playability.isOnPhone(queue.entries[$0].song.id)
+        }
+    }
+
+    /// Whether a lookup error means the server could not be reached.
+    ///
+    /// - Parameter error: The lookup's error.
+    /// - Returns: True when the device is offline or the server did not answer.
+    private static func isUnreachableLookupError(_ error: HSError) -> Bool {
+        switch error {
+        case .offline, .unreachable, .untrustedCertificate:
+            return true
+        default:
+            return false
         }
     }
 
@@ -3365,8 +3484,12 @@ public final class PlaybackController: MediaCommandHandling {
     /// Whether the queue has a song after the current one.
     private var hasNext: Bool {
         guard let index = queue.currentIndex else { return false }
-        if index + 1 < queue.entries.count { return true }
-        if repeatMode == .all, queue.entries.count > 1 { return true }
+        if nextIndex(after: index) != nil { return true }
+        if repeatMode == .all, queue.entries.count > 1 {
+            if playability.isServerReachable() { return true }
+            let wrapped = isShuffled ? (unshuffled ?? queue.entries) : queue.entries
+            if wrapped.contains(where: { playability.canPlay($0.song) }) { return true }
+        }
         return canFindSongs
     }
 

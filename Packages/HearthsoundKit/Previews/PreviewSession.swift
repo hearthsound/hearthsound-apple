@@ -16,6 +16,8 @@ enum PreviewServer {
     case silent
     /// Requests fail at once: a screen without stored content shows its failure.
     case unreachable
+    /// The phone has no network connection.
+    case offline
     /// A local stub server answers with the shared sample answers of `SampleServer`.
     case sample
     /// A local stub server answers every request through the given handler, for screens whose content comes only from
@@ -31,7 +33,7 @@ enum PreviewServer {
                 DispatchSemaphore(value: 0).wait()
                 return StubResponse.data(Data(), status: 500)
             }
-        case .unreachable:
+        case .unreachable, .offline:
             return nil
         case .sample:
             return SampleServer.answer
@@ -53,7 +55,7 @@ enum PreviewServer {
     /// - Returns: The server address.
     func address(stub: StubServer?) -> URL {
         switch self {
-        case .unreachable:
+        case .unreachable, .offline:
             return URL(string: "http://127.0.0.1:9")!
         case .silent, .sample, .answering:
             return stub?.baseURL ?? URL(string: "http://127.0.0.1:9")!
@@ -234,6 +236,14 @@ final class PreviewWorld {
             accountStore: accountStore,
             log: log
         )
+        switch server {
+        case .unreachable:
+            session.applyConnectionStatus(.unreachable)
+        case .offline:
+            session.applyConnectionStatus(.offline)
+        case .silent, .sample, .answering:
+            break
+        }
         return (session, engine)
     }
 }

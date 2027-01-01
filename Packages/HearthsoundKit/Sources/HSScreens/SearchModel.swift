@@ -85,6 +85,8 @@ package final class SearchModel {
     package private(set) var incomplete = false
     /// Whether the account may acquire remote songs.
     package var canAcquire: Bool
+    /// Whether a song may start playing now, by the session's rule. Nil keeps the plain rule.
+    package var canPlay: ((Song) -> Bool)?
     /// Called when a request is rejected as unauthorized.
     package var onUnauthorized: (() -> Void)?
 
@@ -187,7 +189,9 @@ package final class SearchModel {
               let index = results.songs.firstIndex(where: { $0.id == song.id })
         else { return }
         let target = results.songs[index]
-        if !target.availability.isStored {
+        if let canPlay {
+            guard canPlay(target) else { return }
+        } else if !target.availability.isStored {
             guard canAcquire, AcquisitionService.isAvailable else { return }
         }
         playback.play(results.songs, startingAt: index, source: .track(target.id))

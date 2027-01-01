@@ -110,6 +110,8 @@ package final class DownloadManager {
     package var onUnauthorized: (() -> Void)?
     /// Called after a song's download finishes, for covers and lyrics.
     package var onFinished: ((String) -> Void)?
+    /// Called with the songs whose download files were removed, for their saved covers and lyrics.
+    package var onRemoved: (([String]) -> Void)?
     /// Reads one list from the server, for the album refresh on connecting.
     package var readList: (@Sendable (SongCollection) async -> HSError?)?
     /// Whether the account may download.
@@ -1303,6 +1305,9 @@ package final class DownloadManager {
             retriedIDs.remove(songID)
             done.remove(songID)
         }
+        if !isStopped {
+            onRemoved?(songIDs)
+        }
     }
 
     // MARK: - Reconciliation
@@ -1472,6 +1477,7 @@ package final class DownloadManager {
                 return false
             }
         }
+        var removedIDs: [String] = []
         for songID in unwanted.sorted() {
             if runningIDs.contains(songID) { continue }
             if !anyUnfinished {
@@ -1482,10 +1488,14 @@ package final class DownloadManager {
                 }
                 guard !isStopped else { return }
                 done.remove(songID)
+                removedIDs.append(songID)
             }
             items.removeValue(forKey: songID)
             acquireRequests.removeValue(forKey: songID)
             retriedIDs.remove(songID)
+        }
+        if !removedIDs.isEmpty, !isStopped {
+            onRemoved?(removedIDs)
         }
 
         // Look up the stored file of songs that need a transfer, batched by source and four at a time.

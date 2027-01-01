@@ -72,6 +72,14 @@ package struct PageKey: Hashable, Sendable {
 
     /// The genre list.
     package static let genres = PageKey("genres")
+
+    /// The key under which a downloaded song's lyrics answer is stored.
+    ///
+    /// - Parameter songID: The song's client id.
+    /// - Returns: The key `lyrics:<id>`.
+    package static func lyrics(_ songID: String) -> PageKey {
+        PageKey("lyrics:\(songID)")
+    }
 }
 
 /// One song kept on the phone for offline playing.
@@ -615,6 +623,32 @@ package final class LibraryStore: Sendable {
         } ?? nil
     }
 
+    /// Reads the stored rows of the given songs.
+    ///
+    /// - Parameter ids: The songs' client ids.
+    /// - Returns: The songs whose rows are stored, in the table's order.
+    package func songs(ids: [String]) -> [Song] {
+        guard !ids.isEmpty, !lifecycle.isClosed else { return [] }
+        let placeholders = Array(repeating: "?", count: ids.count).joined(separator: ", ")
+        do {
+            return try writer.read { db in
+                let rows = try Row.fetchAll(
+                    db,
+                    sql: """
+                        SELECT id, title, artists, albumID, albumTitle, duration,
+                               availability, inLibrary, isExplicit, hasImage, liked, disliked, rating
+                        FROM song WHERE id IN (\(placeholders))
+                        """,
+                    arguments: StatementArguments(ids)
+                )
+                let decoder = JSONDecoder()
+                return rows.map { Self.song(from: $0, decoder: decoder) }
+            }
+        } catch {
+            return []
+        }
+    }
+
     /// The stored change marker of a list.
     ///
     /// - Parameter collection: The list's collection.
@@ -734,6 +768,39 @@ package final class LibraryStore: Sendable {
             let songs = try Self.fetchSongs(db, key: key)
             return SongList(songs: songs, indexed: indexed)
         }
+    }
+
+    /// Removes one stored JSON page.
+    ///
+    /// - Parameter key: The page's key.
+    package func removePage(_ key: PageKey) async {
+        guard !lifecycle.isClosed else { return }
+        do {
+            try await writer.write { db in
+                try db.execute(sql: "DELETE FROM page WHERE key = ?", arguments: [key.rawValue])
+            }
+        } catch {
+            log.error("A library page could not be removed")
+        }
+    }
+
+    /// Reads one stored JSON page once.
+    ///
+    /// - Parameters:
+    ///   - type: The page's value type.
+    ///   - key: The page's key.
+    /// - Returns: The decoded page, or nil when nothing is stored or it no longer decodes.
+    package func storedPage<V: Decodable>(_ type: V.Type, key: PageKey) -> V? {
+        guard !lifecycle.isClosed else { return nil }
+        let raw = try? writer.read { db in
+            try String.fetchOne(
+                db,
+                sql: "SELECT value FROM page WHERE key = ?",
+                arguments: [key.rawValue]
+            )
+        } ?? nil
+        guard let raw else { return nil }
+        return try? JSONDecoder().decode(V.self, from: Data(raw.utf8))
     }
 
     /// Observes one stored JSON page.

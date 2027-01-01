@@ -348,7 +348,7 @@ private struct ConnectionChrome: ViewModifier {
 fileprivate extension SessionModel {
     var connectionStatusText: String {
         switch connectionStatus {
-        case .online:
+        case .online, .checking:
             return ""
         case .offline:
             return String(localized: "Offline", bundle: #bundle)

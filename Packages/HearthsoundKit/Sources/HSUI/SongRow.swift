@@ -130,10 +130,13 @@ struct SongRow: View {
         )
         let item = session.downloads.items[song.id]
         let isDone = session.downloads.done.contains(song.id)
+        let canPlay = session.canPlayNow(song)
+        let unavailable = !canPlay && !session.isServerReachable
         HStack(spacing: 8) {
             Button(action: onPlay) {
                 HStack(spacing: 12) {
                     SongRowLeadView(song: song, session: session, lead: lead)
+                        .opacity(unavailable ? 0.4 : 1)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(song.title)
                             .lineLimit(1)
@@ -149,6 +152,7 @@ struct SongRow: View {
                                 .lineLimit(1)
                         }
                     }
+                    .opacity(unavailable ? 0.4 : 1)
                     Spacer(minLength: 8)
                     SongStateMark(state: state)
                     progressMark(item: item)
@@ -157,10 +161,15 @@ struct SongRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(!session.isPlayable(song))
+            .disabled(!canPlay)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text(verbatim: "\(song.title), \(song.artistLine)"))
-            .accessibilityValue(Text(verbatim: accessibilityValue(state: state, item: item, isDone: isDone)))
+            .accessibilityValue(Text(verbatim: accessibilityValue(
+                state: state,
+                item: item,
+                isDone: isDone,
+                canPlay: canPlay
+            )))
             .accessibilityIdentifier("song.row.\(song.id)")
 
             if isDone {
@@ -253,9 +262,18 @@ struct SongRow: View {
     ///   - state: The row's fetch state.
     ///   - item: The song's unfinished download item, when it has one.
     ///   - isDone: Whether the song's download is finished.
+    ///   - canPlay: Whether the song may start playing now.
     /// - Returns: The accessibility value.
-    private func accessibilityValue(state: SongRowState, item: DownloadItem?, isDone: Bool) -> String {
+    private func accessibilityValue(
+        state: SongRowState,
+        item: DownloadItem?,
+        isDone: Bool,
+        canPlay: Bool
+    ) -> String {
         var parts = [state.accessibilityText]
+        if !canPlay, !session.isServerReachable {
+            parts.append(String(localized: "Not available offline", bundle: #bundle))
+        }
         if let item {
             switch item.state {
             case .downloading, .fetching:

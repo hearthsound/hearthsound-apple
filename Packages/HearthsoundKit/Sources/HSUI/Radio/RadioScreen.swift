@@ -55,16 +55,16 @@ struct RadioScreen: View {
             case .loading:
                 loadingView
             case .failed:
-                PartFailureView {
+                PartFailureView(session: session) {
                     Task { await part.refresh() }
                 }
             case .notFound:
-                PartFailureView {
+                PartFailureView(session: session) {
                     Task { await part.refresh() }
                 }
             case .content(let page):
                 if showsFailure(page) {
-                    PartFailureView {
+                    PartFailureView(session: session) {
                         Task { await part.refresh() }
                     }
                 } else {
@@ -125,6 +125,7 @@ struct RadioScreen: View {
         }
         .pageBottomSpace()
         .refreshable {
+            await session.reconnectIfNeeded()
             await part.refresh()
         }
     }
@@ -171,6 +172,7 @@ struct RadioScreen: View {
             }
             .pageBottomSpace()
             .refreshable {
+                await session.reconnectIfNeeded()
                 await part.refresh()
             }
         }

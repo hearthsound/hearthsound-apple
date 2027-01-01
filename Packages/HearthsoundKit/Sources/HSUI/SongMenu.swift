@@ -35,8 +35,9 @@ struct SongMenu: View {
             QueueButtons { next in
                 session.enqueue(song, next: next)
             }
-            .disabled(!session.isPlayable(song))
+            .disabled(!session.canPlayNow(song))
             StartRadioButton(session: session, seed: .track(song.id))
+                .disabled(!session.isServerReachable)
             Button {
                 router.addition = .song(song)
             } label: {
@@ -46,8 +47,10 @@ struct SongMenu: View {
                     Image(systemName: "text.badge.plus")
                 }
             }
+            .disabled(!session.isServerReachable)
             if session.account.canDownload {
                 downloadButton(song: song)
+                    .disabled(!session.isServerReachable)
             }
             if let onRemove {
                 Button(role: .destructive) {
