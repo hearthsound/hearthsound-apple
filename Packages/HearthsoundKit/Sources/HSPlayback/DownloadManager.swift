@@ -97,6 +97,10 @@ package final class DownloadManager {
     package nonisolated static let quotaKey = "downloadQuotaAt"
     /// How long a used-up daily fetch quota waits before it is tried again, in milliseconds.
     private static let quotaWait: Int64 = 24 * 60 * 60 * 1000
+    /// The space downloads may use until the listener changes it.
+    package nonisolated static let defaultLimit: Int64 = 10_000_000_000
+    /// How much free space the phone must keep beyond the downloads, in bytes.
+    package nonisolated static let minimumFreeBytes: Int64 = 500_000_000
 
     /// Unfinished songs by song id. Progress changes redraw one row.
     package private(set) var items: [String: DownloadItem] = [:]
@@ -124,6 +128,7 @@ package final class DownloadManager {
     private let transfers: any DownloadTransferring
     private var rest: RestClient
     private let clock: any HSTiming
+    private let availableBytes: @Sendable () -> Int64
     private var revision: Int
     private var networkPath = NetworkPath(isSatisfied: true, isExpensive: false)
     private var isStopped = false
@@ -155,6 +160,7 @@ package final class DownloadManager {
     ///   - clock: The timing clock for quota waits.
     ///   - canDownload: Whether the account may download.
     ///   - canAcquire: Whether the account may ask the server to fetch songs.
+    ///   - availableBytes: Reads the free space on the downloads volume for the space check.
     package init(
         library: LibraryStore,
         files: SongFiles,
@@ -162,13 +168,15 @@ package final class DownloadManager {
         rest: RestClient,
         clock: any HSTiming = SystemTiming(),
         canDownload: Bool,
-        canAcquire: Bool
+        canAcquire: Bool,
+        availableBytes: @escaping @Sendable () -> Int64 = { Int64.max }
     ) {
         self.library = library
         self.files = files
         self.transfers = transfers
         self.rest = rest
         self.clock = clock
+        self.availableBytes = availableBytes
         self.canDownload = canDownload
         self.canAcquire = canAcquire
         self.revision = library.setting(Int.self, key: Self.revisionKey) ?? 0
@@ -379,6 +387,26 @@ package final class DownloadManager {
             }
             self.requestReconcile()
         }
+    }
+
+    /// Re-applies the download settings: waiting songs are checked again and transfers follow a
+    /// changed network rule.
+    package func settingsChanged() {
+        guard !isStopped else { return }
+        requestReconcile()
+    }
+
+    /// Removes every download source, file, saved cover and stored lyrics page.
+    package func removeAll() async {
+        guard !isStopped, !library.isInMemory else { return }
+        let songIDs = Array(Set(sources.values.flatMap { $0 }))
+        do {
+            try await library.removeAllDownloadSources()
+        } catch {
+            return
+        }
+        await removeFilesNow(songIDs)
+        requestReconcile()
     }
 
     /// Tries again every song of a list that failed or waited for the quota.
@@ -1378,6 +1406,13 @@ package final class DownloadManager {
         let quotaAt = library.setting(Int64.self, key: Self.quotaKey) ?? 0
         let quotaBlocked = quotaAt > Self.milliseconds(Date())
         let fetchesAllowed = canAcquire && AcquisitionService.isAvailable
+        let limit = library.setting(Int64.self, key: Self.limitKey) ?? Self.defaultLimit
+        let usedBytes = (try? library.downloadBytes()) ?? 0
+        var reservedBytes: Int64 = 0
+        for songID in runningIDs {
+            guard let attempt = attemptsBySong[songID] else { continue }
+            reservedBytes += Self.expectedBytes(file: attempt.file, isTranscode: attempt.isTranscode)
+        }
 
         // Wanted songs: settle what is finished, cancel what runs for nothing or cannot run, collect what needs a lookup.
         var needLookup: [String] = []
@@ -1595,6 +1630,17 @@ package final class DownloadManager {
             for id in needLookup {
                 if let item = items[id], case .failed = item.state { continue }
                 if let lookup = lookups[id], let file = lookup.file {
+                    let delivery = FormatPolicy.downloadDelivery(for: file, quality: quality)
+                    let expected = Self.expectedBytes(file: file, isTranscode: delivery == .transcode)
+                    if limit > 0, usedBytes + reservedBytes + expected > limit {
+                        items[id] = DownloadItem(state: .waiting(.limit))
+                        continue
+                    }
+                    if availableBytes() - (reservedBytes + expected) <= Self.minimumFreeBytes {
+                        items[id] = DownloadItem(state: .waiting(.space))
+                        continue
+                    }
+                    reservedBytes += expected
                     await startTransfer(
                         songID: id,
                         file: file,
@@ -1822,6 +1868,29 @@ package final class DownloadManager {
         default:
             return false
         }
+    }
+
+    /// How many bytes a download of a stored file takes: the file's size, or an Opus transcode at
+    /// 256 kbit/s for the song's duration.
+    ///
+    /// - Parameters:
+    ///   - file: The server's stored file.
+    ///   - isTranscode: Whether the download is an Opus transcode.
+    /// - Returns: The expected size in bytes.
+    private static func expectedBytes(file: StoredFile, isTranscode: Bool) -> Int64 {
+        if isTranscode {
+            return Int64((file.duration * 32_000).rounded(.up))
+        }
+        return max(0, file.size)
+    }
+
+    /// The free space the phone reports it can use for important data at a directory.
+    ///
+    /// - Parameter url: The directory on the volume to check.
+    /// - Returns: The available bytes, or the largest value when the volume cannot be asked.
+    package nonisolated static func availableCapacity(at url: URL) -> Int64 {
+        let values = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+        return values?.volumeAvailableCapacityForImportantUsage ?? Int64.max
     }
 
     /// The size of a file in bytes.

@@ -165,6 +165,17 @@ extension LibraryStore {
         }
     }
 
+    /// Removes every download source and its song list, for Remove All Downloads.
+    ///
+    /// - Throws: `HSError.cancelled` when the store is closed, or a database error.
+    package func removeAllDownloadSources() async throws {
+        try requireOpen()
+        try await writer.write { db in
+            try db.execute(sql: "DELETE FROM downloadSourceSong")
+            try db.execute(sql: "DELETE FROM downloadSource")
+        }
+    }
+
     /// Removes one source and its song list.
     ///
     /// - Parameter key: The source's key.

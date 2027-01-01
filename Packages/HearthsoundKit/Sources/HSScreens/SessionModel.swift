@@ -64,6 +64,14 @@ package final class SessionModel {
     package private(set) var songCacheLimit: Int64
     /// The space kept songs use now, or nil while it is being counted.
     package private(set) var songCacheUsed: Int64?
+    /// The space downloads use now, or nil while it is being counted.
+    package private(set) var downloadBytes: Int64?
+    /// The space downloads may use, in bytes; zero is No Limit.
+    package private(set) var downloadLimit: Int64
+    /// The quality new downloads are saved at.
+    package private(set) var downloadQuality: DownloadQuality
+    /// Whether downloads may use cellular data.
+    package private(set) var downloadCellular: Bool
     /// The refresher keeping the library database in step with the server.
     package let sync: LibrarySync
     /// The search model.
@@ -195,6 +203,7 @@ package final class SessionModel {
         self.songCacheLimit = max(0, library.setting(Int64.self, key: SongFiles.limitKey) ?? SongFiles.defaultLimit)
         Task { await songFiles.prepare() }
         let transfers = dependencies.makeTransfers(account.id, songFiles.downloadsDirectory, trustPolicy)
+        let downloadsDirectory = songFiles.downloadsDirectory
         let downloads = DownloadManager(
             library: library,
             files: songFiles,
@@ -202,9 +211,16 @@ package final class SessionModel {
             rest: rest,
             clock: clock,
             canDownload: account.canDownload,
-            canAcquire: account.canAcquire
+            canAcquire: account.canAcquire,
+            availableBytes: { DownloadManager.availableCapacity(at: downloadsDirectory) }
         )
         self.downloads = downloads
+        self.downloadLimit = library.setting(Int64.self, key: DownloadManager.limitKey)
+            ?? DownloadManager.defaultLimit
+        self.downloadQuality = DownloadQuality(
+            rawValue: library.setting(String.self, key: DownloadManager.qualityKey) ?? ""
+        ) ?? .original
+        self.downloadCellular = library.setting(Bool.self, key: DownloadManager.cellularKey) ?? false
         let playback = PlaybackController(
             engine: dependencies.engine,
             session: dependencies.session,
@@ -883,6 +899,44 @@ package final class SessionModel {
         songCacheUsed = nil
         let used = await songFiles.usedBytes()
         songCacheUsed = used
+    }
+
+    /// Counts the space the downloads use, for the Storage screen and the sign-out message.
+    package func refreshDownloadUsage() async {
+        downloadBytes = try? library.downloadBytes()
+    }
+
+    /// Changes the space downloads may use; lowering it deletes nothing.
+    ///
+    /// - Parameter limit: The limit in bytes; zero is No Limit.
+    package func setDownloadLimit(_ limit: Int64) async {
+        downloadLimit = max(0, limit)
+        await library.setSetting(downloadLimit, key: DownloadManager.limitKey)
+        downloads.settingsChanged()
+    }
+
+    /// Changes the quality new downloads are saved at.
+    ///
+    /// - Parameter quality: Original or Smaller.
+    package func setDownloadQuality(_ quality: DownloadQuality) async {
+        downloadQuality = quality
+        await library.setSetting(quality.rawValue, key: DownloadManager.qualityKey)
+        downloads.settingsChanged()
+    }
+
+    /// Changes whether downloads may use cellular data.
+    ///
+    /// - Parameter allowed: Whether cellular downloads are allowed.
+    package func setDownloadCellular(_ allowed: Bool) async {
+        downloadCellular = allowed
+        await library.setSetting(allowed, key: DownloadManager.cellularKey)
+        downloads.settingsChanged()
+    }
+
+    /// Removes every download: its sources, files, saved covers and lyrics.
+    package func removeAllDownloads() async {
+        await downloads.removeAll()
+        await refreshDownloadUsage()
     }
 
     /// Changes the space kept songs may use, and counts what they use afterwards.

@@ -49,33 +49,16 @@ struct AccountView: View {
                     .accessibilityIdentifier("account.customizeHome")
                 }
                 Section {
-                    Picker(
-                        selection: Binding(
-                            get: { session.songCacheLimit },
-                            set: { limit in
-                                Task { await session.setSongCacheLimit(limit) }
-                            }
-                        )
-                    ) {
-                        ForEach(SongFiles.limits, id: \.self) { limit in
-                            Text(Self.limitLabel(limit), bundle: #bundle).tag(limit)
-                        }
+                    NavigationLink {
+                        StorageView(session: session)
                     } label: {
-                        Text("Keep Played Songs", bundle: #bundle)
-                    }
-                    .accessibilityIdentifier("account.songCacheLimit")
-                    LabeledContent {
-                        if let used = session.songCacheUsed {
-                            Text(verbatim: used.formatted(.byteCount(style: .file)))
-                        } else {
-                            Text(verbatim: "0 MB").redacted(reason: .placeholder)
+                        LabeledContent {
+                            Text(verbatim: storageSummary)
+                        } label: {
+                            Text("Storage", bundle: #bundle)
                         }
-                    } label: {
-                        Text("Used", bundle: #bundle)
                     }
-                    .accessibilityIdentifier("account.songCacheUsed")
-                } header: {
-                    Text("Storage", bundle: #bundle)
+                    .accessibilityIdentifier("account.storage")
                 }
                 Section {
                     Toggle(isOn: Binding(
@@ -143,6 +126,7 @@ struct AccountView: View {
             }
             .navigationTitle(Text("Settings", bundle: #bundle))
             .task {
+                await session.refreshDownloadUsage()
                 await session.refreshSongCacheUsage()
             }
             .toolbar {
@@ -173,9 +157,30 @@ struct AccountView: View {
                     Text("Cancel", bundle: #bundle)
                 }
             } message: {
-                Text("You will need to sign in again to play music.", bundle: #bundle)
+                Text(verbatim: signOutMessage)
             }
         }
+    }
+
+    /// The downloads and played songs sizes shown at the end of the Storage row.
+    private var storageSummary: String {
+        String(
+            format: String(localized: "Downloads %@, Played %@", bundle: #bundle),
+            StorageView.sizeText(session.downloadBytes ?? 0),
+            session.songCacheUsed.map { StorageView.sizeText($0) } ?? "-"
+        )
+    }
+
+    /// The sign-out confirmation message, naming the downloads that are deleted with the account.
+    private var signOutMessage: String {
+        let base = String(localized: "You will need to sign in again to play music.", bundle: #bundle)
+        let used = session.downloadBytes ?? 0
+        guard used > 0 else { return base }
+        let extra = String(
+            format: String(localized: "This also deletes %@ of downloads.", bundle: #bundle),
+            StorageView.sizeText(used)
+        )
+        return "\(base) \(extra)"
     }
 
     /// The name of one storage limit.

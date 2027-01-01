@@ -29,3 +29,13 @@ enum AccountScene: String, PreviewScene {
         AccountView(session: session)
     }
 }
+
+#Preview("Storage") {
+    PreviewSession(server: .sample, starts: false, fill: { library in
+        try? await library.saveDownloadSource(key: "liked", songs: [Samples.song(id: "tr_1")])
+    }) { session in
+        NavigationStack {
+            StorageView(session: session)
+        }
+    }
+}

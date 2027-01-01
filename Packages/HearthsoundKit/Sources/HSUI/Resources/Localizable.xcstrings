@@ -141,6 +141,16 @@
         }
       }
     },
+    "100 GB": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "100 GB"
+          }
+        }
+      }
+    },
     "2 GB": {
       "extractionState": "manual",
       "localizations": {
@@ -170,6 +180,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "5 GB"
+          }
+        }
+      }
+    },
+    "50 GB": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "50 GB"
           }
         }
       }
@@ -1009,6 +1029,26 @@
         }
       }
     },
+    "Download Limit": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Download Limit"
+          }
+        }
+      }
+    },
+    "Download Quality": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Download Quality"
+          }
+        }
+      }
+    },
     "Download limit reached": {
       "localizations": {
         "en": {
@@ -1075,6 +1115,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Downloading to this iPhone"
+          }
+        }
+      }
+    },
+    "Downloads": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Downloads"
+          }
+        }
+      }
+    },
+    "Downloads %@, Played %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Downloads %@, Played %@"
           }
         }
       }
@@ -1613,6 +1673,16 @@
         }
       }
     },
+    "No Limit": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Limit"
+          }
+        }
+      }
+    },
     "No Lyrics": {
       "localizations": {
         "en": {
@@ -1945,6 +2015,16 @@
         }
       }
     },
+    "Original": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Original"
+          }
+        }
+      }
+    },
     "Password": {
       "localizations": {
         "en": {
@@ -2011,6 +2091,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Played"
+          }
+        }
+      }
+    },
+    "Played Songs": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Played Songs"
           }
         }
       }
@@ -2229,6 +2319,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Remove"
+          }
+        }
+      }
+    },
+    "Remove All Downloads": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove All Downloads"
+          }
+        }
+      }
+    },
+    "Remove All Downloads?": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove All Downloads?"
           }
         }
       }
@@ -2509,6 +2619,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Single"
+          }
+        }
+      }
+    },
+    "Smaller": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Smaller"
+          }
+        }
+      }
+    },
+    "Smaller files use Opus at 256 kbit/s. A change applies to new downloads.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Smaller files use Opus at 256 kbit/s. A change applies to new downloads."
           }
         }
       }
@@ -2829,6 +2959,16 @@
         }
       }
     },
+    "This also deletes %@ of downloads.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This also deletes %@ of downloads."
+          }
+        }
+      }
+    },
     "This app is too old for this server. Update the app.": {
       "localizations": {
         "en": {
@@ -2845,6 +2985,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "This artist is not in your library."
+          }
+        }
+      }
+    },
+    "This deletes %@ of downloads.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This deletes %@ of downloads."
           }
         }
       }
@@ -3086,6 +3236,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Update the app"
+          }
+        }
+      }
+    },
+    "Use Cellular Data": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use Cellular Data"
           }
         }
       }

@@ -143,7 +143,9 @@ private final class DownloadHarness {
     }
 
     /// Creates a manager on the same store, files and transfers.
-    func makeManager() -> DownloadManager {
+    func makeManager(
+        availableBytes: @escaping @Sendable () -> Int64 = { Int64.max }
+    ) -> DownloadManager {
         DownloadManager(
             library: library,
             files: files,
@@ -151,7 +153,8 @@ private final class DownloadHarness {
             rest: rest,
             clock: ManualClockTiming(clock),
             canDownload: true,
-            canAcquire: canAcquire
+            canAcquire: canAcquire,
+            availableBytes: availableBytes
         )
     }
 
@@ -1414,6 +1417,119 @@ struct DownloadManagerTests {
         gate.signal()
         try await Task.sleep(for: .milliseconds(300))
         #expect(batches.get() == 1)
+        await harness.shutdown()
+    }
+
+    /// The download limit blocks a song exactly over it and lets it start when the limit is raised.
+    @Test func downloadLimitBlocksAndResumesWhenRaised() async throws {
+        let harness = try DownloadHarness(handler: songStub())
+        try await harness.library.setSetting(Int64(399), key: DownloadManager.limitKey)
+        harness.manager.add(.liked, songs: [song("tr_1")])
+        await poll { harness.manager.items["tr_1"]?.state == .waiting(.limit) }
+        #expect(harness.manager.items["tr_1"]?.state == .waiting(.limit))
+        #expect(harness.transfers.starts.isEmpty)
+
+        // Exactly at the limit: the song fits.
+        try await harness.library.setSetting(Int64(400), key: DownloadManager.limitKey)
+        harness.manager.settingsChanged()
+        let (_, first) = try await harness.started()
+        try await harness.complete(first, bytes: 400)
+        await poll { harness.manager.done.contains("tr_1") }
+
+        harness.manager.add(.liked, songs: [song("tr_1"), song("tr_2")])
+        await poll { harness.manager.items["tr_2"]?.state == .waiting(.limit) }
+        #expect(harness.manager.items["tr_2"]?.state == .waiting(.limit))
+        #expect(harness.transfers.starts.count == 1)
+
+        try await harness.library.setSetting(Int64(800), key: DownloadManager.limitKey)
+        harness.manager.settingsChanged()
+        let (_, second) = try await harness.started(2)
+        #expect(second.songID == "tr_2")
+        await harness.shutdown()
+    }
+
+    /// A phone without enough free space waits for space and starts when space frees up.
+    @Test func lowSpaceWaitsForRoom() async throws {
+        let available = Locked<Int64>(500_000_400)
+        let harness = try DownloadHarness(autoStart: false, handler: songStub())
+        harness.manager = harness.makeManager(availableBytes: { available.get() })
+        harness.manager.add(song: song("tr_1"))
+        await poll { harness.manager.items["tr_1"]?.state == .waiting(.space) }
+        #expect(harness.manager.items["tr_1"]?.state == .waiting(.space))
+        #expect(harness.transfers.starts.isEmpty)
+
+        available.set(1_000_000_000)
+        harness.manager.settingsChanged()
+        let (_, job) = try await harness.started()
+        #expect(job.songID == "tr_1")
+        await harness.shutdown()
+    }
+
+    /// Turning cellular downloads on and off restarts the waiting transfers.
+    @Test func cellularSettingRestartsTransfers() async throws {
+        let harness = try DownloadHarness(handler: songStub())
+        harness.manager.networkChanged(NetworkPath(isSatisfied: true, isExpensive: true))
+        harness.manager.add(.liked, songs: [song("tr_1")])
+        await poll { harness.manager.items["tr_1"]?.state == .waiting(.wifi) }
+        #expect(harness.transfers.starts.isEmpty)
+
+        try await harness.library.setSetting(true, key: DownloadManager.cellularKey)
+        harness.manager.settingsChanged()
+        let (_, first) = try await harness.started()
+        #expect(first.songID == "tr_1")
+
+        try await harness.library.setSetting(false, key: DownloadManager.cellularKey)
+        harness.manager.settingsChanged()
+        await poll { harness.manager.items["tr_1"]?.state == .waiting(.wifi) }
+        #expect(harness.transfers.cancels.contains(["tr_1"]))
+
+        try await harness.library.setSetting(true, key: DownloadManager.cellularKey)
+        harness.manager.settingsChanged()
+        let (_, resumed) = try await harness.started(2)
+        #expect(resumed.songID == "tr_1")
+        await harness.shutdown()
+    }
+
+    /// Download quality picks a transcode only for files the engine plays raw above 256 kbit/s.
+    @Test func downloadDeliveryByQuality() {
+        func file(_ contentType: String, _ suffix: String, kbps: Double) -> StoredFile {
+            StoredFile(
+                contentType: contentType,
+                suffix: suffix,
+                size: Int64(kbps * 1000 / 8 * 100),
+                duration: 100
+            )
+        }
+        let flac = file("audio/flac", "flac", kbps: 900)
+        #expect(FormatPolicy.downloadDelivery(for: flac, quality: .original) == .raw)
+        #expect(FormatPolicy.downloadDelivery(for: flac, quality: .smaller) == .transcode)
+        let mp3 = file("audio/mpeg", "mp3", kbps: 128)
+        #expect(FormatPolicy.downloadDelivery(for: mp3, quality: .original) == .raw)
+        #expect(FormatPolicy.downloadDelivery(for: mp3, quality: .smaller) == .raw)
+        let opus = file("audio/ogg", "opus", kbps: 160)
+        #expect(FormatPolicy.downloadDelivery(for: opus, quality: .original) == .raw)
+        #expect(FormatPolicy.downloadDelivery(for: opus, quality: .smaller) == .raw)
+        let wavpack = file("audio/wavpack", "wv", kbps: 700)
+        #expect(FormatPolicy.downloadDelivery(for: wavpack, quality: .original) == .transcode)
+        #expect(FormatPolicy.downloadDelivery(for: wavpack, quality: .smaller) == .transcode)
+    }
+
+    /// Removing all downloads deletes the sources, rows and files at once.
+    @Test func removeAllDownloadsDeletesEverything() async throws {
+        let harness = try DownloadHarness(handler: songStub())
+        harness.manager.add(.liked, songs: [song("tr_1")])
+        let (_, job) = try await harness.started()
+        try await harness.complete(job, bytes: 400)
+        await poll { harness.manager.done.contains("tr_1") }
+        let file = harness.files.downloadsDirectory.appendingPathComponent("tr_1-400.flac")
+
+        await harness.manager.removeAll()
+        await poll { harness.manager.sources.isEmpty && harness.manager.done.isEmpty }
+        #expect(harness.manager.sources.isEmpty)
+        #expect(harness.manager.done.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+        #expect(try harness.library.downloadSources().isEmpty)
+        #expect(try harness.library.downloads().isEmpty)
         await harness.shutdown()
     }
 
