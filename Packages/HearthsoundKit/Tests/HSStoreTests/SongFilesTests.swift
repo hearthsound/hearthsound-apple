@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // SongFilesTests: kept songs, their limit, eviction order, missing files and clearing.
 import Foundation
+import GRDB
 import HSModel
 import HSStore
 import HSTestSupport
@@ -43,6 +44,11 @@ private final class TestClock: @unchecked Sendable {
 /// A quiet log for tests.
 private func quietLog() -> HSLog {
     HSLog { _, _ in }
+}
+
+/// Waits for a semaphore signal, off the async context.
+private func waitOnLockSemaphore(_ semaphore: DispatchSemaphore) {
+    semaphore.wait()
 }
 
 /// A stored file as the server reports it.
@@ -209,6 +215,43 @@ struct SongFilesTests {
         #expect(!FileManager.default.fileExists(atPath: orphan.path), "a file without a row was left behind")
         #expect(library.keptSong(songID: "tr_2") == nil)
         #expect(library.keptSong(songID: "tr_1") != nil)
+    }
+
+    /// A database that runs in memory does not know the kept rows, so opening the cache leaves its files alone.
+    @Test func lockedDatabaseKeepsKeptFiles() async throws {
+        let caches = try makeCachesDirectory()
+        let accountDirectory = caches
+            .appendingPathComponent("accounts", isDirectory: true)
+            .appendingPathComponent("acct", isDirectory: true)
+        try FileManager.default.createDirectory(at: accountDirectory, withIntermediateDirectories: true)
+        let fileURL = accountDirectory.appendingPathComponent("library.sqlite")
+        let locked = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let locker = Thread {
+            do {
+                let queue = try DatabaseQueue(path: fileURL.path)
+                try queue.writeWithoutTransaction { db in
+                    try db.execute(sql: "BEGIN EXCLUSIVE")
+                    locked.signal()
+                    release.wait()
+                    try db.execute(sql: "ROLLBACK")
+                }
+            } catch {
+                locked.signal()
+            }
+        }
+        locker.start()
+        waitOnLockSemaphore(locked)
+        let library = LibraryStore(accountID: "acct", supportDirectory: caches, log: quietLog())
+        let cache = SongFiles(accountID: "acct", cachesDirectory: caches, supportDirectory: caches, library: library)
+        let keptFile = cache.directory.appendingPathComponent("kept-file.flac")
+        try FileManager.default.createDirectory(at: cache.directory, withIntermediateDirectories: true)
+        try Data(count: 400).write(to: keptFile)
+        await cache.prepare()
+        let exists = FileManager.default.fileExists(atPath: keptFile.path)
+        library.close()
+        release.signal()
+        #expect(exists, "the kept file was deleted although the database ran in memory")
     }
 
     /// Keeping a newer copy of a song replaces the older file and row.

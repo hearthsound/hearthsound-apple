@@ -374,6 +374,8 @@ package actor SongFiles {
         prepareDirectory()
         guard !reconciled else { return }
         reconciled = true
+        // A database that runs in memory (locked, or recreated) does not know the kept files: keep them.
+        guard !library.isInMemory else { return }
         let fileManager = FileManager.default
         var keptNames = Set<String>()
         for row in library.keptSongs() {
