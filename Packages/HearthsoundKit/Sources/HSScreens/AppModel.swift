@@ -92,13 +92,11 @@ public final class AppModel {
         forwardActive()
     }
 
-    /// The phone scene entered the background, and submits the next background refresh when
-    /// downloads have work a refresh can change.
+    /// The phone scene entered the background.
     public func sceneEnteredBackground() {
         isPhoneActive = false
         guard !isCarConnected else { return }
         forwardBackground()
-        scheduleRefreshIfNeeded()
     }
 
     /// A car connected and its screen became available.
@@ -126,11 +124,13 @@ public final class AppModel {
         }
     }
 
-    /// Tells a signed-in session that every screen left the foreground.
+    /// Tells a signed-in session that every screen left the foreground, and submits the next
+    /// background refresh when downloads have work a refresh can change.
     private func forwardBackground() {
         if case .signedIn(let session) = state {
             session.sceneEnteredBackground()
         }
+        scheduleRefreshIfNeeded()
     }
 
     /// Handles a background app refresh: loads the account, refreshes downloads, hands over
@@ -138,6 +138,8 @@ public final class AppModel {
     public func refreshDownloads() async {
         start()
         await loadTask?.value
+        // Submit the next refresh before the network work, so a cancelled task cannot end the chain.
+        scheduleRefreshIfNeeded()
         if case .signedIn(let session) = state {
             await session.refreshDownloads()
         }

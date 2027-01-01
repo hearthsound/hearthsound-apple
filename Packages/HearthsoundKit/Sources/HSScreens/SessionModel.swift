@@ -832,6 +832,7 @@ package final class SessionModel {
             acquisitions.reset()
             playback.resync()
             search.resync()
+            downloads.resync()
             libraryRevision += 1
             // On a new connection, its `connected` follows and reads the content.
             if isConnected {

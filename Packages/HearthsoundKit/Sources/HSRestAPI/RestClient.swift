@@ -432,14 +432,22 @@ package struct RestClient: Sendable {
     /// - Parameters:
     ///   - ids: The tracks' client ids, sent as repeated `id` parameters.
     ///   - priority: The acquisition priority.
+    ///   - retry: Whether the request ignores each track's cooldown after a failure.
     /// - Returns: The row for every id the server answered, in its order.
     /// - Throws: `HSError` when the request fails; `.forbidden(reason: "quota-exceeded")` when
     ///   the caller's daily allowance is used up and `.forbidden(reason: "permission-denied")`
     ///   when the account may not acquire.
-    package func acquire(ids: [String], priority: AcquisitionPriority) async throws -> [Acquisition] {
+    package func acquire(
+        ids: [String],
+        priority: AcquisitionPriority,
+        retry: Bool = false
+    ) async throws -> [Acquisition] {
         guard !ids.isEmpty else { return [] }
         var params: [(String, String)] = ids.map { ("id", $0) }
         params.append(("priority", priority.rawValue))
+        if retry {
+            params.append(("retry", "1"))
+        }
         let body = try await send(connection.rest("hsAcquire", params))
         return (body.acquisitions?.acquisition ?? []).map(\.acquisition)
     }
