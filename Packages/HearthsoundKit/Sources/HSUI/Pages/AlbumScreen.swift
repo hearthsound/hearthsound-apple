@@ -100,13 +100,7 @@ private struct AlbumContent: View {
                     artist: detail.artists.first,
                     subtitle: PageFormat.releaseDetails(detail),
                     message: message,
-                    radio: HeaderRadio(
-                        isStarting: session.stations.isStarting(.album(detail.id)),
-                        isEnabled: session.isServerReachable,
-                        start: {
-                            Task { await session.stations.start(.album(detail.id)) }
-                        }
-                    ),
+                    radio: StartRadioButton(session: session, seed: .album(detail.id), isInHeader: true),
                     playable: playable,
                     onPlay: { play(shuffled: false) },
                     onShuffle: { play(shuffled: true) }

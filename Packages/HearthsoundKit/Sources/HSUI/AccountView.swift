@@ -116,6 +116,7 @@ struct AccountView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
+                    .tint(Color.hsRunning)
                     .accessibilityIdentifier("account.autoplay")
                     if session.radioPreferences.autoplayFailed {
                         Text("Could not save this setting.", bundle: #bundle)
@@ -169,11 +170,9 @@ struct AccountView: View {
                 .secondaryPill()
                 .tint(.red)
                 .disabled(session.isSigningOut || preparingSignOut)
-                .accessibilityLabel(Text("Sign Out", bundle: #bundle))
-                .accessibilityValue(
-                    session.isSigningOut || preparingSignOut
-                        ? Text("In progress", bundle: #bundle)
-                        : Text(verbatim: "")
+                .busyAccessibility(
+                    Text("Sign Out", bundle: #bundle),
+                    isBusy: session.isSigningOut || preparingSignOut
                 )
                 .accessibilityIdentifier("account.signOut")
             }

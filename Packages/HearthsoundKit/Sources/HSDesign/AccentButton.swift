@@ -36,8 +36,7 @@ public struct AccentButton: View {
         }
         .buttonStyle(.borderedProminent)
         .tint(Color.hsRunning)
-        .accessibilityLabel(title)
-        .accessibilityValue(isBusy ? Text("In progress", bundle: #bundle) : Text(verbatim: ""))
+        .busyAccessibility(title, isBusy: isBusy)
     }
 }
 
@@ -99,6 +98,17 @@ public struct BusyLabel<Content: View>: View {
 }
 
 extension View {
+    /// Names a button whose label is a ``BusyLabel``, and tells VoiceOver while it is busy.
+    ///
+    /// - Parameters:
+    ///   - title: The name of the button.
+    ///   - isBusy: Whether the button's action is running.
+    /// - Returns: The button with its name and state.
+    public func busyAccessibility(_ title: Text, isBusy: Bool) -> some View {
+        accessibilityLabel(title)
+            .accessibilityValue(isBusy ? Text("In progress", bundle: #bundle) : Text(verbatim: ""))
+    }
+
     /// Makes a prominent button span the available width as a pill.
     ///
     /// - Returns: The button styled as a full-width primary pill.

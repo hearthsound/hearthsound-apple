@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // EntityMenu: the queue, like, rating and library entries of an album or artist.
 import Foundation
+import HSDesign
 import HSModel
 import HSScreens
 import SwiftUI
@@ -33,27 +34,41 @@ struct QueueButtons: View {
     }
 }
 
-/// Start Radio for one seed, disabled while that seed starts.
+/// Start Radio for one seed, disabled while that seed starts or the server cannot be reached.
 struct StartRadioButton: View {
     /// The signed-in session.
     let session: SessionModel
     /// The station seed.
     let seed: StationSeed
+    /// Whether the button sits in a page header, where its name is short and a spinner replaces it while the
+    /// station starts, instead of in a menu.
+    var isInHeader = false
 
-    /// The menu entry.
+    /// The button.
     var body: some View {
+        let isStarting = session.stations.isStarting(seed)
         Button {
             Task {
                 await session.stations.start(seed)
             }
         } label: {
-            Label {
-                Text("Start Radio", bundle: #bundle)
-            } icon: {
-                Image(systemName: "dot.radiowaves.left.and.right")
+            if isInHeader {
+                BusyLabel(isBusy: isStarting) {
+                    BorderedButtonLabel(
+                        title: Text("Radio", bundle: #bundle),
+                        systemImage: "dot.radiowaves.left.and.right"
+                    )
+                }
+            } else {
+                Label {
+                    Text("Start Radio", bundle: #bundle)
+                } icon: {
+                    Image(systemName: "dot.radiowaves.left.and.right")
+                }
             }
         }
-        .disabled(session.stations.isStarting(seed) || !session.isServerReachable)
+        .disabled(isStarting || !session.isServerReachable)
+        .busyAccessibility(Text("Start Radio", bundle: #bundle), isBusy: isStarting)
     }
 }
 

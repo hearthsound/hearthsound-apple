@@ -240,6 +240,7 @@ struct ServiceView: View {
             Toggle(isOn: flagBinding(field)) {
                 Text(verbatim: field.label)
             }
+            .tint(Color.hsRunning)
             .disabled(isSaving)
             .accessibilityIdentifier("service.field.\(field.key)")
         case .stringList:
@@ -401,8 +402,7 @@ struct ServiceView: View {
             .secondaryPill()
             .tint(.red)
             .disabled(isDisconnecting || isOffline)
-            .accessibilityLabel(Text("Disconnect", bundle: #bundle))
-            .accessibilityValue(isDisconnecting ? Text("In progress", bundle: #bundle) : Text(verbatim: ""))
+            .busyAccessibility(Text("Disconnect", bundle: #bundle), isBusy: isDisconnecting)
             .accessibilityIdentifier("service.disconnect")
         }
     }

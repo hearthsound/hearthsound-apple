@@ -109,13 +109,7 @@ private struct ArtistContent: View {
                 PageHeader(
                     title: detail.name,
                     message: message,
-                    radio: HeaderRadio(
-                        isStarting: session.stations.isStarting(.artist(detail.id)),
-                        isEnabled: session.isServerReachable,
-                        start: {
-                            Task { await session.stations.start(.artist(detail.id)) }
-                        }
-                    ),
+                    radio: StartRadioButton(session: session, seed: .artist(detail.id), isInHeader: true),
                     playable: playable,
                     onPlay: { play(shuffled: false) },
                     onShuffle: { play(shuffled: true) }
