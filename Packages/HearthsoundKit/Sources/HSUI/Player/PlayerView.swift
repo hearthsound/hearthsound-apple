@@ -18,6 +18,7 @@ struct PlayerView: View {
     @Environment(Router.self) private var router
     @State private var showDetails = false
     @State private var panel: Panel = .artwork
+    @State private var backgroundFrame = CGRect.zero
 
     /// Which panel the player shows under the header.
     private enum Panel {
@@ -33,7 +34,9 @@ struct PlayerView: View {
     var body: some View {
         ZStack {
             if let song = session.playback.currentQueueSong {
-                PlayerBackground(session: session, song: song)
+                PlayerBackground(session: session, song: song) { frame in
+                    backgroundFrame = frame
+                }
                 if verticalSizeClass == .compact {
                     landscapeLayout(song)
                 } else if dynamicTypeSize.isAccessibilitySize {
@@ -183,7 +186,7 @@ struct PlayerView: View {
             LyricsView(session: session)
                 .id(session.playback.queue.currentEntry?.id)
         case .queue:
-            QueueList(session: session)
+            QueueList(session: session, backgroundFrame: backgroundFrame)
         case .artwork:
             EmptyView()
         }

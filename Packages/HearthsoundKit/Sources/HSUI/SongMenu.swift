@@ -24,6 +24,8 @@ struct SongMenu: View {
     var song: Song?
     /// Removes the song from the playlist whose menu this is, when any.
     var onRemove: (() -> Void)?
+    /// Removes the song from the queue whose menu this is, when any.
+    var onRemoveFromQueue: (() -> Void)?
     /// Whether removing has to wait, as while another change to the playlist is being saved.
     var isRemoveDisabled = false
 
@@ -63,6 +65,18 @@ struct SongMenu: View {
                 }
                 .tint(.red)
                 .disabled(isRemoveDisabled)
+            }
+            if let onRemoveFromQueue {
+                Button(role: .destructive) {
+                    onRemoveFromQueue()
+                } label: {
+                    Label {
+                        Text("Remove from Queue", bundle: #bundle)
+                    } icon: {
+                        Image(systemName: "minus.circle")
+                    }
+                }
+                .tint(.red)
             }
             Divider()
         }

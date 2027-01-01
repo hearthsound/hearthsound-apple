@@ -21,6 +21,8 @@ private enum QueueRowPosition {
 struct QueueList: View {
     /// The signed-in session.
     let session: SessionModel
+    /// The full-screen frame of the player background, for the section headers.
+    var backgroundFrame: CGRect = .zero
 
     @State private var isScrolling = false
 
@@ -42,7 +44,9 @@ struct QueueList: View {
                                 .listRowBackground(Color.clear)
                         }
                     } header: {
-                        Text("Played", bundle: #bundle)
+                        QueueHeader(session: session, backgroundFrame: backgroundFrame) {
+                            Text("Played", bundle: #bundle)
+                        }
                     }
                     .listSectionSeparator(.hidden)
                 }
@@ -52,10 +56,12 @@ struct QueueList: View {
                             .id(currentEntry.id)
                             .listRowBackground(Color.clear)
                     } header: {
-                        if playback.isStationPlaying, let station = playback.station {
-                            Text(verbatim: station.title)
-                        } else {
-                            Text("Now Playing", bundle: #bundle)
+                        QueueHeader(session: session, backgroundFrame: backgroundFrame) {
+                            if playback.isStationPlaying, let station = playback.station {
+                                Text(verbatim: station.title)
+                            } else {
+                                Text("Now Playing", bundle: #bundle)
+                            }
                         }
                     }
                     .listSectionSeparator(.hidden)
@@ -174,20 +180,22 @@ struct QueueList: View {
     /// - Parameter upcoming: The upcoming entries.
     /// - Returns: The header.
     private func upcomingHeader(_ upcoming: [PlaybackController.QueueEntry]) -> some View {
-        HStack {
-            Text("Playing Next", bundle: #bundle)
-            Spacer()
-            if !upcoming.isEmpty {
-                Button(role: .destructive) {
-                    session.playback.clearUpcoming()
-                } label: {
-                    Text("Clear", bundle: #bundle)
-                        .textCase(nil)
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
+        QueueHeader(session: session, backgroundFrame: backgroundFrame) {
+            HStack {
+                Text("Playing Next", bundle: #bundle)
+                Spacer()
+                if !upcoming.isEmpty {
+                    Button(role: .destructive) {
+                        session.playback.clearUpcoming()
+                    } label: {
+                        Text("Clear", bundle: #bundle)
+                            .textCase(nil)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .tint(.red)
+                    .accessibilityIdentifier("queue.clear")
                 }
-                .tint(.red)
-                .accessibilityIdentifier("queue.clear")
             }
         }
     }
@@ -200,15 +208,32 @@ struct QueueList: View {
     /// - Returns: The row.
     @ViewBuilder
     private func row(_ entry: PlaybackController.QueueEntry, at position: QueueRowPosition) -> some View {
-        if position == .current {
-            QueueRow(session: session, entry: entry, position: position)
-        } else {
-            Button {
-                session.playback.jump(to: entry.id)
-            } label: {
+        let menu = SongMenu(
+            session: session,
+            id: entry.song.id,
+            feedback: entry.song.feedback,
+            inLibrary: entry.song.inLibrary,
+            albumID: entry.song.albumID,
+            artistID: entry.song.artists.first?.id,
+            song: entry.song,
+            onRemoveFromQueue: position == .upcoming ? {
+                session.playback.removeUpcoming([entry.id])
+            } : nil
+        )
+        Group {
+            if position == .current {
                 QueueRow(session: session, entry: entry, position: position)
+            } else {
+                Button {
+                    session.playback.jump(to: entry.id)
+                } label: {
+                    QueueRow(session: session, entry: entry, position: position)
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
+        }
+        .contextMenu {
+            menu
         }
     }
 
@@ -332,6 +357,42 @@ struct QueueList: View {
         } else {
             proxy.scrollTo(id, anchor: .center)
         }
+    }
+}
+
+/// A queue section header drawn over the player background, so rows scrolling
+/// beneath it disappear behind the header.
+private struct QueueHeader<Content: View>: View {
+    /// The signed-in session.
+    let session: SessionModel
+    /// The full-screen frame of the player background in the global coordinate space.
+    let backgroundFrame: CGRect
+    /// The header content.
+    let content: Content
+
+    /// Creates a queue section header.
+    ///
+    /// - Parameters:
+    ///   - session: The signed-in session.
+    ///   - backgroundFrame: The full-screen frame of the player background.
+    ///   - content: The header content.
+    init(session: SessionModel, backgroundFrame: CGRect, @ViewBuilder content: () -> Content) {
+        self.session = session
+        self.backgroundFrame = backgroundFrame
+        self.content = content()
+    }
+
+    /// The header with the matching slice of the player background behind it.
+    var body: some View {
+        content
+            .padding(.horizontal, 8)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .background {
+                if let song = session.playback.currentQueueSong, !backgroundFrame.isEmpty {
+                    PlayerBackgroundSlice(session: session, song: song, full: backgroundFrame)
+                }
+            }
+            .listRowInsets(EdgeInsets())
     }
 }
 

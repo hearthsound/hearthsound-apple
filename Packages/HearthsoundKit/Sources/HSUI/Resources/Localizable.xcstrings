@@ -3041,6 +3041,16 @@
         }
       }
     },
+    "Remove from Queue" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remove from Queue"
+          }
+        }
+      }
+    },
     "Remove Like" : {
       "localizations" : {
         "en" : {
