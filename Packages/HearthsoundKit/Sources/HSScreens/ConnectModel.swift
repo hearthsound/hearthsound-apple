@@ -43,8 +43,12 @@ package final class ConnectModel {
     package private(set) var signIn: SignInModel?
     /// A notice shown above the address field, such as a key that still needs removal.
     package var notice: StatusMessage?
+    /// The saved accounts the screen lists under the address field; empty in the Add Account sheet.
+    package let savedAccounts: [Account]
     /// Called when an account is signed in and stored, with its key.
     package var onSignedIn: ((Account, String) -> Void)?
+    /// Called when a saved account is picked, with its id; true when the switch started.
+    package var onSelectAccount: ((String) async -> Bool)?
 
     private let dependencies: AppDependencies
     private let http: HTTPClient
@@ -66,6 +70,7 @@ package final class ConnectModel {
     ///   - clientName: The Subsonic client name for this install.
     ///   - initialAddress: An address to prefill.
     ///   - notice: A notice shown above the address field.
+    ///   - savedAccounts: The saved accounts shown under the address field.
     package init(
         dependencies: AppDependencies,
         http: HTTPClient,
@@ -73,7 +78,8 @@ package final class ConnectModel {
         accountStore: AccountStore,
         clientName: String,
         initialAddress: String? = nil,
-        notice: StatusMessage? = nil
+        notice: StatusMessage? = nil,
+        savedAccounts: [Account] = []
     ) {
         self.dependencies = dependencies
         self.http = http
@@ -82,6 +88,14 @@ package final class ConnectModel {
         self.clientName = clientName
         self.address = initialAddress ?? ""
         self.notice = notice
+        self.savedAccounts = savedAccounts
+    }
+
+    /// Stops the connect model when its sheet closed: cancels the probe and any sign-in, which discards a key already made.
+    package func stop() {
+        probeTask?.cancel()
+        probeTask = nil
+        cancelSignIn()
     }
 
     /// Probes the typed address.

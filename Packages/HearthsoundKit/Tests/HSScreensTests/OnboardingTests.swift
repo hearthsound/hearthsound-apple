@@ -164,6 +164,7 @@ struct OnboardingTests {
         defer { harness.shutdown() }
         let model = AppModel(dependencies: harness.dependencies)
         model.start()
+        model.sceneBecameActive()
         await poll {
             if case .signedOut = model.state { return true }
             return false
