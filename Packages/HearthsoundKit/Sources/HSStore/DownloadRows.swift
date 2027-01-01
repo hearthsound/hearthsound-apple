@@ -247,6 +247,67 @@ extension LibraryStore {
         }
     }
 
+    /// Saves a recovered finished download in one transaction: its song, its source entry and its attempt.
+    ///
+    /// - Parameters:
+    ///   - key: The source's key, usually the downloaded-songs source.
+    ///   - song: The song the file belongs to.
+    ///   - attempt: The attempt describing the file already on disk.
+    /// - Throws: `HSError.cancelled` when the store is closed, or a database error.
+    package func saveRecoveredDownload(key: String, song: Song, attempt: DownloadAttempt) async throws {
+        try requireOpen()
+        guard let file = Self.encodeStoredFile(attempt.file) else {
+            throw HSError.decoding
+        }
+        try await writer.write { db in
+            let encoder = JSONEncoder()
+            let upsert = try Self.upsertStatement(db, keepsDetails: true)
+            try Self.upsertSong(song, using: upsert, encoder: encoder)
+            try db.execute(
+                sql: """
+                    INSERT INTO downloadSource (key, addedAt, checkedAt) VALUES (?, ?, NULL)
+                    ON CONFLICT(key) DO NOTHING
+                    """,
+                arguments: [key, Self.milliseconds(Date())]
+            )
+            let exists = try Int.fetchOne(
+                db,
+                sql: "SELECT COUNT(*) FROM downloadSourceSong WHERE key = ? AND songID = ?",
+                arguments: [key, song.id]
+            ) ?? 0
+            if exists == 0 {
+                let position = try Int.fetchOne(
+                    db,
+                    sql: "SELECT COALESCE(MAX(position), -1) + 1 FROM downloadSourceSong WHERE key = ?",
+                    arguments: [key]
+                ) ?? 0
+                try db.execute(
+                    sql: "INSERT INTO downloadSourceSong (key, position, songID) VALUES (?, ?, ?)",
+                    arguments: [key, position, song.id]
+                )
+            }
+            try db.execute(
+                sql: """
+                    INSERT INTO downloadAttempt (songID, fileName, file, isTranscode, attempts, failure)
+                    VALUES (?, ?, ?, ?, ?, NULL)
+                    ON CONFLICT(songID) DO UPDATE SET
+                        fileName = excluded.fileName,
+                        file = excluded.file,
+                        isTranscode = excluded.isTranscode,
+                        attempts = excluded.attempts,
+                        failure = NULL
+                    """,
+                arguments: [
+                    attempt.songID,
+                    attempt.fileName,
+                    file,
+                    attempt.isTranscode,
+                    attempt.attempts,
+                ]
+            )
+        }
+    }
+
     /// Removes one download attempt.
     ///
     /// - Parameter songID: The song's client id.
@@ -338,7 +399,7 @@ extension LibraryStore {
                 sources: try Self.fetchDownloadSources(db),
                 done: Set(try String.fetchAll(
                     db,
-                    sql: "SELECT songID FROM keptSong WHERE isDownload = 1"
+                    sql: "SELECT songID FROM keptSong WHERE isDownload = 1 AND isOutdated = 0"
                 )),
                 attempts: try Self.fetchAttempts(db)
             )

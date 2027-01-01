@@ -367,18 +367,165 @@ struct DownloadManagerTests {
         await harness.shutdown()
     }
 
-    /// A cancelled transfer counts no attempt and starts again when the connection returns.
+    /// A cancelled transfer counts no attempt and starts again, without waiting for a connection.
     @Test func cancelledIsNotCounted() async throws {
         let harness = try DownloadHarness(handler: songStub())
         harness.manager.add(.liked, songs: [song("tr_1")])
         let (_, job) = try await harness.started()
         harness.fail(job, .cancelled)
-        await harness.manager.waitUntilReconciled()
-        #expect((try harness.library.attempt(songID: "tr_1"))?.attempts == 0)
-        harness.manager.connected()
         let (_, second) = try await harness.started(2)
         #expect(second.songID == "tr_1")
+        #expect((try harness.library.attempt(songID: "tr_1"))?.attempts == 0)
         await harness.shutdown()
+    }
+
+    /// A lookup that fails with a server error waits instead of leaving no mark.
+    @Test func lookupServerErrorWaits() async throws {
+        let serverError = Locked(true)
+        let harness = try DownloadHarness(handler: { request in
+            if request.path == "/rest/getSong", serverError.get() {
+                return StubResponse.data(Data("{\"error\":\"oops\"}".utf8), status: 503)
+            }
+            return songStub()(request)
+        })
+        harness.manager.add(.liked, songs: [song("tr_1")])
+        await poll { harness.manager.items["tr_1"]?.state == .waiting(.server) }
+        #expect(harness.manager.items["tr_1"]?.state == .waiting(.server))
+        #expect(harness.transfers.starts.isEmpty)
+
+        serverError.set(false)
+        harness.manager.connected()
+        let (_, job) = try await harness.started()
+        #expect(job.songID == "tr_1")
+        await harness.shutdown()
+    }
+
+    /// A song the server reports as deleted (error 70) fails as not on the server.
+    @Test func lookupNotFoundIsMissing() async throws {
+        let harness = try DownloadHarness(handler: { request in
+            if request.path == "/rest/getSong" {
+                return StubResponse.data(
+                    Data("""
+                        {"subsonic-response":{"status":"failed","error":{"code":70,"message":"Song not found"}}}
+                        """.utf8),
+                    status: 200,
+                    headers: ["Content-Type": "application/json"]
+                )
+            }
+            return StubResponse.data(Data(), status: 404)
+        })
+        harness.manager.add(.liked, songs: [song("tr_gone")])
+        await poll {
+            if case .failed(.notOnServer) = harness.manager.items["tr_gone"]?.state { return true }
+            return false
+        }
+        #expect(harness.manager.items["tr_gone"]?.state == .failed(.notOnServer))
+        #expect(harness.transfers.starts.isEmpty)
+        await harness.shutdown()
+    }
+
+    /// Signing out during a lookup starts nothing and stores nothing once the lookup answers.
+    @Test func signOutDuringLookupStartsNothing() async throws {
+        let gate = DispatchSemaphore(value: 0)
+        let harness = try DownloadHarness(handler: { request in
+            if request.path == "/rest/getSong" {
+                gate.wait()
+                return songStub()(request)
+            }
+            return StubResponse.data(Data(), status: 404)
+        })
+        harness.manager.add(.liked, songs: [song("tr_1")])
+        await poll { harness.server.requests.contains { $0.path == "/rest/getSong" } }
+        await harness.manager.stop()
+        gate.signal()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(harness.transfers.starts.isEmpty)
+        #expect(try harness.library.attempts().isEmpty)
+        await harness.shutdown()
+    }
+
+    /// A network path that blocks cellular stops a running transfer and resumes it when the path allows.
+    @Test func networkBlocksRunningTransfer() async throws {
+        let harness = try DownloadHarness(handler: songStub())
+        harness.manager.add(.liked, songs: [song("tr_1")])
+        let (_, job) = try await harness.started()
+        harness.manager.networkChanged(NetworkPath(isSatisfied: true, isExpensive: true))
+        await poll { harness.manager.items["tr_1"]?.state == .waiting(.wifi) }
+        #expect(harness.transfers.cancels.contains(["tr_1"]))
+        #expect(harness.manager.items["tr_1"]?.state == .waiting(.wifi))
+
+        harness.manager.networkChanged(NetworkPath(isSatisfied: true, isExpensive: false))
+        let (_, resumed) = try await harness.started(2)
+        #expect(resumed.songID == job.songID)
+        await harness.shutdown()
+    }
+
+    /// Retry restarts only the failed songs of a list and leaves a running one alone.
+    @Test func retryTouchesOnlyFailedSongs() async throws {
+        let harness = try DownloadHarness(handler: songStub())
+        harness.manager.add(.liked, songs: [song("tr_1"), song("tr_2")])
+        await poll { harness.transfers.starts.count == 2 }
+        let first = try #require(harness.transfers.starts.first { $0.1.songID == "tr_1" }?.1)
+        harness.emitFinished(first, status: 404)
+        await poll {
+            if case .failed(.notOnServer) = harness.manager.items["tr_1"]?.state { return true }
+            return false
+        }
+        harness.manager.retry(.liked)
+        let (_, restarted) = try await harness.started(3)
+        #expect(restarted.songID == "tr_1")
+        #expect(harness.transfers.cancels.isEmpty)
+        await harness.shutdown()
+    }
+
+    /// A server error during recovery keeps the files for the next connect; only a deleted song removes one.
+    @Test func recoveryKeepsFilesOnServerError() async throws {
+        let failing = Locked(true)
+        let server = StubServer(handler: { request in
+            if request.path == "/rest/getSong", failing.get() {
+                return StubResponse.data(Data("{}".utf8), status: 503)
+            }
+            return songStub()(request)
+        })
+        defer { server.stop() }
+        let client = HTTPClient(log: HSLog { _, _ in })
+        defer { client.invalidate() }
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hs-download-recover-err-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let library = LibraryStore(accountID: "acct", supportDirectory: directory, log: HSLog { _, _ in })
+        defer { library.erase() }
+        let files = SongFiles(accountID: "acct", cachesDirectory: directory, supportDirectory: directory, library: library)
+        try FileManager.default.createDirectory(at: files.downloadsDirectory, withIntermediateDirectories: true)
+        let file = files.downloadsDirectory.appendingPathComponent("tr_1-400.flac")
+        try Data(count: 400).write(to: file)
+        let transfers = FakeTransfers()
+        let rest = RestClient(
+            connection: ServerConnection(address: server.baseURL, apiKey: "k", clientName: "c"),
+            http: client
+        )
+        await library.setSetting(true, key: DownloadManager.recoveryKey)
+        let manager = DownloadManager(
+            library: library,
+            files: files,
+            transfers: transfers,
+            rest: rest,
+            clock: ManualClockTiming(ManualClock()),
+            canDownload: true,
+            canAcquire: true
+        )
+        manager.connected()
+        await poll { server.requests.contains { $0.path == "/rest/getSong" } }
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(FileManager.default.fileExists(atPath: file.path))
+        #expect(!manager.done.contains("tr_1"))
+
+        failing.set(false)
+        manager.connected()
+        await poll { manager.done.contains("tr_1") }
+        #expect(manager.done.contains("tr_1"))
+        #expect(manager.sources[.songs] == ["tr_1"])
+        await manager.stop()
     }
 
     /// A 401 asks for re-authentication for the current revision; an old revision restarts instead.

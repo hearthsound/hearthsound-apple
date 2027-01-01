@@ -123,6 +123,8 @@ package final class DownloadManager {
     private var pendingAllowRetry = false
     private var needsRecovery = false
     private var hasRecovered = false
+    private var isRecovering = false
+    private var sawDrained = false
     private var eventTask: Task<Void, Never>?
     private var stateTask: Task<Void, Never>?
     private var reconcileWaiters: [CheckedContinuation<Void, Never>] = []
@@ -328,30 +330,44 @@ package final class DownloadManager {
     ///
     /// - Parameter source: The list to retry.
     package func retry(_ source: DownloadSource) {
+        retry(ids: sources[source] ?? [])
+    }
+
+    /// Tries again one song that failed or waited for the quota.
+    ///
+    /// - Parameter songID: The song's client id.
+    package func retry(songID: String) {
+        retry(ids: [songID])
+    }
+
+    /// Retries the failed songs among the given ids, leaving running and waiting ones alone.
+    private func retry(ids: [String]) {
         guard !isStopped else { return }
-        isRefused = false
         Task { [weak self] in
             guard let self else { return }
-            await self.library.setSetting(0, key: Self.quotaKey)
-            let ids = self.sources[source] ?? []
+            var didRetry = false
             for id in ids {
-                if let item = self.items[id] {
-                    switch item.state {
-                    case .failed, .waiting(.quota), .waiting(.server):
-                        self.items.removeValue(forKey: id)
-                    default:
-                        break
-                    }
+                guard let item = self.items[id] else { continue }
+                let retryable: Bool
+                switch item.state {
+                case .failed, .waiting(.quota):
+                    retryable = true
+                default:
+                    retryable = false
                 }
+                guard retryable else { continue }
+                didRetry = true
+                self.items.removeValue(forKey: id)
                 if let attempt = try? self.library.attempt(songID: id) {
                     try? await self.library.removeAttempt(songID: id)
-                    if !attempt.isTranscode || attempt.attempts >= 0 {
-                        try? FileManager.default.removeItem(
-                            at: self.files.downloadsDirectory.appendingPathComponent(attempt.fileName)
-                        )
-                    }
+                    try? FileManager.default.removeItem(
+                        at: self.files.downloadsDirectory.appendingPathComponent(attempt.fileName)
+                    )
                 }
             }
+            guard didRetry else { return }
+            self.isRefused = false
+            await self.library.setSetting(0, key: Self.quotaKey)
             self.requestReconcile(allowRetry: true)
         }
     }
@@ -432,10 +448,30 @@ package final class DownloadManager {
         Task { [weak self] in
             guard let self else { return }
             if self.needsRecovery && !self.hasRecovered {
-                await self.recoverDownloads()
+                await self.recoverOnce()
             }
             self.requestReconcile(allowRetry: true)
         }
+    }
+
+    /// Starts only what a background launch needs: recovers finished files, without starting new downloads.
+    package func launch() {
+        guard !isStopped else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            if self.needsRecovery && !self.hasRecovered {
+                await self.recoverOnce()
+            }
+            self.requestReconcile()
+        }
+    }
+
+    /// Runs the recovery once, leaving it for the next connect when the server cannot be reached.
+    private func recoverOnce() async {
+        guard !isRecovering else { return }
+        isRecovering = true
+        await recoverDownloads()
+        isRecovering = false
     }
 
     /// Applies a change of the network path.
@@ -464,13 +500,25 @@ package final class DownloadManager {
         }
     }
 
-    /// Waits until every transfer started or waiting has settled.
+    /// Waits until the transfer runner reports it has drained, or until no transfer is active any more,
+    /// and the reconcile that follows it has finished.
     package func waitUntilDrained() async {
-        await waitUntilReconciled()
-        guard hasActiveWork, !isStopped else { return }
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            drainWaiters.append(continuation)
+        if !sawDrained && hasActiveWork && !isStopped {
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                    if sawDrained || !hasActiveWork || isStopped {
+                        continuation.resume()
+                    } else {
+                        drainWaiters.append(continuation)
+                    }
+                }
+            } onCancel: {
+                Task { @MainActor [weak self] in
+                    self?.resumeDrainWaiters(force: true)
+                }
+            }
         }
+        await waitUntilReconciled()
     }
 
     /// Stops the manager and invalidates the transfer runner, for sign-out.
@@ -514,7 +562,7 @@ package final class DownloadManager {
         sources = map
         done = snapshot.done
         let wanted = Set(snapshot.sources.flatMap(\.songIDs))
-        for id in Array(items.keys) where snapshot.done.contains(id) || !wanted.contains(id) {
+        for id in Array(items.keys) where !wanted.contains(id) {
             items.removeValue(forKey: id)
         }
     }
@@ -537,6 +585,8 @@ package final class DownloadManager {
         case .failed(let job, let error):
             await handleFailed(job, error: error)
         case .drained:
+            sawDrained = true
+            resumeDrainWaiters(force: true)
             requestReconcile()
         }
     }
@@ -544,14 +594,20 @@ package final class DownloadManager {
     /// Handles a finished transfer with its HTTP status.
     private func handleFinished(_ job: TransferJob, status: Int, byteCount: Int64) async {
         if status == 401 {
-            if job.revision == revision {
-                onUnauthorized?()
-            } else {
+            guard job.revision == revision else {
                 requestReconcile()
+                return
             }
+            if items[job.songID] != nil {
+                items[job.songID] = DownloadItem(state: .waiting(.server))
+            }
+            onUnauthorized?()
             return
         }
-        guard job.revision == revision else { return }
+        guard job.revision == revision else {
+            requestReconcile()
+            return
+        }
         switch status {
         case 200, 206:
             do {
@@ -587,10 +643,16 @@ package final class DownloadManager {
 
     /// Handles a failed transfer.
     private func handleFailed(_ job: TransferJob, error: HSError) async {
-        guard job.revision == revision else { return }
+        guard job.revision == revision else {
+            requestReconcile()
+            return
+        }
         switch error {
         case .cancelled:
-            return
+            if items[job.songID] != nil {
+                items[job.songID] = DownloadItem(state: .waiting(.server))
+            }
+            requestReconcile()
         case .offline:
             items[job.songID] = DownloadItem(state: .waiting(.connection))
         case .unreachable, .untrustedCertificate:
@@ -725,9 +787,10 @@ package final class DownloadManager {
 
     /// One pass over every source, finished row, attempt and running transfer.
     ///
-    /// A failed read stops the pass and changes nothing.
+    /// A failed read stops the pass and changes nothing. Signing out during a pass stops it before it
+    /// touches the store or the transfers again.
     private func reconcile(allowRetry: Bool) async {
-        guard !isStopped, !library.isInMemory else { return }
+        guard !isStopped, !library.isInMemory, !isRecovering else { return }
         let dbSources: [DownloadSourceRow]
         let doneRows: [KeptSongRow]
         let attempts: [DownloadAttempt]
@@ -738,6 +801,7 @@ package final class DownloadManager {
         } catch {
             return
         }
+        guard !isStopped else { return }
         var map: [DownloadSource: [String]] = [:]
         for row in dbSources {
             if let source = row.source {
@@ -745,7 +809,7 @@ package final class DownloadManager {
             }
         }
         sources = map
-        done = Set(doneRows.map(\.songID))
+        done = Set(doneRows.filter { !$0.isOutdated }.map(\.songID))
         var holders: [String: [DownloadSource]] = [:]
         for (source, ids) in map {
             for id in ids {
@@ -755,12 +819,14 @@ package final class DownloadManager {
         let rowsBySong = Dictionary(doneRows.map { ($0.songID, $0) }, uniquingKeysWith: { first, _ in first })
         let attemptsBySong = Dictionary(attempts.map { ($0.songID, $0) }, uniquingKeysWith: { first, _ in first })
         var runningIDs = Set((await transfers.running()).map(\.songID))
+        guard !isStopped else { return }
         let directory = files.downloadsDirectory
         let fileManager = FileManager.default
         let allowsCellular = library.setting(Bool.self, key: Self.cellularKey) ?? false
         let quality = DownloadQuality(rawValue: library.setting(String.self, key: Self.qualityKey) ?? "") ?? .original
+        let blockedWait = pathWait(allowsCellular: allowsCellular)
 
-        // Wanted songs: settle what is finished, cancel what runs for nothing, collect what needs a lookup.
+        // Wanted songs: settle what is finished, cancel what runs for nothing or cannot run, collect what needs a lookup.
         var needLookup: [String] = []
         for songID in holders.keys.sorted() {
             if let item = items[songID], case .failed = item.state, attemptsBySong[songID] == nil {
@@ -770,13 +836,19 @@ package final class DownloadManager {
                 let exists = fileManager.fileExists(atPath: directory.appendingPathComponent(existing.fileName).path)
                 if !exists {
                     await files.unreadable(songID: songID)
+                    guard !isStopped else { return }
                 } else if !existing.isOutdated {
                     items.removeValue(forKey: songID)
                     continue
                 }
             }
             if runningIDs.contains(songID) {
-                if items[songID] == nil {
+                if let blockedWait {
+                    await transfers.cancel(songIDs: [songID])
+                    guard !isStopped else { return }
+                    runningIDs.remove(songID)
+                    items[songID] = DownloadItem(state: .waiting(blockedWait))
+                } else if items[songID] == nil {
                     items[songID] = DownloadItem(state: .downloading(fraction: nil))
                 }
                 continue
@@ -817,12 +889,8 @@ package final class DownloadManager {
                 items[songID] = DownloadItem(state: .failed(.notOnServer))
                 continue
             }
-            if !networkPath.isSatisfied {
-                items[songID] = DownloadItem(state: .waiting(.connection))
-                continue
-            }
-            if networkPath.isExpensive && !allowsCellular {
-                items[songID] = DownloadItem(state: .waiting(.wifi))
+            if let blockedWait {
+                items[songID] = DownloadItem(state: .waiting(blockedWait))
                 continue
             }
             needLookup.append(songID)
@@ -836,6 +904,7 @@ package final class DownloadManager {
         let cancelIDs = unwanted.intersection(runningIDs)
         if !cancelIDs.isEmpty {
             await transfers.cancel(songIDs: cancelIDs)
+            guard !isStopped else { return }
             runningIDs.subtract(cancelIDs)
         }
         let anyUnfinished = items.values.contains { item in
@@ -854,6 +923,7 @@ package final class DownloadManager {
                 } catch {
                     // A closed store deletes nothing more.
                 }
+                guard !isStopped else { return }
                 done.remove(songID)
             }
             items.removeValue(forKey: songID)
@@ -863,12 +933,11 @@ package final class DownloadManager {
         if !needLookup.isEmpty {
             var lookups: [String: SongLookup] = [:]
             var missing: Set<String> = []
-            var reachedServer = true
+            var lookupFailed: Set<String> = []
             let needed = Set(needLookup)
             for (source, ids) in map where source != .songs {
-                if !ids.contains(where: { needed.contains($0) && lookups[$0] == nil && !missing.contains($0) }) {
-                    continue
-                }
+                let waitingIDs = ids.filter { needed.contains($0) && lookups[$0] == nil && !missing.contains($0) && !lookupFailed.contains($0) }
+                if waitingIDs.isEmpty { continue }
                 do {
                     for lookup in try await rest.files(in: source) where needed.contains(lookup.song.id) {
                         if lookup.file != nil {
@@ -878,15 +947,16 @@ package final class DownloadManager {
                         }
                     }
                 } catch let error as HSError {
+                    // A list the server no longer has falls back to one lookup per song.
                     if error == .unauthorized { onUnauthorized?() }
-                    if Self.isUnreachable(error) {
-                        reachedServer = false
-                    }
                 } catch {
-                    reachedServer = false
+                    // The per-song lookups below report the failure.
                 }
+                guard !isStopped else { return }
             }
-            let remaining = needLookup.filter { lookups[$0] == nil && !missing.contains($0) }
+            let remaining = needLookup.filter {
+                lookups[$0] == nil && !missing.contains($0) && !lookupFailed.contains($0)
+            }
             var index = 0
             while index < remaining.count {
                 let chunk = Array(remaining[index..<min(index + 4, remaining.count)])
@@ -917,13 +987,16 @@ package final class DownloadManager {
                         default:
                             if let error {
                                 if error == .unauthorized { onUnauthorized?() }
-                                if Self.isUnreachable(error) {
-                                    reachedServer = false
+                                if error == .notFound {
+                                    missing.insert(id)
+                                } else {
+                                    lookupFailed.insert(id)
                                 }
                             }
                         }
                     }
                 }
+                guard !isStopped else { return }
             }
             for id in needLookup {
                 if let item = items[id], case .failed = item.state { continue }
@@ -936,12 +1009,22 @@ package final class DownloadManager {
                     )
                 } else if missing.contains(id) {
                     items[id] = DownloadItem(state: .failed(.notOnServer))
-                } else if !reachedServer {
+                } else {
                     items[id] = DownloadItem(state: .waiting(networkPath.isSatisfied ? .server : .connection))
                 }
             }
         }
         resumeDrainWaiters()
+    }
+
+    /// Why the network path blocks starting a transfer, or nil when it allows one.
+    ///
+    /// - Parameter allowsCellular: Whether cellular downloads are on.
+    /// - Returns: `.connection` without a connection, `.wifi` on an expensive path with cellular off, else nil.
+    private func pathWait(allowsCellular: Bool) -> DownloadWait? {
+        if !networkPath.isSatisfied { return .connection }
+        if networkPath.isExpensive && !allowsCellular { return .wifi }
+        return nil
     }
 
     /// Saves the attempt and hands one transfer to the runner.
@@ -951,6 +1034,7 @@ package final class DownloadManager {
         quality: DownloadQuality,
         existingAttempts: Int
     ) async {
+        guard !isStopped else { return }
         let delivery = FormatPolicy.downloadDelivery(for: file, quality: quality)
         let isTranscode = delivery == .transcode
         guard let fileName = downloadFileName(songID: songID, file: file, isTranscode: isTranscode) else {
@@ -967,15 +1051,18 @@ package final class DownloadManager {
         )
         do {
             if try await files.adoptKept(songID: songID, as: attempt) {
+                guard !isStopped else { return }
                 items.removeValue(forKey: songID)
                 done.insert(songID)
                 onFinished?(songID)
                 return
             }
+            guard !isStopped else { return }
             try await library.saveAttempt(attempt)
         } catch {
             return
         }
+        guard !isStopped else { return }
         let expected: Int64? = isTranscode ? nil : file.size
         let request = isTranscode
             ? rest.transcodeDownloadRequest(id: songID, limitsToStereo: FormatPolicy.limitsToStereo(channels: file.channels))
@@ -991,12 +1078,17 @@ package final class DownloadManager {
     }
 
     /// Looks up every file in the downloads folder after the library database was replaced.
+    ///
+    /// A file is deleted only when the server says the song is gone, when its size no longer
+    /// matches the stored file, or when the name is not a download name. Any other failure keeps
+    /// the file and tries again at the next connect.
     private func recoverDownloads() async {
         hasRecovered = true
         needsRecovery = false
         let directory = files.downloadsDirectory
         let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
         for name in names {
+            guard !isStopped else { return }
             let url = directory.appendingPathComponent(name)
             guard let parsed = Self.parseDownloadName(name) else {
                 try? FileManager.default.removeItem(at: url)
@@ -1004,6 +1096,7 @@ package final class DownloadManager {
             }
             do {
                 let lookup = try await rest.song(id: parsed.songID)
+                guard !isStopped else { return }
                 guard let lookup, let file = lookup.file else {
                     try? FileManager.default.removeItem(at: url)
                     continue
@@ -1022,22 +1115,29 @@ package final class DownloadManager {
                         file: file,
                         isTranscode: parsed.isTranscode
                     )
-                    try await library.saveAttempt(attempt)
-                    try await library.addDownloadSong(key: DownloadSource.songs.key, song: lookup.song)
+                    try await library.saveRecoveredDownload(
+                        key: DownloadSource.songs.key,
+                        song: lookup.song,
+                        attempt: attempt
+                    )
+                    guard !isStopped else { return }
                     try await files.finish(songID: parsed.songID)
                 } else {
                     try? FileManager.default.removeItem(at: url)
                 }
             } catch let error as HSError {
                 if error == .unauthorized { onUnauthorized?() }
-                if Self.isUnreachable(error) || error == .unauthorized {
-                    hasRecovered = false
-                    needsRecovery = true
-                    return
+                if error == .notFound {
+                    try? FileManager.default.removeItem(at: url)
+                    continue
                 }
-                try? FileManager.default.removeItem(at: url)
+                hasRecovered = false
+                needsRecovery = true
+                return
             } catch {
-                try? FileManager.default.removeItem(at: url)
+                hasRecovered = false
+                needsRecovery = true
+                return
             }
         }
         if hasRecovered {
@@ -1092,9 +1192,9 @@ package final class DownloadManager {
         }
     }
 
-    /// Resumes everyone waiting for the transfers to drain when none is active.
-    private func resumeDrainWaiters() {
-        guard !hasActiveWork else { return }
+    /// Resumes everyone waiting for the transfers to drain when none is active, or at once when forced.
+    private func resumeDrainWaiters(force: Bool = false) {
+        guard force || !hasActiveWork else { return }
         let waiters = drainWaiters
         drainWaiters = []
         for waiter in waiters { waiter.resume() }

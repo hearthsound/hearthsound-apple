@@ -212,6 +212,9 @@ package final class SessionModel {
         playback.isWantedDownload = { [weak downloads] songID in
             downloads?.isWanted(songID) ?? false
         }
+        playback.onDownloadOutdated = { [weak downloads] songID in
+            downloads?.trackUpgraded(songID: songID)
+        }
         let stations = StationsModel(playback: playback, clock: clock)
         self.stations = stations
         self.radioPreferences = RadioPreferencesModel(playback: playback, library: library, native: native)
@@ -365,7 +368,7 @@ package final class SessionModel {
     package func startDownloads() {
         guard !downloadsStarted else { return }
         downloadsStarted = true
-        downloads.connected()
+        downloads.launch()
     }
 
     /// Whether the Fetches row is shown in Library: a build that can fetch, for an account that may or sees
@@ -567,7 +570,7 @@ package final class SessionModel {
     package func networkChanged(_ path: NetworkPath) {
         networkPath = path
         downloads.networkChanged(path)
-        if path.isSatisfied {
+        if path.isSatisfied, started {
             sceneBecameActive()
         }
     }

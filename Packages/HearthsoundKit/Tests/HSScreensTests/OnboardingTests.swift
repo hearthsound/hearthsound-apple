@@ -12,6 +12,84 @@ import Testing
 
 @Suite("Onboarding")
 struct OnboardingTests {
+    /// Checks a network change does not wake the session before it started.
+    @MainActor
+    @Test func networkChangeBeforeStartDoesNothing() async throws {
+        let harness = try ScreensHarness(handler: Self.makeHandler())
+        defer { harness.shutdown() }
+        let account = Account(
+            id: "account-1",
+            address: harness.server.baseURL,
+            userID: "us_1",
+            username: "admin",
+            displayName: "Admin",
+            keyID: "ak_1",
+            isAdmin: true,
+            canAcquire: true,
+            canDownload: true,
+            canUpload: false,
+            pinnedKeySHA256: nil,
+            serverVersion: .minimum
+        )
+        let session = SessionModel(
+            account: account,
+            key: "hs_key",
+            clientName: "hearthsound-ios-test",
+            dependencies: harness.dependencies,
+            http: harness.client,
+            trustPolicy: harness.trustPolicy,
+            accountStore: harness.accountStore,
+            clock: harness.clock
+        )
+        session.networkChanged(NetworkPath(isSatisfied: true, isExpensive: false))
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(harness.server.requests.isEmpty)
+    }
+
+    /// Checks that a locked first launch keeps the network monitor running for the session that starts later.
+    @MainActor
+    @Test func lockedLaunchKeepsNetworkMonitor() async throws {
+        let harness = try ScreensHarness(handler: Self.makeHandler())
+        defer { harness.shutdown() }
+        let account = Account(
+            id: "account-1",
+            address: harness.server.baseURL,
+            userID: "us_1",
+            username: "admin",
+            displayName: "Admin",
+            keyID: "ak_1",
+            isAdmin: true,
+            canAcquire: true,
+            canDownload: true,
+            canUpload: false,
+            pinnedKeySHA256: nil,
+            serverVersion: .minimum
+        )
+        _ = try await harness.accountStore.save(account)
+        try harness.secrets.setSecret("hs_key", for: account.id)
+        let file = harness.supportDirectory.appendingPathComponent("accounts.json")
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: file.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path) }
+
+        let model = AppModel(dependencies: harness.dependencies)
+        model.start()
+        try await Task.sleep(for: .milliseconds(200))
+        if case .launching = model.state {} else {
+            Issue.record("expected launching while the account file cannot be read")
+        }
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path)
+        model.sceneBecameActive()
+        await poll {
+            if case .signedIn = model.state { return true }
+            return false
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        let before = harness.server.requests.count
+        harness.networkContinuation.yield(NetworkPath(isSatisfied: true, isExpensive: false))
+        await poll { harness.server.requests.count > before }
+        #expect(harness.server.requests.count > before)
+    }
+
     /// Checks an account file that cannot be read yet keeps the app launching until a scene opens.
     @MainActor
     @Test func unreadableAccountFileLeavesLaunching() async throws {

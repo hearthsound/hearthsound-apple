@@ -38,6 +38,7 @@ public final class AppModel {
     private var networkTask: Task<Void, Never>?
     private var loadTask: Task<Void, Never>?
     private var lastAddress: String?
+    private var latestNetworkPath: NetworkPath?
     private var isCarConnected = false
     private var isPhoneActive = false
 
@@ -218,6 +219,9 @@ public final class AppModel {
             trustPolicy: trustPolicy,
             accountStore: accountStore
         )
+        if let path = latestNetworkPath {
+            session.networkChanged(path)
+        }
         session.onSignedOut = { [weak self] notice in
             guard let self else { return }
             let address = self.lastAddress
@@ -243,6 +247,9 @@ public final class AppModel {
             let session = self.makeSession(account: account, key: key)
             self.lastAddress = account.address.absoluteString
             self.state = .signedIn(session)
+            if let path = self.latestNetworkPath {
+                session.networkChanged(path)
+            }
             session.start()
         }
         return model
@@ -250,11 +257,12 @@ public final class AppModel {
 
     /// Watches the injected network change stream and forwards changes to the session.
     private func startNetworkMonitor() {
-        networkTask?.cancel()
+        guard networkTask == nil else { return }
         let changes = dependencies.networkChanges
         networkTask = Task { [weak self] in
             for await path in changes {
                 guard let self else { return }
+                self.latestNetworkPath = path
                 if case .signedIn(let session) = self.state {
                     session.networkChanged(path)
                 }

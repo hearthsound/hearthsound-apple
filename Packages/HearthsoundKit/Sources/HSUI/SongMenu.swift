@@ -122,40 +122,34 @@ struct SongMenu: View {
         }
     }
 
-    /// The Download or Remove Download entry of one song.
+    /// The Download, Try Again or Remove Download entry of one song.
     ///
-    /// A download held only by albums or playlists can only be removed there, so
-    /// the entry is disabled and names the first holder.
+    /// A download held only by albums or playlists can only be stopped or removed there, so the
+    /// entry is disabled and names the first holder.
     ///
     /// - Parameter song: The song the menu belongs to.
-    /// - Returns: The menu button.
+    /// - Returns: The menu buttons.
     @ViewBuilder
     private func downloadButton(song: Song) -> some View {
         let holders = session.downloads.holders(of: song.id)
         let isDone = session.downloads.done.contains(song.id)
+        let item = session.downloads.items[song.id]
         if isDone {
-            let canRemove = holders.isEmpty || holders.contains(.songs)
-            Button(role: .destructive) {
-                session.downloads.remove(songID: song.id)
-            } label: {
-                Label {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Remove Download", bundle: #bundle)
-                        if let holder = holders.first, !canRemove {
-                            Text(verbatim: String(
-                                format: String(localized: "Downloaded with %@", bundle: #bundle),
-                                holderName(holder, song: song)
-                            ))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        }
+            removeDownloadButton(song: song, holders: holders, title: "Remove Download")
+        } else if !holders.isEmpty {
+            if let item, case .failed = item.state {
+                Button {
+                    session.downloads.retry(songID: song.id)
+                } label: {
+                    Label {
+                        Text("Try Again", bundle: #bundle)
+                    } icon: {
+                        Image(systemName: "arrow.clockwise")
                     }
-                } icon: {
-                    Image(systemName: "trash")
                 }
+                .accessibilityIdentifier("song.retry")
             }
-            .disabled(!canRemove)
-            .accessibilityIdentifier("song.download")
+            removeDownloadButton(song: song, holders: holders, title: "Stop Downloading")
         } else {
             Button {
                 session.downloads.add(song: song)
@@ -168,6 +162,39 @@ struct SongMenu: View {
             }
             .accessibilityIdentifier("song.download")
         }
+    }
+
+    /// The Remove Download or Stop Downloading entry of one song.
+    ///
+    /// - Parameters:
+    ///   - song: The song the menu belongs to.
+    ///   - holders: The sources holding the song.
+    ///   - title: The entry's title.
+    /// - Returns: The menu button.
+    @ViewBuilder
+    private func removeDownloadButton(song: Song, holders: [DownloadSource], title: LocalizedStringKey) -> some View {
+        let canRemove = holders.isEmpty || holders.contains(.songs)
+        Button(role: .destructive) {
+            session.downloads.remove(songID: song.id)
+        } label: {
+            Label {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title, bundle: #bundle)
+                    if let holder = holders.first, !canRemove {
+                        Text(verbatim: String(
+                            format: String(localized: "Downloaded with %@", bundle: #bundle),
+                            holderName(holder, song: song)
+                        ))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    }
+                }
+            } icon: {
+                Image(systemName: "trash")
+            }
+        }
+        .disabled(!canRemove)
+        .accessibilityIdentifier("song.download")
     }
 
     /// The name a download source shows for itself.

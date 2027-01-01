@@ -2552,6 +2552,16 @@
         }
       }
     },
+    "Stop Downloading": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stop Downloading"
+          }
+        }
+      }
+    },
     "Stop Sharing": {
       "localizations": {
         "en": {

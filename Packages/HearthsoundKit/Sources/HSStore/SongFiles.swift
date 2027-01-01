@@ -198,12 +198,17 @@ package actor SongFiles {
 
     /// Removes a kept file that can no longer be used, deleting its row and its file.
     ///
-    /// Used when a download or kept copy cannot be decoded, or its file is gone.
+    /// Used when a download or kept copy cannot be decoded, or its file is gone. When a file
+    /// name is given, only a row that still names that file is removed, so a download that
+    /// replaced it in the meantime survives.
     ///
-    /// - Parameter songID: The song's client id.
-    package func unreadable(songID: String) async {
+    /// - Parameters:
+    ///   - songID: The song's client id.
+    ///   - fileName: The file the caller found unusable, or nil for whatever row the song has.
+    package func unreadable(songID: String, fileName: String? = nil) async {
         prepareDirectory()
         guard let row = library.keptSong(songID: songID) else { return }
+        if let fileName, row.fileName != fileName { return }
         try? FileManager.default.removeItem(at: url(for: row))
         await library.removeKeptSong(songID: songID)
     }
@@ -249,7 +254,8 @@ package actor SongFiles {
         guard let row = library.keptSong(songID: songID), !row.isDownload else { return false }
         let matches: Bool
         if attempt.isTranscode {
-            matches = row.isTranscode && row.file.suffix == attempt.file.suffix && row.byteCount > 0
+            matches = row.isTranscode && row.file.size == attempt.file.size
+                && row.file.suffix == attempt.file.suffix && row.byteCount > 0
         } else {
             matches = !row.isTranscode && row.byteCount == attempt.file.size && row.file.suffix == attempt.file.suffix
         }

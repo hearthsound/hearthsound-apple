@@ -235,6 +235,8 @@ public final class PlaybackController: MediaCommandHandling {
     package var onUnauthorized: (() -> Void)?
     /// Whether a song is wanted for download, so its acquisition must not be abandoned when playback skips it.
     package var isWantedDownload: (String) -> Bool = { _ in false }
+    /// Called when a downloaded song was marked out of date because the server has a new file.
+    package var onDownloadOutdated: ((String) -> Void)?
     /// Called when a picked queue starts, with where it came from.
     package var onPicked: ((PlaySource) -> Void)?
     /// Loads artwork bytes for a song id and pixel size.
@@ -2065,7 +2067,7 @@ public final class PlaybackController: MediaCommandHandling {
                 checkKept(kept, token: expected)
                 return
             }
-            await songFiles.unreadable(songID: song.id)
+            await songFiles.unreadable(songID: song.id, fileName: kept.fileName)
         }
         guard isCurrent(expected) else { return }
         do {
@@ -2183,7 +2185,9 @@ public final class PlaybackController: MediaCommandHandling {
                 }
                 // The copy is stale even when the listener skipped the song: the next play must not use it.
                 if let file = lookup?.file, Self.keptCopyIsStale(kept, against: file) {
-                    await self.songFiles.outdated(songID: kept.songID)
+                    if await self.songFiles.outdated(songID: kept.songID) {
+                        self.onDownloadOutdated?(kept.songID)
+                    }
                 }
             } catch let error as HSError {
                 if error == .unauthorized, self.isCurrent(expected) {
@@ -2220,7 +2224,10 @@ public final class PlaybackController: MediaCommandHandling {
                 if let file = lookup?.file, Self.keptCopyIsStale(kept, against: file) {
                     let isDownload = await self.songFiles.outdated(songID: kept.songID)
                     // A download keeps its file until a new one replaces it, so it stays prepared.
-                    if isDownload { return }
+                    if isDownload {
+                        self.onDownloadOutdated?(kept.songID)
+                        return
+                    }
                     guard self.prepared?.entryID == entryID, self.prepared?.kept != nil else { return }
                     self.withdrawPrepared()
                     self.prepareNextIfNeeded()
@@ -2923,7 +2930,7 @@ public final class PlaybackController: MediaCommandHandling {
             recoveryTask?.cancel()
             recoveryTask = Task { [weak self] in
                 guard let self else { return }
-                await self.songFiles.unreadable(songID: kept.songID)
+                await self.songFiles.unreadable(songID: kept.songID, fileName: kept.fileName)
                 await self.loadStored(file: kept.file, token: expected, at: target)
             }
             return
@@ -3114,7 +3121,7 @@ public final class PlaybackController: MediaCommandHandling {
                 }
                 // The kept file is gone: play the stored file from the server again, raw or transcoded as it needs.
                 currentKept = nil
-                await songFiles.unreadable(songID: kept.songID)
+                await songFiles.unreadable(songID: kept.songID, fileName: kept.fileName)
                 await loadStored(file: kept.file, token: expected, at: target)
                 return
             }

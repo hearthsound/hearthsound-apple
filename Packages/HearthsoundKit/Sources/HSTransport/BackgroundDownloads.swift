@@ -72,8 +72,10 @@ package final class BackgroundDownloads: NSObject, DownloadTransferring, @unchec
     private var taskStates: [Int: TaskState] = [:]
     private var taskTrustFailures: [Int: TrustPolicy.RecordedTrust] = [:]
     private var queuedTrustFailures: [TrustPolicy.RecordedTrust] = []
-    private var hasYieldedFirstDrain = false
+    private var lastQueuedTrust: TrustPolicy.RecordedTrust?
+    private var cancelling: Set<Int> = []
     private var didBecomeInvalid = false
+    private var isInvalidating = false
     private var invalidated: CheckedContinuation<Void, Never>?
     private var session: URLSession!
 
@@ -124,8 +126,10 @@ package final class BackgroundDownloads: NSObject, DownloadTransferring, @unchec
         }
     }
 
-    /// Starts a transfer for one job.
+    /// Starts a transfer for one job, unless the session was invalidated.
     package func start(_ request: URLRequest, job: TransferJob) {
+        let usable: Bool = lock.withLock { !didBecomeInvalid && !isInvalidating }
+        guard usable else { return }
         guard let data = try? JSONEncoder().encode(job), let text = String(data: data, encoding: .utf8) else {
             emit(.failed(job, .decoding))
             return
@@ -142,23 +146,22 @@ package final class BackgroundDownloads: NSObject, DownloadTransferring, @unchec
                 continuation.resume(returning: tasks)
             }
         }
-        let jobs = tasks.compactMap { Self.job(from: $0.taskDescription) }
-        let first: Bool = lock.withLock {
-            if hasYieldedFirstDrain { return false }
-            hasYieldedFirstDrain = true
-            return true
+        let active: [URLSessionTask] = lock.withLock {
+            tasks.filter { !cancelling.contains($0.taskIdentifier) }
         }
-        if first { emit(.drained) }
-        return jobs
+        return active.compactMap { Self.job(from: $0.taskDescription) }
     }
 
     /// Cancels every running transfer of the given songs.
     package func cancel(songIDs: Set<String>) async {
         guard !songIDs.isEmpty else { return }
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            session.getAllTasks { tasks in
+            session.getAllTasks { [weak self] tasks in
                 for task in tasks {
                     if let job = Self.job(from: task.taskDescription), songIDs.contains(job.songID) {
+                        if let self {
+                            self.lock.withLock { _ = self.cancelling.insert(task.taskIdentifier) }
+                        }
                         task.cancel()
                     }
                 }
@@ -171,11 +174,12 @@ package final class BackgroundDownloads: NSObject, DownloadTransferring, @unchec
     package func invalidate() async {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             lock.lock()
-            if didBecomeInvalid {
+            if didBecomeInvalid || isInvalidating {
                 lock.unlock()
                 continuation.resume()
                 return
             }
+            isInvalidating = true
             invalidated = continuation
             lock.unlock()
             session.invalidateAndCancel()
@@ -199,8 +203,18 @@ package final class BackgroundDownloads: NSObject, DownloadTransferring, @unchec
         if let recorded = taskTrustFailures.removeValue(forKey: identifier) {
             return recorded
         }
-        guard !queuedTrustFailures.isEmpty else { return nil }
-        return queuedTrustFailures.removeFirst()
+        if !queuedTrustFailures.isEmpty {
+            let recorded = queuedTrustFailures.removeFirst()
+            lastQueuedTrust = queuedTrustFailures.last ?? recorded
+            return recorded
+        }
+        return nil
+    }
+
+    /// The last session-level trust failure, for tasks the system cancels because the same
+    /// challenge was refused for another task.
+    private func lastSessionTrustFailure() -> TrustPolicy.RecordedTrust? {
+        lock.withLock { lastQueuedTrust }
     }
 
     /// Records a trust failure for a task or the session.
@@ -210,6 +224,7 @@ package final class BackgroundDownloads: NSObject, DownloadTransferring, @unchec
             taskTrustFailures[taskIdentifier] = recorded
         } else {
             queuedTrustFailures.append(recorded)
+            lastQueuedTrust = recorded
         }
         lock.unlock()
     }
@@ -318,19 +333,24 @@ extension BackgroundDownloads: URLSessionTaskDelegate {
     ) {
         let identifier = task.taskIdentifier
         lock.lock()
+        cancelling.remove(identifier)
         let state = taskStates.removeValue(forKey: identifier)
         lock.unlock()
         guard let job = state?.job ?? Self.job(from: task.taskDescription) else { return }
         if let error {
             let mapped: HSError
+            let transport = TransportErrors.map(error)
             if let recorded = takeTrustFailure(forTask: identifier) {
                 mapped = .untrustedCertificate(recorded.details, changed: recorded.changed)
+            } else if transport == .cancelled, let recorded = lastSessionTrustFailure() {
+                mapped = .untrustedCertificate(recorded.details, changed: recorded.changed)
             } else {
-                mapped = TransportErrors.map(error)
+                mapped = transport
             }
             emit(.failed(job, mapped))
             return
         }
+        lock.withLock { lastQueuedTrust = nil }
         guard let state else {
             emit(.failed(job, .decoding))
             return
