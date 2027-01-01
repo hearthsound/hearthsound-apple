@@ -85,7 +85,7 @@ struct PasswordView: View {
                     model.submit()
                 }
                 .primaryPill()
-                .disabled(model.phase == .changing || isOffline)
+                .disabled(!model.canSubmit || isOffline)
                 .accessibilityIdentifier("password.submit")
             }
         }
@@ -153,7 +153,11 @@ struct PasswordView: View {
             .textContentType(.newPassword)
             .focused($focus, equals: .repeatNew)
             .submitLabel(.done)
-            .onSubmit { model.wrappedValue.submit() }
+            .onSubmit {
+                if !isOffline {
+                    bound.submit()
+                }
+            }
             .accessibilityIdentifier("password.repeat")
             if let error = bound.repeatError {
                 Text(error.text)

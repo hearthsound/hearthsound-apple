@@ -91,7 +91,7 @@ package final class PasswordModel {
         self.change = change
     }
 
-    /// Whether the Change Password button may be tapped: not while changing and not after the change.
+    /// Whether the form may be submitted: not while changing and not after the change.
     package var canSubmit: Bool {
         phase != .changing && phase != .changed
     }
