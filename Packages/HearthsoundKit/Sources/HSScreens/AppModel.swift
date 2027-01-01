@@ -39,6 +39,7 @@ public final class AppModel {
     private var loadTask: Task<Void, Never>?
     private var lastAddress: String?
     private var latestNetworkPath: NetworkPath?
+    private var wantsLoad = false
     private var isCarConnected = false
     private var isPhoneActive = false
 
@@ -76,8 +77,13 @@ public final class AppModel {
     /// The phone scene became active.
     public func sceneBecameActive() {
         isPhoneActive = true
-        if case .launching = state, !started {
-            start()
+        if case .launching = state {
+            if !started {
+                start()
+            } else {
+                // A load is checking the account file; if it gives up, it loads again for this scene.
+                wantsLoad = true
+            }
             return
         }
         forwardActive()
@@ -135,8 +141,13 @@ public final class AppModel {
     private func load() async {
         guard await accountStore.isReadable else {
             started = false
+            if wantsLoad {
+                wantsLoad = false
+                start()
+            }
             return
         }
+        wantsLoad = false
         let accounts = await accountStore.load()
         clientName = await accountStore.clientName
         for account in accounts {
