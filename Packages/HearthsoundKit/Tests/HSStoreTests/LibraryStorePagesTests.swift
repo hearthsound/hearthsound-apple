@@ -400,12 +400,10 @@ struct LibraryStorePagesTests {
         #expect(updated.feedback == liked)
         #expect(!updated.inLibrary)
 
-        // A feedback-only change leaves library membership as stored.
+        // A feedback-only change leaves library membership as stored, and unliking leaves the liked list.
         let disliking = Feedback(isLiked: false, isDisliked: true, rating: 5)
         await store.apply(EntityChange(id: "tr_1", feedback: disliking))
-        let second = try #require(store.songs(in: .liked)?.first)
-        #expect(second.feedback == disliking)
-        #expect(!second.inLibrary)
+        #expect(store.songs(in: .liked)?.isEmpty == true)
 
         let albumDetail = AlbumDetail(
             id: "al_1",
@@ -438,9 +436,9 @@ struct LibraryStorePagesTests {
             return false
         }
 
-        // An unknown id changes nothing.
+        // An unknown id changes nothing, and the unliked song stays out of the liked list.
         await store.apply(EntityChange(id: "al_missing", feedback: liked))
-        #expect(store.songs(in: .liked)?.first?.feedback == disliking)
+        #expect(store.songs(in: .liked)?.isEmpty == true)
     }
 
     /// Checks that album and artist statuses take changes without a stored

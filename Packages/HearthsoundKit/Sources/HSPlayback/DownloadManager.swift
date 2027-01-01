@@ -1790,8 +1790,6 @@ package final class DownloadManager {
     /// matches the stored file, or when the name is not a download name. Any other failure keeps
     /// the file and tries again at the next connect.
     private func recoverDownloads() async {
-        hasRecovered = true
-        needsRecovery = false
         let directory = files.downloadsDirectory
         let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
         for name in names {
@@ -1848,9 +1846,9 @@ package final class DownloadManager {
                 return
             }
         }
-        if hasRecovered {
-            await library.setSetting(false, key: Self.recoveryKey)
-        }
+        hasRecovered = true
+        needsRecovery = false
+        await library.setSetting(false, key: Self.recoveryKey)
         resumeDrainWaiters()
     }
 
