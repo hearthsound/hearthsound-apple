@@ -184,6 +184,8 @@ package struct RestClient: Sendable {
     package let connection: ServerConnection
     /// The HTTP client that sends requests.
     package let http: HTTPClient
+    /// Whether download requests may use a cellular connection; read when a request is built.
+    package var allowsCellularDownloads: @Sendable () -> Bool = { false }
 
     /// Creates a REST client.
     ///
@@ -198,6 +200,53 @@ package struct RestClient: Sendable {
     /// Checks that the server answers.
     package func ping() async throws {
         _ = try await send(connection.rest("ping", []))
+    }
+
+    /// Builds a GET request for a stored file to download.
+    ///
+    /// - Parameter id: The song's client id.
+    /// - Returns: The download request, with the download timeout and the cellular setting applied.
+    package func downloadRequest(id: String) -> URLRequest {
+        var request = connection.media("download", [("id", id)])
+        request.timeoutInterval = 120
+        request.allowsExpensiveNetworkAccess = allowsCellularDownloads()
+        return request
+    }
+
+    /// Builds a GET request for a download transcoded to Opus.
+    ///
+    /// - Parameters:
+    ///   - id: The song's client id.
+    ///   - limitsToStereo: Whether the server mixes the transcode down to two channels.
+    /// - Returns: The transcode download request, with the download timeout and the cellular setting applied.
+    package func transcodeDownloadRequest(id: String, limitsToStereo: Bool) -> URLRequest {
+        var request = streamRequest(id: id, delivery: .transcode, limitsToStereo: limitsToStereo)
+        request.timeoutInterval = 120
+        request.allowsExpensiveNetworkAccess = allowsCellularDownloads()
+        return request
+    }
+
+    /// Lists the songs and stored files of one download source.
+    ///
+    /// - Parameter source: The source whose list is read from the server.
+    /// - Returns: The songs with their stored files, in list order.
+    /// - Throws: `HSError.invalid` for the downloaded-songs source, or `HSError` when the request fails.
+    package func files(in source: DownloadSource) async throws -> [SongLookup] {
+        let rows: [ChildRow]
+        switch source {
+        case .album(let id):
+            let body = try await send(connection.rest("getAlbum", [("id", id)]))
+            rows = body.album?.song ?? []
+        case .playlist(let id):
+            let body = try await send(connection.rest("getPlaylist", [("id", id)]))
+            rows = body.playlist?.entry ?? []
+        case .liked:
+            let body = try await send(connection.rest("getStarred2", []))
+            rows = body.starred2?.song ?? []
+        case .songs:
+            throw HSError.invalid(detail: "The downloaded songs list has no server list.")
+        }
+        return rows.compactMap(Self.lookup(from:))
     }
 
     /// Identifies a server and reports a redirect without following it.
@@ -241,27 +290,8 @@ package struct RestClient: Sendable {
     /// - Returns: The song row and its stored file, or nil when the song is unknown.
     package func song(id: String) async throws -> SongLookup? {
         let body = try await send(connection.rest("getSong", [("id", id)]))
-        guard let row = body.song, let song = Self.song(from: row) else { return nil }
-        let contentType = row.contentType ?? ""
-        guard !contentType.isEmpty else { return SongLookup(song: song, file: nil) }
-        let quality = row.hearthsound?.quality.map { item in
-            Quality(
-                format: item.format,
-                bitrateKbps: item.bitrateKbps,
-                sampleRate: item.sampleRate,
-                bitDepth: item.bitDepth,
-                lossless: item.lossless
-            )
-        }
-        let file = StoredFile(
-            contentType: contentType,
-            suffix: row.suffix ?? "",
-            size: row.size ?? 0,
-            duration: TimeInterval(row.duration ?? 0),
-            quality: quality,
-            channels: row.channelCount
-        )
-        return SongLookup(song: song, file: file)
+        guard let row = body.song else { return nil }
+        return Self.lookup(from: row)
     }
 
     /// The queue and position another device, or an earlier run, saved on the server.
@@ -856,6 +886,34 @@ package struct RestClient: Sendable {
         )
     }
 
+    /// Maps one song row of a REST listing or `getSong` to the song and its stored file.
+    ///
+    /// - Parameter row: The song row.
+    /// - Returns: The lookup, or nil when the row has no id.
+    private static func lookup(from row: ChildRow) -> SongLookup? {
+        guard let song = song(from: row) else { return nil }
+        let contentType = row.contentType ?? ""
+        guard !contentType.isEmpty else { return SongLookup(song: song, file: nil) }
+        let quality = row.hearthsound?.quality.map { item in
+            Quality(
+                format: item.format,
+                bitrateKbps: item.bitrateKbps,
+                sampleRate: item.sampleRate,
+                bitDepth: item.bitDepth,
+                lossless: item.lossless
+            )
+        }
+        let file = StoredFile(
+            contentType: contentType,
+            suffix: row.suffix ?? "",
+            size: row.size ?? 0,
+            duration: TimeInterval(row.duration ?? 0),
+            quality: quality,
+            channels: row.channelCount
+        )
+        return SongLookup(song: song, file: file)
+    }
+
     /// Maps one song row of any REST listing to the song model.
     private static func song(from row: ChildRow) -> Song? {
         guard let id = row.id else { return nil }
@@ -1148,6 +1206,7 @@ private struct SubsonicBody: Decodable {
     let serverInfo: ServerInfoPayload?
     let playlists: PlaylistsContainer?
     let playlist: PlaylistRow?
+    let album: AlbumWithSongsRow?
     let albumList2: AlbumListContainer?
     let artists: ArtistsContainer?
     let genres: GenresContainer?
@@ -1276,6 +1335,13 @@ private struct PlaylistRow: Decodable {
     let owner: String?
     let `public`: Bool?
     let hearthsound: PlaylistVendorRow?
+    let entry: [ChildRow]?
+}
+
+/// The `album` member of `getAlbum`.
+private struct AlbumWithSongsRow: Decodable {
+    let id: String?
+    let song: [ChildRow]?
 }
 
 /// The vendor `hearthsound` member of a playlist row.
@@ -1348,6 +1414,7 @@ private struct GenreRow: Decodable {
 private struct Starred2Container: Decodable {
     let artist: [ArtistRow]?
     let album: [AlbumRow]?
+    let song: [ChildRow]?
 }
 
 /// The `randomSongs` member of `getRandomSongs`.

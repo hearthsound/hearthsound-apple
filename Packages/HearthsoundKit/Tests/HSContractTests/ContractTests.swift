@@ -386,6 +386,115 @@ struct ContractTests {
         return envelope.response.song?.playCount ?? 0
     }
 
+    /// Checks that a real background session downloads a stored file, reports a 404 for a
+    /// song that is not stored and a 403 for the user without download permission.
+    @Test func backgroundDownloads() async throws {
+        guard let urlString = ContractEnvironment.urlString,
+              let address = URL(string: urlString)
+        else { return }
+        let http = HTTPClient(log: contractLog())
+        defer { http.invalidate() }
+        let admin = try await SignInService(http: http).signIn(
+            address: address,
+            username: ContractEnvironment.user,
+            password: ContractEnvironment.password,
+            keyName: "contract-dl-\(UUID().uuidString.prefix(8))"
+        )
+        let connection = ServerConnection(address: address, apiKey: admin.1, clientName: "hearthsound-contract")
+        let native = NativeAPI(connection: connection, http: http)
+        let rest = RestClient(connection: connection, http: http)
+        let results = try await native.search("Tone", kinds: [.tracks])
+        let flac = try #require(results.songs.first { $0.title == "Tone flac" })
+        let stored = try #require(try await rest.song(id: flac.id))
+        let size = try #require(stored.file?.size)
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hs-contract-downloads-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let policy = TrustPolicy()
+        let downloads = BackgroundDownloads(
+            identifier: "app.hearthsound.downloads.contract-\(UUID().uuidString)",
+            directory: directory,
+            trustPolicy: policy,
+            log: contractLog()
+        )
+        let events = downloads.events()
+        let collector = EventCollector()
+        let consumer = Task {
+            for await event in events { collector.append(event) }
+        }
+
+        let job = TransferJob(
+            songID: flac.id,
+            fileName: "\(flac.id)-\(size).flac",
+            expectedBytes: size,
+            revision: 0
+        )
+        downloads.start(rest.downloadRequest(id: flac.id), job: job)
+        let finished = await waitForEvent(collector) { event in
+            if case .finished(let got, _, _) = event { return got.songID == flac.id }
+            return false
+        }
+        guard case .finished(_, let status, let byteCount)? = finished else {
+            Issue.record("no finished event for the stored tone")
+            await downloads.invalidate()
+            consumer.cancel()
+            return
+        }
+        #expect(status == 200)
+        #expect(byteCount == size)
+        let file = directory.appendingPathComponent(job.fileName)
+        #expect(FileManager.default.fileExists(atPath: file.path))
+
+        // A song that is not stored answers 404.
+        let missing = TransferJob(songID: "tr_missing", fileName: "missing.flac", expectedBytes: nil, revision: 0)
+        downloads.start(rest.downloadRequest(id: "tr_missing"), job: missing)
+        let missingEvent = await waitForEvent(collector) { event in
+            if case .finished(let got, _, _) = event { return got.songID == "tr_missing" }
+            return false
+        }
+        if case .finished(_, let missingStatus, _)? = missingEvent {
+            #expect(missingStatus == 404)
+        } else {
+            Issue.record("no 404 event for the missing song")
+        }
+        await downloads.invalidate()
+        consumer.cancel()
+
+        // The limited user may not download.
+        let limited = try await SignInService(http: http).signIn(
+            address: address,
+            username: "limited",
+            password: "hearthsound-test",
+            keyName: "contract-limited-\(UUID().uuidString.prefix(8))"
+        )
+        let limitedConnection = ServerConnection(address: address, apiKey: limited.1, clientName: "hearthsound-contract")
+        let limitedRest = RestClient(connection: limitedConnection, http: http)
+        let limitedDownloads = BackgroundDownloads(
+            identifier: "app.hearthsound.downloads.contract-\(UUID().uuidString)",
+            directory: directory,
+            trustPolicy: policy,
+            log: contractLog()
+        )
+        let limitedEvents = limitedDownloads.events()
+        let limitedCollector = EventCollector()
+        let limitedConsumer = Task {
+            for await event in limitedEvents { limitedCollector.append(event) }
+        }
+        limitedDownloads.start(limitedRest.downloadRequest(id: flac.id), job: missing)
+        let refused = await waitForEvent(limitedCollector) { event in
+            if case .finished(let got, _, _) = event { return got.songID == "tr_missing" }
+            return false
+        }
+        if case .finished(_, let refusedStatus, _)? = refused {
+            #expect(refusedStatus == 403)
+        } else {
+            Issue.record("no 403 event for the limited user")
+        }
+        await limitedDownloads.invalidate()
+        limitedConsumer.cancel()
+    }
+
     /// Polls an acquisition until the predicate matches or the timeout passes.
     @MainActor
     private func waitForAcquisition(
@@ -404,4 +513,34 @@ struct ContractTests {
         }
         return predicate(service.status)
     }
+}
+
+/// Collects transfer events a background session emits.
+private final class EventCollector: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [TransferEvent] = []
+
+    /// Appends one event.
+    func append(_ event: TransferEvent) {
+        lock.withLock { items.append(event) }
+    }
+
+    /// Every event received so far.
+    var all: [TransferEvent] {
+        lock.withLock { items }
+    }
+}
+
+/// Waits up to 30 seconds for an event matching the predicate.
+private func waitForEvent(
+    _ collector: EventCollector,
+    matching predicate: (TransferEvent) -> Bool
+) async -> TransferEvent? {
+    let clock = ContinuousClock()
+    let deadline = clock.now.advanced(by: .seconds(30))
+    while clock.now < deadline {
+        if let found = collector.all.first(where: predicate) { return found }
+        try? await Task.sleep(for: .milliseconds(50))
+    }
+    return collector.all.first(where: predicate)
 }

@@ -59,6 +59,21 @@ package enum DownloadQuality: String, Codable, Hashable, Sendable, CaseIterable 
     case smaller
 }
 
+/// The file name of a download.
+///
+/// - Parameters:
+///   - songID: The song's client id.
+///   - file: The server's stored file.
+///   - isTranscode: Whether the download is an Opus transcode.
+/// - Returns: `<songID>-<size>.<suffix>`, or `<songID>-<size>.t.opus` for a transcode; nil when the song id cannot be a file name.
+package func downloadFileName(songID: String, file: StoredFile, isTranscode: Bool) -> String? {
+    guard !songID.isEmpty, !songID.contains("/"), !file.suffix.contains("/") else { return nil }
+    if isTranscode {
+        return "\(songID)-\(file.size).t.opus"
+    }
+    return "\(songID)-\(file.size).\(file.suffix)"
+}
+
 /// Why a song could not be downloaded.
 package enum DownloadFailure: Equatable, Hashable, Sendable {
     /// The server has no stored file for the song.
