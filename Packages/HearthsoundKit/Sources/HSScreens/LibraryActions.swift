@@ -118,6 +118,7 @@ package final class LibraryActions {
     private let store: LibraryStore?
     private let clock: any HSTiming
     private var states: [String: EntityState] = [:]
+    private var sendTasks: [String: Task<Void, Never>] = [:]
     private var failureTasks: [String: Task<Void, Never>] = [:]
     private var finishedAt: [String: TimeInterval] = [:]
 
@@ -143,22 +144,16 @@ package final class LibraryActions {
             var state = states[row.entityID] ?? EntityState()
             switch row.aspect {
             case "like":
-                if state.confirmedFeedback == nil {
-                    state.confirmedFeedback = Feedback()
-                }
                 if let previous = row.previous {
-                    state.confirmedFeedback = state.confirmedFeedback?.with(
+                    state.confirmedFeedback = (state.confirmedFeedback ?? Feedback()).with(
                         liked: previous == "like",
                         disliked: previous == "dislike"
                     )
                 }
                 state.desiredLike = Self.likeChoice(row.value)
             case "rating":
-                if state.confirmedFeedback == nil {
-                    state.confirmedFeedback = Feedback()
-                }
                 if let previous = row.previous, let rating = Int(previous) {
-                    state.confirmedFeedback = state.confirmedFeedback?.with(rating: rating)
+                    state.confirmedFeedback = (state.confirmedFeedback ?? Feedback()).with(rating: rating)
                 }
                 state.desiredRating = Int(row.value)
             case "library":
@@ -249,6 +244,7 @@ package final class LibraryActions {
         state.tail = Task { @MainActor [weak self] in
             _ = await previous?.value
             guard let self, !Task.isCancelled else { return }
+            await self.sendTasks[id]?.value
             await self.savePending(
                 id: id,
                 aspect: "like",
@@ -308,6 +304,7 @@ package final class LibraryActions {
         state.tail = Task { @MainActor [weak self] in
             _ = await previous?.value
             guard let self, !Task.isCancelled else { return }
+            await self.sendTasks[id]?.value
             await self.savePending(
                 id: id,
                 aspect: "like",
@@ -364,6 +361,7 @@ package final class LibraryActions {
         state.tail = Task { @MainActor [weak self] in
             _ = await previous?.value
             guard let self, !Task.isCancelled else { return }
+            await self.sendTasks[id]?.value
             await self.savePending(
                 id: id,
                 aspect: "rating",
@@ -428,6 +426,7 @@ package final class LibraryActions {
         state.tail = Task { @MainActor [weak self] in
             _ = await previous?.value
             guard let self, !Task.isCancelled else { return }
+            await self.sendTasks[id]?.value
             await self.savePending(
                 id: id,
                 aspect: "library",
@@ -533,7 +532,10 @@ package final class LibraryActions {
         if (error as? HSError) == .unauthorized {
             onUnauthorized?()
         }
-        if let hsError = error as? HSError, Self.keepable(hsError) {
+        if Task.isCancelled {
+            return
+        }
+        if let hsError = error as? HSError, Self.keepable(hsError) || hsError == .cancelled {
             // The row and the shown value wait for the next connection.
             return
         }
@@ -693,46 +695,57 @@ package final class LibraryActions {
         let work = Task { @MainActor [weak self] in await self?.runPending() }
         let timer = Task { [clock] in
             try? await clock.sleep(for: timeout)
-        }
-        await withTaskGroup(of: Void.self) { group in
-            group.addTask { await work.value }
-            group.addTask { await timer.value }
-            await group.next()
             work.cancel()
-            timer.cancel()
-            group.cancelAll()
         }
+        await work.value
+        timer.cancel()
     }
 
     /// Sends the pending rows one by one.
     private func runPending() async {
         guard let store, let rows = try? store.pendingChanges() else { return }
-        for row in rows where !Task.isCancelled {
+        for row in rows {
+            guard !Task.isCancelled else { return }
             guard let current = (try? store.pendingChanges())?.first(where: {
                 $0.entityID == row.entityID && $0.aspect == row.aspect
             }), !current.isSent else { continue }
-            do {
-                switch current.aspect {
-                case "like":
-                    try await rest.setFeedback(
-                        id: current.entityID,
-                        value: FeedbackValue(rawValue: current.value) ?? .none
-                    )
-                case "rating":
-                    try await rest.setRating(Int(current.value) ?? 0, id: current.entityID)
-                case "library":
-                    try await rest.setInLibrary(current.value == "1", id: current.entityID)
-                default:
-                    continue
+            let previousSend = sendTasks[current.entityID]
+            let entity = current.entityID
+            let task: Task<Bool, Never> = Task { @MainActor [weak self] in
+                _ = await previousSend?.value
+                guard let self, !Task.isCancelled else { return false }
+                do {
+                    switch current.aspect {
+                    case "like":
+                        try await self.rest.setFeedback(
+                            id: current.entityID,
+                            value: FeedbackValue(rawValue: current.value) ?? .none
+                        )
+                    case "rating":
+                        try await self.rest.setRating(Int(current.value) ?? 0, id: current.entityID)
+                    case "library":
+                        try await self.rest.setInLibrary(current.value == "1", id: current.entityID)
+                    default:
+                        return true
+                    }
+                    self.confirm(current)
+                    await self.markConfirmed?(current.entityID, current.aspect, current.changedAt)
+                    return true
+                } catch let error as HSError {
+                    if Task.isCancelled || Self.keepable(error) || error == .cancelled {
+                        return false
+                    }
+                    await self.discard(current)
+                    return true
+                } catch {
+                    if Task.isCancelled { return false }
+                    await self.discard(current)
+                    return true
                 }
-                confirm(current)
-                await markConfirmed?(current.entityID, current.aspect, current.changedAt)
-            } catch let error as HSError {
-                if Self.keepable(error) { return }
-                await discard(current)
-            } catch {
-                await discard(current)
             }
+            sendTasks[entity] = Task { _ = await task.value }
+            let keepGoing = await task.value
+            if !keepGoing { return }
         }
     }
 
@@ -744,14 +757,18 @@ package final class LibraryActions {
         switch row.aspect {
         case "like":
             let choice = Self.likeChoice(row.value)
-            state.confirmedFeedback = Self.confirmedFeedback(state).with(
-                liked: choice.isLiked,
-                disliked: choice.isDisliked
-            )
+            if let confirmed = state.confirmedFeedback {
+                state.confirmedFeedback = confirmed.with(
+                    liked: choice.isLiked,
+                    disliked: choice.isDisliked
+                )
+            }
             if state.desiredLike == choice { state.desiredLike = nil }
         case "rating":
             let rating = Int(row.value) ?? 0
-            state.confirmedFeedback = Self.confirmedFeedback(state).with(rating: rating)
+            if let confirmed = state.confirmedFeedback {
+                state.confirmedFeedback = confirmed.with(rating: rating)
+            }
             if state.desiredRating == rating { state.desiredRating = nil }
         case "library":
             let flag = row.value == "1"
@@ -761,6 +778,7 @@ package final class LibraryActions {
             return
         }
         states[row.entityID] = state.hasPending ? state : nil
+        noteFinished(row.entityID)
     }
 
     /// Drops a refused row and restores the last confirmed value on screen.
@@ -786,9 +804,10 @@ package final class LibraryActions {
             break
         }
         states[row.entityID] = state.hasPending ? state : nil
+        noteFinished(row.entityID)
         switch row.aspect {
         case "like", "rating":
-            if let shown = Self.shownFeedback(state) {
+            if state.confirmedFeedback != nil, let shown = Self.shownFeedback(state) {
                 onChange?(EntityChange(id: row.entityID, feedback: shown))
             }
         case "library":
@@ -797,6 +816,27 @@ package final class LibraryActions {
             }
         default:
             break
+        }
+        let failure: Failure
+        switch row.aspect {
+        case "like": failure = .like
+        case "rating": failure = .rating
+        default: failure = .library
+        }
+        failures[row.entityID] = failure
+        failureTasks[row.entityID]?.cancel()
+        let clock = self.clock
+        failureTasks[row.entityID] = Task { @MainActor [weak self] in
+            do {
+                try await clock.sleep(for: Self.failureDuration)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, let self else { return }
+            if self.failures[row.entityID] == failure {
+                self.failures[row.entityID] = nil
+            }
+            self.failureTasks[row.entityID] = nil
         }
     }
 

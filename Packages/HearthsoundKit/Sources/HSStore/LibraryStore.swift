@@ -566,6 +566,12 @@ package final class LibraryStore: Sendable {
     private static func updateLikedList(_ db: Database, songID: String, isLiked: Bool) throws {
         let key = SongCollection.liked.key
         guard try Self.hasCollection(db, key: key) else { return }
+        let stored = try Int.fetchOne(
+            db,
+            sql: "SELECT COUNT(*) FROM song WHERE id = ?",
+            arguments: [songID]
+        ) ?? 0
+        guard stored > 0 else { return }
         if isLiked {
             let exists = try Int.fetchOne(
                 db,
@@ -1675,6 +1681,9 @@ package final class LibraryStore: Sendable {
                 """)
         }
         try migrator.migrate(writer)
+        try writer.write { db in
+            try db.execute(sql: "DELETE FROM pendingChange WHERE isSent = 1")
+        }
     }
 
     // MARK: - Row helpers

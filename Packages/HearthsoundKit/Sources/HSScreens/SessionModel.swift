@@ -389,8 +389,10 @@ package final class SessionModel {
             try? await self.library.markSent(entityID: id, aspect: aspect, changedAt: changedAt)
             let library = self.library
             let sync = self.sync
-            await sync.whenReadsFinish {
-                try? await library.removePending(entityID: id, aspect: aspect, changedAt: changedAt)
+            Task { @MainActor in
+                await sync.whenReadsFinish {
+                    try? await library.removePending(entityID: id, aspect: aspect, changedAt: changedAt)
+                }
             }
         }
         actions.discardPending = { [weak self] id, aspect, changedAt in
@@ -802,7 +804,7 @@ package final class SessionModel {
 
     /// Sends the stored picks oldest first, keeping the ones that must wait for the server.
     private func sendPendingPicks() async {
-        guard let picks = try? library.pendingPicks() else { return }
+        guard let picks = try? library.pendingPicks(), !picks.isEmpty else { return }
         for pick in picks {
             guard let source = Self.pick(from: pick.source) else {
                 try? await library.removePendingPick(id: pick.id)
@@ -1185,15 +1187,20 @@ package final class SessionModel {
             isConnected = true
             startRefresh()
             downloads.connected()
-            await actions.sendPending(timeout: 5)
-            await sendPendingPicks()
             retryPendingExtras()
-            readContentNow()
             playback.drainPendingPlays()
             lyrics.reconnected()
             playback.resumeStation()
             Task { [weak self] in
-                await self?.playback.restoreFromServer()
+                guard let self else { return }
+                await self.actions.sendPending(timeout: 5)
+                guard !self.isSigningOut, !self.requiresUpdate else { return }
+                await self.sendPendingPicks()
+                guard !self.isSigningOut, !self.requiresUpdate else { return }
+                self.waitingRead?.cancel()
+                self.waitingRead = nil
+                self.readContentNow()
+                await self.playback.restoreFromServer()
             }
         case .disconnected:
             isConnected = false

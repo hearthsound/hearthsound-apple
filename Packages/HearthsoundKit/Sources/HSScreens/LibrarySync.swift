@@ -270,6 +270,8 @@ package final class LibrarySync {
     /// - Returns: The error that stopped the refresh, or nil on success.
     private func performRefresh(_ part: Part) async -> HSError? {
         guard !isStopped else { return nil }
+        let read = beginRead()
+        defer { endRead(read) }
         switch part {
         case .playlists:
             switch await refreshPlaylists() {
@@ -788,6 +790,8 @@ package final class LibrarySync {
 
     /// Reads the liked albums and artists once for all callers waiting on it.
     private func starred() async -> Result<(albums: [Album], artists: [Artist]), HSError> {
+        let read = beginRead()
+        defer { endRead(read) }
         guard !isStopped else { return .success(([], [])) }
         if let existing = starredTask {
             return await existing.value

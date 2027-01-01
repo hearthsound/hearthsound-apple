@@ -208,14 +208,10 @@ package final class PlayReporter {
         }
         let timer = Task { [clock] in
             try? await clock.sleep(for: timeout)
+            task.cancel()
         }
-        await withTaskGroup(of: Void.self) { group in
-            group.addTask { await task.value }
-            group.addTask { await timer.value }
-            await group.next()
-            timer.cancel()
-            group.cancelAll()
-        }
+        await task.value
+        timer.cancel()
     }
 
     /// Whether a position reached the counting threshold of a song.
@@ -261,9 +257,11 @@ package final class PlayReporter {
                 try await rest.scrobble(id: play.songID, submission: true, at: play.startedAt)
                 await store.removePlay(id: play.id)
             } catch let error as HSError {
+                if Task.isCancelled || error == .cancelled { return }
                 if Self.stopsDrain(error) { return }
                 await countFailure(play)
             } catch {
+                if Task.isCancelled { return }
                 await countFailure(play)
             }
         }

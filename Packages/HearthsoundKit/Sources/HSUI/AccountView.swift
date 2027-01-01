@@ -13,6 +13,7 @@ struct AccountView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var confirmingSignOut = false
     @State private var unsentCount = 0
+    @State private var preparingSignOut = false
 
     /// The account form with a destructive Sign Out button.
     var body: some View {
@@ -110,22 +111,24 @@ struct AccountView: View {
             }
             .formActions {
                 Button(role: .destructive) {
+                    preparingSignOut = true
                     Task {
                         await session.prepareSignOut()
                         unsentCount = session.unsentCount()
+                        preparingSignOut = false
                         confirmingSignOut = true
                     }
                 } label: {
                     HStack(spacing: 8) {
                         Text("Sign Out", bundle: #bundle)
-                        if session.isSigningOut {
+                        if session.isSigningOut || preparingSignOut {
                             ProgressView()
                         }
                     }
                 }
                 .secondaryPill()
                 .tint(.red)
-                .disabled(session.isSigningOut)
+                .disabled(session.isSigningOut || preparingSignOut)
                 .accessibilityIdentifier("account.signOut")
             }
             .navigationTitle(Text("Settings", bundle: #bundle))
