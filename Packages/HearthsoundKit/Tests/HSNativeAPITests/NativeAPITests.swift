@@ -587,11 +587,13 @@ struct NativeAPITests {
     ///   - loginAnswer: The answer to the sign-in.
     ///   - passwordAnswer: The answer to the password change.
     ///   - keyFailures: How many key creations fail before one is created.
+    ///   - logoutSleep: How long the logout answer takes, in seconds.
     /// - Returns: The handler.
     private static func passwordStub(
         loginAnswer: StubResponse? = nil,
         passwordAnswer: StubResponse? = nil,
-        keyFailures: Int = 0
+        keyFailures: Int = 0,
+        logoutSleep: TimeInterval = 0
     ) -> @Sendable (StubRequest) -> StubResponse {
         let failures = RemainingFailures(keyFailures)
         return { request in
@@ -617,11 +619,28 @@ struct NativeAPITests {
                     headers: ["Content-Type": "application/json"]
                 )
             case "/api/v1/auth/logout":
+                if logoutSleep > 0 {
+                    Thread.sleep(forTimeInterval: logoutSleep)
+                }
                 return StubResponse(status: 204, headers: [:], body: .data(Data()))
             default:
                 return StubResponse(status: 404, headers: [:], body: .data(Data("{}".utf8)))
             }
         }
+    }
+
+    /// Waits until the stub server has seen a request to a path, for up to three seconds.
+    ///
+    /// - Parameters:
+    ///   - server: The stub server.
+    ///   - path: The request path.
+    /// - Returns: True when the request arrived.
+    private static func waitForRequest(_ server: StubServer, path: String) async -> Bool {
+        for _ in 0..<300 {
+            if server.requests.contains(where: { $0.path == path }) { return true }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return server.requests.contains(where: { $0.path == path })
     }
 
     /// The wrong password problem the server answers with a 403.
@@ -665,6 +684,8 @@ struct NativeAPITests {
         #expect(result.key == "hs_secret_value")
         #expect(result.keyID == "ak_1")
         #expect(seen.recorded == 1, "willChange did not run between the sign-in and the password change")
+        let loggedOut = await Self.waitForRequest(server, path: "/api/v1/auth/logout")
+        #expect(loggedOut, "the temporary web session was not logged out")
 
         let requests = server.requests
         #expect(requests.map(\.path) == [
@@ -830,6 +851,8 @@ struct NativeAPITests {
             willChange: {}
         )
         #expect(result.key == "hs_secret_value")
+        let loggedOut = await Self.waitForRequest(server, path: "/api/v1/auth/logout")
+        #expect(loggedOut, "the temporary web session was not logged out")
         #expect(server.requests.map(\.path) == [
             "/api/v1/auth/login",
             "/api/v1/me/password",
@@ -837,5 +860,29 @@ struct NativeAPITests {
             "/api/v1/me/api-keys",
             "/api/v1/auth/logout",
         ])
+    }
+
+    /// Checks the new key comes back at once while the logout answer is still on its way.
+    @Test func changePasswordDoesNotWaitForLogout() async throws {
+        let server = StubServer(handler: Self.passwordStub(logoutSleep: 1.0))
+        defer { server.stop() }
+        let client = HTTPClient(log: quietLog())
+        defer { client.invalidate() }
+        let service = SignInService(http: client)
+        let clock = ContinuousClock()
+        let start = clock.now
+        let result = try await service.changePassword(
+            address: server.baseURL,
+            username: "admin",
+            current: "old-one-1",
+            new: "new-one-22",
+            keyName: "Hearthsound on iPhone",
+            willChange: {}
+        )
+        let elapsed = clock.now - start
+        #expect(result.key == "hs_secret_value")
+        #expect(elapsed < .milliseconds(500), "the change waited for the logout, it took \(elapsed)")
+        let loggedOut = await Self.waitForRequest(server, path: "/api/v1/auth/logout")
+        #expect(loggedOut, "the temporary web session was not logged out")
     }
 }

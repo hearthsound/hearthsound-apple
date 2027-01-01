@@ -78,7 +78,8 @@ package struct SignInService: Sendable {
     /// Changes the account's password in a temporary web session and creates a device key there.
     ///
     /// The session that changes the password survives it, so the key is created in the same session,
-    /// after `willChange` ran and before the session is logged out. The logout is attempted on every path.
+    /// after `willChange` ran and before the session is logged out. The logout is attempted on every path,
+    /// and is sent without waiting once the new key exists.
     ///
     /// - Parameters:
     ///   - address: The server base address, which may include a path prefix.
@@ -154,10 +155,13 @@ package struct SignInService: Sendable {
                 break
             }
         }
-        await logout(session.logout)
         guard let created else {
+            await logout(session.logout)
             throw PasswordChangeError.changedWithoutKey
         }
+        // The new key works now: signing the temporary web session out must not hold the change up,
+        // since a dropped connection would otherwise keep the phone without a usable key.
+        logoutInBackground(session.logout)
         return (session.user, key: created.secret, keyID: created.id)
     }
 
@@ -265,6 +269,16 @@ package struct SignInService: Sendable {
         await Task {
             _ = try? await http.data(for: request)
         }.value
+    }
+
+    /// Sends a logout without waiting for its answer, for when the caller already has a working key.
+    ///
+    /// - Parameter request: The logout request of the temporary web session.
+    private func logoutInBackground(_ request: URLRequest) {
+        let http = self.http
+        Task.detached {
+            _ = try? await http.data(for: request)
+        }
     }
 
     /// Extracts a named cookie value from a `Set-Cookie` header value.
