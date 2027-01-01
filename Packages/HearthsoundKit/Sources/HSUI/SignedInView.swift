@@ -49,6 +49,8 @@ enum Route: Hashable {
     case topSongs(artistID: String, name: String)
     /// One Home section's full list.
     case homeList(HomeSection)
+    /// Every genre in the library, from the Radio tab.
+    case genres
     /// One search kind's full list for a query.
     case search(SearchKind, String)
 }
@@ -255,6 +257,8 @@ struct SignedInView: View {
             TopSongsScreen(session: session, artistID: artistID, name: name)
         case .homeList(let section):
             HomeListScreen(session: session, section: section)
+        case .genres:
+            GenresScreen(session: session)
         case .search(let kind, let query):
             SearchListScreen(session: session, kind: kind, query: query)
         }

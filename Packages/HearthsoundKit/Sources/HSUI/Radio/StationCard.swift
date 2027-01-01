@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-// StationCard: station cards, rows and genre rows that start or pause a station, with the state shown in place.
+// StationCard: station cards and rows that start or pause a station, with the state shown in place.
 import Foundation
 import HSDesign
 import HSModel
@@ -120,64 +120,6 @@ struct StationRow: View {
         .accessibilityLabel(Text(verbatim: state.accessibilityText))
         .accessibilityAddTraits(.isButton)
         .accessibilityIdentifier("station.\(station.seed.key)")
-    }
-}
-
-/// One genre row in the Radio tab: a tap starts a station of that genre or
-/// pauses and resumes it, with the spinner, waveform or failure beside the name.
-struct GenreStationRow: View {
-    /// The signed-in session.
-    let session: SessionModel
-    /// The genre shown.
-    let genre: Genre
-
-    /// The row.
-    var body: some View {
-        let seed = StationSeed.foldedGenre(genre.name)
-        let state = StationState(seed: seed, title: genre.name.localizedCapitalized, session: session)
-        let station = Station(seed: seed, title: genre.name.localizedCapitalized)
-        Button {
-            Task { await session.stations.toggle(station) }
-        } label: {
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: genre.name.localizedCapitalized)
-                        .lineLimit(1)
-                    if let failure = state.failure {
-                        Text(verbatim: failure)
-                            .font(.subheadline)
-                            .foregroundStyle(.red)
-                            .lineLimit(1)
-                    } else {
-                        Text("\(genre.songCount) songs", bundle: #bundle)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                }
-                Spacer(minLength: 8)
-                if state.isStarting {
-                    ProgressView()
-                        .controlSize(.small)
-                } else if state.isPlaying {
-                    Image(systemName: "waveform")
-                        .foregroundStyle(Color.hsRunning)
-                }
-            }
-            .padding(.horizontal)
-            .padding(.vertical, 10)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: state.accessibilityText))
-        .accessibilityAddTraits(.isButton)
-        .accessibilityIdentifier("genre.\(seed.key)")
-    }
-
-    /// The state the row shows.
-    private var state: StationState {
-        StationState(seed: StationSeed.foldedGenre(genre.name), title: genre.name.localizedCapitalized, session: session)
     }
 }
 

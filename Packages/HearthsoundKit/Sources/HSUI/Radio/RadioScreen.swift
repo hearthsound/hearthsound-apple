@@ -23,6 +23,8 @@ struct RadioScreen: View {
 
     @State private var part: LibraryPart<RadioPage>
 
+    @Environment(Router.self) private var router
+
     /// Creates the tab and its part, combining the three stored streams.
     init(session: SessionModel) {
         self.session = session
@@ -206,18 +208,44 @@ struct RadioScreen: View {
         }
     }
 
-    /// The Genres section: one row per stored genre.
+    /// The Genres section: the common top-level genres as a grid, with ways to
+    /// see every genre.
     ///
-    /// - Parameter genres: The genres.
+    /// - Parameter genres: The stored genres.
     /// - Returns: The section.
     private func genresSection(_ genres: [Genre]) -> some View {
         VStack(alignment: .leading, spacing: ShelfHeader.contentSpacing) {
-            ShelfHeader(title: String(localized: "Genres", bundle: #bundle))
-            LazyVStack(spacing: 0) {
-                ForEach(genres, id: \.name) { genre in
-                    GenreStationRow(session: session, genre: genre)
+            HStack {
+                Text("Genres", bundle: #bundle)
+                    .font(.title3)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(.primary)
+                Spacer()
+                Button {
+                    router.open(.genres)
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("See All", bundle: #bundle)
+                            .font(.subheadline)
+                        Image(systemName: "chevron.right")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("radio.genres.all")
             }
+            .padding(.horizontal)
+            GenreGrid(session: session, cards: GenreCatalog.topLevel(in: genres))
+            Button {
+                router.open(.genres)
+            } label: {
+                Text("See All Genres", bundle: #bundle)
+            }
+            .secondaryPill()
+            .padding(.horizontal, 16)
         }
     }
 }

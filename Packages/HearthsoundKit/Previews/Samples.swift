@@ -167,13 +167,24 @@ enum Samples {
     /// Three sample playlists: one with four covers, one with one cover and one generated.
     static let playlists: [Playlist] = [playlist, smallPlaylist, generatedPlaylist]
 
-    /// Sample genres with song counts.
+    /// Sample genres with song counts: a dozen top-level names and a few unusual tags.
     static let genres: [Genre] = [
         Genre(name: "rock", songCount: 600, albumCount: 120),
         Genre(name: "pop", songCount: 450, albumCount: 90),
+        Genre(name: "alternative", songCount: 380, albumCount: 76),
+        Genre(name: "hip hop", songCount: 350, albumCount: 70),
         Genre(name: "jazz", songCount: 320, albumCount: 64),
         Genre(name: "electronic", songCount: 280, albumCount: 56),
+        Genre(name: "folk", songCount: 240, albumCount: 48),
         Genre(name: "classical", songCount: 210, albumCount: 42),
+        Genre(name: "metal", songCount: 190, albumCount: 38),
+        Genre(name: "indie", songCount: 170, albumCount: 34),
+        Genre(name: "r&b", songCount: 160, albumCount: 32),
+        Genre(name: "singer-songwriter", songCount: 120, albumCount: 24),
+        Genre(name: "art pop", songCount: 90, albumCount: 18),
+        Genre(name: "contemporary r&b", songCount: 80, albumCount: 16),
+        Genre(name: "electroacoustic", songCount: 40, albumCount: 8),
+        Genre(name: "progressive psychedelic rock", songCount: 30, albumCount: 6),
     ]
 
     /// Four sample stations: from a song, an artist, a genre and a playlist.
@@ -459,6 +470,22 @@ enum Samples {
     @MainActor
     static func filledPlaylists(_ library: LibraryStore) async {
         await library.replacePlaylists(playlists)
+    }
+
+    /// Stores an answer without any genres.
+    ///
+    /// - Parameter library: The library store of the preview.
+    @MainActor
+    static func emptyGenres(_ library: LibraryStore) async {
+        await library.replacePage([Genre](), key: .genres)
+    }
+
+    /// Stores the sample genres.
+    ///
+    /// - Parameter library: The library store of the preview.
+    @MainActor
+    static func filledGenres(_ library: LibraryStore) async {
+        await library.replacePage(genres, key: .genres)
     }
 
     /// Stores empty liked shelves and an empty liked song list.
