@@ -133,6 +133,104 @@ struct CredentialsModelTests {
         #expect(model.credentials.map(\.id) == ["ak_2"], "the late list answer brought the revoked row back")
     }
 
+    /// The newest load wins: an older list answer or an older failure changes nothing.
+    @MainActor
+    @Test func newestLoadWins() async {
+        let calls = Locked(0)
+        let releaseFirst = Locked(false)
+        let releaseThird = Locked(false)
+        let newest = Locked([credential("ak_new")])
+        let model = CredentialsModel(
+            kind: .apiKey,
+            list: {
+                let call = calls.update { value -> Int in
+                    value += 1
+                    return value
+                }
+                switch call {
+                case 1:
+                    while !releaseFirst.get() {
+                        try? await Task.sleep(for: .milliseconds(5))
+                    }
+                    return [credential("ak_old")]
+                case 3:
+                    while !releaseThird.get() {
+                        try? await Task.sleep(for: .milliseconds(5))
+                    }
+                    throw HSError.server(status: 500)
+                default:
+                    return newest.get()
+                }
+            },
+            create: { _ in throw HSError.cancelled },
+            revoke: { _ in }
+        )
+        let first = Task { await model.load() }
+        await poll { calls.get() == 1 }
+        await model.load()
+        #expect(model.credentials.map(\.id) == ["ak_new"])
+        releaseFirst.set(true)
+        await first.value
+        #expect(model.credentials.map(\.id) == ["ak_new"], "an older list replaced a newer one")
+
+        newest.set([credential("ak_newer")])
+        let third = Task { await model.load() }
+        await poll { calls.get() == 3 }
+        await model.load()
+        await poll { model.credentials.map(\.id) == ["ak_newer"] }
+        releaseThird.set(true)
+        await third.value
+        #expect(model.phase == .loaded)
+        #expect(model.failure == nil, "an older load's failure showed under a newer list")
+        #expect(model.credentials.map(\.id) == ["ak_newer"])
+    }
+
+    /// A successful reload does not hide a failed revoke, which stays until that credential is gone.
+    @MainActor
+    @Test func failedRevokeSurvivesASuccessfulReload() async {
+        let refuse = Locked(true)
+        let model = CredentialsModel(
+            kind: .apiKey,
+            list: { [credential("ak_1"), credential("ak_2")] },
+            create: { _ in throw HSError.cancelled },
+            revoke: { _ in
+                if refuse.get() {
+                    throw HSError.server(status: 500)
+                }
+            }
+        )
+        await model.load()
+        let failed = await model.revoke(credential("ak_2"))
+        #expect(failed == .server(status: 500))
+        await model.load()
+        #expect(model.failure == .server(status: 500), "a successful reload hid the failed revoke")
+        #expect(model.credentials.map(\.id) == ["ak_1", "ak_2"])
+
+        refuse.set(false)
+        let revoked = await model.revoke(credential("ak_2"))
+        #expect(revoked == nil)
+        #expect(model.failure == nil)
+        #expect(model.credentials.map(\.id) == ["ak_1"])
+    }
+
+    /// A refused key on revoke asks for sign in and keeps the row.
+    @MainActor
+    @Test func revokeUnauthorizedAsksForSignIn() async {
+        let unauthorized = Locked(false)
+        let model = CredentialsModel(
+            kind: .appPassword,
+            list: { [] },
+            create: { _ in throw HSError.cancelled },
+            revoke: { _ in throw HSError.unauthorized },
+            onUnauthorized: { unauthorized.set(true) }
+        )
+        await model.load()
+        let error = await model.revoke(credential("ap_1", prefix: nil))
+        #expect(error == .unauthorized)
+        #expect(unauthorized.get(), "a refused key did not ask for sign in")
+        #expect(model.revokeFailure == CredentialsModel.RevokeFailure(id: "ap_1", error: .unauthorized))
+    }
+
     /// Creating answers the secret, and its failure, without touching the list.
     @MainActor
     @Test func createReturnsTheSecretOrTheFailure() async {
@@ -202,6 +300,25 @@ struct CredentialsModelTests {
         await poll { model.isCreated }
         #expect(asked.get() == [String(repeating: "x", count: 64)])
         #expect(model.canCreate == false)
+    }
+
+    /// The name is counted in Unicode scalars, as the server counts it.
+    @MainActor
+    @Test func formCountsNameInUnicodeScalars() async {
+        let asked = Locked<[String]>([])
+        let model = CredentialFormModel { name in
+            asked.update { $0.append(name) }
+            return .failure(.cancelled)
+        }
+        // One grapheme of seven scalars: ten of them are ten characters and seventy scalars.
+        let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}"
+        let name = String(repeating: family, count: 10)
+        #expect(name.count == 10)
+        #expect(name.unicodeScalars.count == 70)
+        model.name = name
+        model.submit()
+        #expect(model.nameProblem == .tooLong)
+        #expect(asked.get().isEmpty)
     }
 
     /// A failed create keeps the name and the button, and the second attempt can succeed.

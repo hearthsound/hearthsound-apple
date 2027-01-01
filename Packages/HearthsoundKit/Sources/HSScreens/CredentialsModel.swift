@@ -20,14 +20,39 @@ package final class CredentialsModel {
         case failed(HSError)
     }
 
+    /// Why revoking one credential failed.
+    package struct RevokeFailure: Equatable, Sendable {
+        /// The id of the credential that stayed in the list.
+        package let id: String
+        /// Why revoking it failed.
+        package let error: HSError
+
+        /// Creates a revoke failure.
+        ///
+        /// - Parameters:
+        ///   - id: The id of the credential that stayed in the list.
+        ///   - error: Why revoking it failed.
+        package init(id: String, error: HSError) {
+            self.id = id
+            self.error = error
+        }
+    }
+
     /// Which kind of credential the list shows.
     package let kind: CredentialKind
     /// The list's phase.
     package private(set) var phase: Phase = .loading
     /// The credentials, newest first as the server sends them.
     package private(set) var credentials: [Credential] = []
+    /// Why the last reload failed.
+    package private(set) var loadFailure: HSError?
+    /// The credential whose revoke failed, kept until it is revoked or gone from the list.
+    package private(set) var revokeFailure: RevokeFailure?
+
     /// Why the last reload or revoke failed, shown below the list.
-    package private(set) var failure: HSError?
+    package var failure: HSError? {
+        revokeFailure?.error ?? loadFailure
+    }
 
     private let listRequest: @MainActor () async throws -> [Credential]
     private let createRequest: @MainActor (String) async throws -> CreatedCredential
@@ -35,6 +60,8 @@ package final class CredentialsModel {
     private let onUnauthorized: @MainActor () -> Void
     /// Ids revoked while the page was open, so a list answer that arrives late does not bring them back.
     private var revokedIDs: Set<String> = []
+    /// Counts the loads started, so a late answer of an older load changes nothing.
+    private var loadCount = 0
 
     /// Creates the list model.
     ///
@@ -60,16 +87,25 @@ package final class CredentialsModel {
 
     /// Reads the list from the server.
     ///
-    /// A failed reload keeps the list that is shown; the error goes to `failure`.
+    /// A failed reload keeps the list that is shown; the error goes to `loadFailure`. When several
+    /// loads overlap, the answer of the newest one wins and the others change nothing.
     package func load() async {
+        loadCount += 1
+        let sequence = loadCount
         do {
             let loaded = try await listRequest()
+            guard sequence == loadCount else { return }
             credentials = loaded.filter { !revokedIDs.contains($0.id) }
             phase = .loaded
-            failure = nil
+            loadFailure = nil
+            if let revokeFailure, !credentials.contains(where: { $0.id == revokeFailure.id }) {
+                self.revokeFailure = nil
+            }
         } catch let error as HSError {
+            guard sequence == loadCount, error != .cancelled else { return }
             fail(error)
         } catch {
+            guard sequence == loadCount else { return }
             fail(.unreachable)
         }
     }
@@ -93,11 +129,13 @@ package final class CredentialsModel {
 
     /// Revokes one credential. One the server no longer has counts as revoked.
     ///
-    /// A failed revoke keeps the row and puts the error in `failure`.
+    /// A failed revoke keeps the row and puts the error in `revokeFailure`, which stays until that
+    /// credential is gone, so a reload that succeeds does not hide it.
     ///
     /// - Parameter credential: The credential to revoke.
     /// - Returns: Why revoking failed, or nil when the credential is gone.
     package func revoke(_ credential: Credential) async -> HSError? {
+        revokeFailure = nil
         do {
             try await revokeRequest(credential.id)
         } catch let error as HSError {
@@ -105,27 +143,26 @@ package final class CredentialsModel {
                 if error == .unauthorized {
                     onUnauthorized()
                 }
-                failure = error
+                revokeFailure = RevokeFailure(id: credential.id, error: error)
                 return error
             }
         } catch {
-            failure = .unreachable
+            revokeFailure = RevokeFailure(id: credential.id, error: .unreachable)
             return .unreachable
         }
         revokedIDs.insert(credential.id)
         credentials.removeAll { $0.id == credential.id }
-        failure = nil
         return nil
     }
 
-    /// Applies a failed request: Sign In opens on a refused key, and the list stays when it was shown.
+    /// Applies a failed load: Sign In opens on a refused key, and the list stays when it was shown.
     ///
     /// - Parameter error: Why the request failed.
     private func fail(_ error: HSError) {
         if error == .unauthorized {
             onUnauthorized()
         }
-        failure = error
+        loadFailure = error
         phase = credentials.isEmpty ? .failed(error) : .loaded
     }
 }
@@ -154,7 +191,7 @@ package final class CredentialFormModel {
         case tooLong
     }
 
-    /// The longest name the server accepts, in characters.
+    /// The longest name the server accepts, in Unicode scalars.
     package static let maximumNameLength = 64
 
     /// The name typed for the new credential.
@@ -193,8 +230,8 @@ package final class CredentialFormModel {
 
     /// Checks the name against the server's rule, then creates the credential.
     ///
-    /// The name is trimmed as the server trims it. An empty name and one over 64 characters are refused
-    /// before anything is sent.
+    /// The name is trimmed as the server trims it, and counted in Unicode scalars as the server counts
+    /// it. An empty name and one over 64 scalars are refused before anything is sent.
     package func submit() {
         guard canCreate else { return }
         nameProblem = nil
@@ -203,7 +240,7 @@ package final class CredentialFormModel {
             nameProblem = .empty
             return
         }
-        guard trimmed.count <= Self.maximumNameLength else {
+        guard trimmed.unicodeScalars.count <= Self.maximumNameLength else {
             nameProblem = .tooLong
             return
         }

@@ -1699,10 +1699,12 @@ struct SessionTests {
     @MainActor
     @Test func credentialsModelUsesTheSessionKey() async throws {
         let plan = Locked(PasswordPlan())
-        let base = passwordHandler(plan)
+        let base = passwordHandler(plan, onPassword: {
+            plan.update { $0.oldKeyDead = true }
+        })
         let serverError = Locked(false)
         let harness = try ScreensHarness(handler: { request in
-            if request.path == "/api/v1/me/api-keys" {
+            if request.path == "/api/v1/me/api-keys", request.method == "GET" {
                 if serverError.get() {
                     return json(
                         #"{"type":"https://hearthsound.app/problems/unauthenticated","title":"Unauthenticated","status":401,"code":"unauthenticated"}"#,
@@ -1727,7 +1729,16 @@ struct SessionTests {
         #expect(listed?.header("authorization") == "Bearer hs_key")
         #expect(model.credentials.first.map(session.isOwnKey) == true)
 
+        // The page goes on with the new key when the password changes while it is open.
+        let changed = await session.changePassword(current: "old-one-1", new: "new-one-22")
+        #expect(changed == .changed)
+        await model.load()
+        let reloaded = harness.server.requests.last { $0.path == "/api/v1/me/api-keys" }
+        #expect(reloaded?.header("authorization") == "Bearer hs_new_key", "the page kept the old key")
+
+        // Once a key was adopted the page's 401 checks the current key, and Sign In opens when it is refused.
         serverError.set(true)
+        plan.update { $0.newKeyDead = true }
         await model.load()
         await poll { session.reauthentication != nil }
         #expect(session.reauthentication != nil, "a 401 of the credentials page did not open Sign In")

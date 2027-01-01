@@ -661,12 +661,18 @@ struct NativeAPITests {
         #expect(sent["name"] as? String == "Probe key")
     }
 
-    /// Checks revoking maps 204 for both kinds and 404 for a credential that is gone.
+    /// Checks revoking maps 204 for both kinds, 404 for one that is gone and 401 for a refused key.
     @Test func revokeCredential() async throws {
         let server = StubServer { request in
             switch request.path {
             case "/api/v1/me/api-keys/ak_1", "/api/v1/me/app-passwords/ap_1":
                 return StubResponse(status: 204, headers: [:], body: .data(Data()))
+            case "/api/v1/me/api-keys/ak_refused":
+                return StubResponse.data(
+                    jsonData(Self.unauthenticatedProblem),
+                    status: 401,
+                    headers: ["Content-Type": "application/problem+json"]
+                )
             default:
                 return StubResponse.data(
                     jsonData(Self.notFoundProblem),
@@ -690,11 +696,19 @@ struct NativeAPITests {
             caught = error
         }
         #expect(caught == .notFound)
-        #expect(server.requests.map(\.method) == ["DELETE", "DELETE", "DELETE"])
+        var refused: HSError?
+        do {
+            try await api.revokeCredential(.apiKey, id: "ak_refused")
+        } catch let error as HSError {
+            refused = error
+        }
+        #expect(refused == .unauthorized)
+        #expect(server.requests.map(\.method) == ["DELETE", "DELETE", "DELETE", "DELETE"])
         #expect(server.requests.map(\.path) == [
             "/api/v1/me/api-keys/ak_1",
             "/api/v1/me/app-passwords/ap_1",
             "/api/v1/me/api-keys/ak_missing",
+            "/api/v1/me/api-keys/ak_refused",
         ])
     }
 
