@@ -53,7 +53,7 @@ struct StartRadioButton: View {
                 Image(systemName: "dot.radiowaves.left.and.right")
             }
         }
-        .disabled(session.stations.isStarting(seed))
+        .disabled(session.stations.isStarting(seed) || !session.isServerReachable)
     }
 }
 
@@ -96,6 +96,7 @@ struct EntityMenu: View {
                         Image(systemName: "text.badge.plus")
                     }
                 }
+                .disabled(!session.isServerReachable)
             }
             Divider()
         }

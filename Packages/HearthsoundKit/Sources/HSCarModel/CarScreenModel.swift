@@ -356,22 +356,20 @@ package final class CarScreenModel {
                 isOnPhone: isOnPhone
             )
         case .downloaded:
-            var sources: [DownloadSource] = []
-            var playlists: [Playlist]?
             if case .downloaded(let value) = latest, let value {
-                sources = value.sources
-                playlists = value.playlists
+                let albumIDs: [String] = value.sources.compactMap { source in
+                    if case .album(let id) = source { return id }
+                    return nil
+                }
+                built = CarContentBuilder.downloaded(
+                    sources: value.sources,
+                    playlists: value.playlists,
+                    albumTitles: store.albumTitles(ids: albumIDs),
+                    limits: carLimits
+                )
+            } else {
+                built = .loading
             }
-            let albumIDs: [String] = sources.compactMap { source in
-                if case .album(let id) = source { return id }
-                return nil
-            }
-            built = CarContentBuilder.downloaded(
-                sources: sources,
-                playlists: playlists,
-                albumTitles: store.albumTitles(ids: albumIDs),
-                limits: carLimits
-            )
         }
         // A list that was never stored shows why it cannot load instead of spinning forever.
         if case .loading = built.state, let error = refreshError {

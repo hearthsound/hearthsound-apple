@@ -203,13 +203,28 @@ package actor ArtworkLoader {
     /// Saves the 600 pixel cover of a downloaded song or collection beside the downloads so it
     /// stays readable without the server.
     ///
+    /// A server that has no image counts as saved: there is nothing to keep for offline use.
+    ///
     /// - Parameter id: The entity's client id.
-    package func saveForDownload(id: String) async {
-        guard let downloads, !id.isEmpty, !id.contains("/") else { return }
-        guard let data = await image(for: id, size: 600) else { return }
-        try? FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
-        let file = downloads.appendingPathComponent("\(id)-600", isDirectory: false)
-        try? data.write(to: file, options: .atomic)
+    /// - Returns: True when the cover was saved or the server has none, false when the fetch failed or the write failed.
+    @discardableResult
+    package func saveForDownload(id: String) async -> Bool {
+        guard let downloads, !id.isEmpty, !id.contains("/") else { return false }
+        switch await load(for: id, size: 600) {
+        case .missing:
+            return true
+        case .failed:
+            return false
+        case .image(let data):
+            do {
+                try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
+                let file = downloads.appendingPathComponent("\(id)-600", isDirectory: false)
+                try data.write(to: file, options: .atomic)
+                return true
+            } catch {
+                return false
+            }
+        }
     }
 
     /// Deletes the saved covers of downloads that are no longer wanted.
@@ -235,6 +250,9 @@ package actor ArtworkLoader {
         preparedDisk = false
         if let directory {
             try? FileManager.default.removeItem(at: directory)
+        }
+        if let downloads {
+            try? FileManager.default.removeItem(at: downloads)
         }
     }
 

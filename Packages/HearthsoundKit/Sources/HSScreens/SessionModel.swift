@@ -100,6 +100,7 @@ package final class SessionModel {
     private let trustPolicy: TrustPolicy
     private let accountStore: AccountStore
     private let imagesDirectory: URL
+    private let coversDirectory: URL
     private let clientName: String
     private let keyName: String
     private let clock: any HSTiming
@@ -121,6 +122,9 @@ package final class SessionModel {
     private var networkPath = NetworkPath(isSatisfied: true, isExpensive: false)
     /// Whether a connection check is asking the server right now.
     private var isCheckingConnection = false
+    /// A counter raised whenever the path changes or the event stream connects, so an old check
+    /// never overwrites a newer answer.
+    private var connectionEpoch = 0
     /// Whether the event stream is connected, so that a change after a read is heard of.
     private var isConnected = false
     /// The content read that waits for the event stream, with its time limit.
@@ -233,6 +237,7 @@ package final class SessionModel {
             .appendingPathComponent("accounts", isDirectory: true)
             .appendingPathComponent(account.id, isDirectory: true)
             .appendingPathComponent("covers", isDirectory: true)
+        self.coversDirectory = coversDirectory
         let artwork = ArtworkLoader(
             fetch: { id, size in
                 try await native.image(id: id, size: size)
@@ -387,11 +392,12 @@ package final class SessionModel {
     ///
     /// - Parameter songID: The song's client id.
     private func storeExtras(for songID: String) async {
-        guard !isSigningOut else { return }
+        guard !isSigningOut, downloads.isWanted(songID) else { return }
         guard let lookup = try? await rest.song(id: songID) else {
             pendingExtras.insert(songID)
             return
         }
+        guard !isSigningOut, downloads.isWanted(songID) else { return }
         let song = lookup.song
         let holders = downloads.holders(of: songID)
         var coverIDs: Set<String> = [song.artworkID]
@@ -408,12 +414,19 @@ package final class SessionModel {
                 break
             }
         }
+        var coversSaved = true
         for id in coverIDs {
-            await artwork.saveForDownload(id: id)
+            let saved = await artwork.saveForDownload(id: id)
+            guard !isSigningOut, downloads.isWanted(songID) else { return }
+            if !saved { coversSaved = false }
+        }
+        guard coversSaved else {
+            pendingExtras.insert(songID)
+            return
         }
         do {
             let lyrics = try await rest.lyrics(id: songID)
-            guard !isSigningOut else { return }
+            guard !isSigningOut, downloads.isWanted(songID) else { return }
             await library.replacePage(StoredLyrics(lyrics: lyrics), key: .lyrics(songID))
             pendingExtras.remove(songID)
         } catch {
@@ -421,10 +434,15 @@ package final class SessionModel {
         }
     }
 
-    /// Tries again to save the covers and lyrics of downloads that could not be read before.
+    /// Tries again to save the covers and lyrics of downloads that still lack a stored answer, as
+    /// after a relaunch or a fetch that failed.
     private func retryPendingExtras() {
-        guard !pendingExtras.isEmpty else { return }
-        for songID in Array(pendingExtras) {
+        let done = downloads.done
+        let ids = pendingExtras.union(done).filter {
+            library.storedPage(StoredLyrics.self, key: .lyrics($0)) == nil
+        }
+        guard !ids.isEmpty else { return }
+        for songID in ids {
             Task { [weak self] in
                 await self?.storeExtras(for: songID)
             }
@@ -674,7 +692,7 @@ package final class SessionModel {
             return .success(library.songs(in: collection) ?? [])
         }
         let stored = library.songs(in: collection)
-        if connectionStatus != .online {
+        if !isServerReachable {
             guard let stored else {
                 return .failure(connectionStatus == .offline ? .offline : .unreachable)
             }
@@ -768,6 +786,7 @@ package final class SessionModel {
     /// - Parameter path: The new path.
     package func networkChanged(_ path: NetworkPath) {
         networkPath = path
+        connectionEpoch += 1
         downloads.networkChanged(path)
         if !path.isSatisfied {
             connectionStatus = .offline
@@ -811,6 +830,7 @@ package final class SessionModel {
         }
         guard !isCheckingConnection else { return }
         isCheckingConnection = true
+        let epoch = connectionEpoch
         let address = account.address
         let http = self.http
         let outcome: ConnectionStatus
@@ -818,12 +838,23 @@ package final class SessionModel {
             let identified = try await RestClient.identifyDetailed(address: address, http: http, timeout: 5)
             outcome = identified.type == "hearthsound" ? .online : .unreachable
         } catch let error as HSError {
+            if error == .cancelled {
+                isCheckingConnection = false
+                return
+            }
             outcome = error == .offline ? .offline : .unreachable
         } catch {
             outcome = .unreachable
         }
         isCheckingConnection = false
         guard !isSigningOut, !requiresUpdate else { return }
+        if epoch != connectionEpoch {
+            // The path changed or the event stream connected meanwhile: this answer is stale.
+            if networkPath.isSatisfied, connectionStatus != .online {
+                checkConnection()
+            }
+            return
+        }
         let wasOnline = connectionStatus == .online
         connectionStatus = outcome
         if outcome == .online, !wasOnline, !isConnected {
@@ -1003,6 +1034,7 @@ package final class SessionModel {
         guard !isSigningOut else { return }
         switch signal {
         case .connected:
+            connectionEpoch += 1
             connectionStatus = .online
             isConnected = true
             startRefresh()
@@ -1211,7 +1243,8 @@ package final class SessionModel {
             fetch: { id, size in
                 try await newNative.image(id: id, size: size)
             },
-            directory: imagesDirectory
+            directory: imagesDirectory,
+            downloads: coversDirectory
         )
 
         consumerTask?.cancel()

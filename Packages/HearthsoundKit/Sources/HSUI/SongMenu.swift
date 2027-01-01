@@ -50,7 +50,6 @@ struct SongMenu: View {
             .disabled(!session.isServerReachable)
             if session.account.canDownload {
                 downloadButton(song: song)
-                    .disabled(!session.isServerReachable)
             }
             if let onRemove {
                 Button(role: .destructive) {
@@ -163,6 +162,7 @@ struct SongMenu: View {
                     Image(systemName: "arrow.down.circle")
                 }
             }
+            .disabled(!session.isServerReachable)
             .accessibilityIdentifier("song.download")
         }
     }

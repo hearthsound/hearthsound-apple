@@ -1020,10 +1020,13 @@ public final class PlaybackController: MediaCommandHandling {
             return
         }
         let added = makeEntries(songs)
-        let at = queue.entries.firstIndex { $0.isHidden } ?? queue.entries.count
+        let current = queue.currentIndex ?? -1
+        let currentID = queue.entries.indices.contains(current) ? queue.entries[current].id : nil
+        let at = queue.entries.indices.first { $0 > current && queue.entries[$0].isHidden } ?? queue.entries.count
         queue.entries.insert(contentsOf: added, at: at)
         if let order = unshuffled {
-            let orderAt = order.firstIndex { $0.isHidden } ?? order.count
+            let anchor = currentID.flatMap { id in order.firstIndex { $0.id == id } } ?? -1
+            let orderAt = order.indices.first { $0 > anchor && order[$0].isHidden } ?? order.count
             var updated = order
             updated.insert(contentsOf: added, at: orderAt)
             unshuffled = updated
@@ -1876,6 +1879,16 @@ public final class PlaybackController: MediaCommandHandling {
     package func resumeStation() {
         stationProblem = nil
         autoplayFailedFor = nil
+        if case .findingSongs = phase, let index = queue.currentIndex, let next = nextIndex(after: index) {
+            // The server is back while the player waited for station songs: play the next song now.
+            queue.currentIndex = next
+            if isPlayRequested {
+                startCurrentSong(acquisitionRetry: false)
+            } else {
+                queueChanged()
+            }
+            return
+        }
         maintainStation()
     }
 
@@ -2189,7 +2202,6 @@ public final class PlaybackController: MediaCommandHandling {
                 // The server is gone while playback moved on: skip at once to the next song on the phone.
                 onServerLost?()
                 queue.currentIndex = jump
-                isPlayRequested = true
                 startCurrentSong(acquisitionRetry: false)
             } else if Self.isTransientLookupError(error) {
                 scheduleRecovery(error: error, token: expected, target: .lookup)

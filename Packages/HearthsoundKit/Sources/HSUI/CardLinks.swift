@@ -204,6 +204,7 @@ struct PlaylistCardLink: View {
                     Image(systemName: "text.badge.plus")
                 }
             }
+            .disabled(!session.isServerReachable)
         }
     }
 

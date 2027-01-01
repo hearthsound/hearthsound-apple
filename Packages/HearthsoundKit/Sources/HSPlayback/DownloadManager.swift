@@ -1735,6 +1735,7 @@ package final class DownloadManager {
                     )
                     guard !isStopped else { return }
                     try await files.finish(songID: parsed.songID)
+                    onFinished?(parsed.songID)
                 } else {
                     try? FileManager.default.removeItem(at: url)
                 }
