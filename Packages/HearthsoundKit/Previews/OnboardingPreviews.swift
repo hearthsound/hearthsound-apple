@@ -105,6 +105,39 @@ enum ConnectScene: String, PreviewScene {
     }
 }
 
+#Preview("Saved Accounts") {
+    PreviewHost(chrome: .none, server: .silent, prepare: { world in
+        world.connectModel(
+            address: "http://192.168.1.5:4399",
+            savedAccounts: [SampleAccounts.second, SampleAccounts.first]
+        )
+    }) { model in
+        ConnectView(model: model)
+    }
+}
+
+#Preview("Saved Account Unreadable") {
+    PreviewHost(chrome: .none, server: .silent, prepare: { world in
+        let model = world.connectModel(
+            address: "http://192.168.1.5:4399",
+            savedAccounts: [SampleAccounts.first]
+        )
+        model.selectAccount(SampleAccounts.first.id)
+        await SamplePlayback.waitUntil { model.phase == .failed(.accountNotReadable) }
+        return model
+    }) { model in
+        ConnectView(model: model)
+    }
+}
+
+#Preview("Add Account") {
+    PreviewHost(chrome: .none, server: .silent, prepare: { world in
+        world.connectModel()
+    }) { model in
+        ConnectView(model: model, onCancel: {})
+    }
+}
+
 /// The states of the certificate sheet.
 enum CertificateScene: String, PreviewScene {
     /// A certificate the server presented for the first time.

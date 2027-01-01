@@ -25,10 +25,12 @@ public struct AppView: View {
                 ConnectView(model: connect)
             case .signedIn(let session):
                 SignedInView(session: session)
+                    .id(ObjectIdentifier(session))
             case .failed:
                 failedView
             }
         }
+        .environment(model)
         .appStyle()
     }
 

@@ -176,8 +176,13 @@ final class PreviewWorld {
     /// - Parameters:
     ///   - address: The address shown in the field, when any.
     ///   - notice: The notice shown above the field, when any.
+    ///   - savedAccounts: The saved accounts listed under the address field.
     /// - Returns: The connect model.
-    func connectModel(address: String? = nil, notice: StatusMessage? = nil) -> ConnectModel {
+    func connectModel(
+        address: String? = nil,
+        notice: StatusMessage? = nil,
+        savedAccounts: [Account] = []
+    ) -> ConnectModel {
         ConnectModel(
             dependencies: dependencies(),
             http: http,
@@ -185,7 +190,8 @@ final class PreviewWorld {
             accountStore: accountStore,
             clientName: "hearthsound-preview",
             initialAddress: address,
-            notice: notice
+            notice: notice,
+            savedAccounts: savedAccounts
         )
     }
 

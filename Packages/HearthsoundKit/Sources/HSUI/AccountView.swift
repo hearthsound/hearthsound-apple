@@ -48,6 +48,15 @@ struct AccountView: View {
                 }
                 Section {
                     NavigationLink {
+                        AccountsScreen(session: session)
+                    } label: {
+                        Text("Accounts", bundle: #bundle)
+                    }
+                    .accessibilityIdentifier("account.accounts")
+                    .disabled(session.isSigningOut)
+                }
+                Section {
+                    NavigationLink {
                         CustomizeHomeView(model: session.home)
                     } label: {
                         Text("Customize Home", bundle: #bundle)

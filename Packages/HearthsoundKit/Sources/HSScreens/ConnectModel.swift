@@ -98,6 +98,18 @@ package final class ConnectModel {
         cancelSignIn()
     }
 
+    /// Picks a saved account from the list, showing that it could not be read when the switch does not start.
+    ///
+    /// - Parameter id: The saved account's id.
+    package func selectAccount(_ id: String) {
+        Task { [weak self] in
+            guard let self else { return }
+            let started = await self.onSelectAccount?(id) ?? false
+            guard !started else { return }
+            self.phase = .failed(.accountNotReadable)
+        }
+    }
+
     /// Probes the typed address.
     package func connect() {
         let text = address.trimmingCharacters(in: .whitespacesAndNewlines)

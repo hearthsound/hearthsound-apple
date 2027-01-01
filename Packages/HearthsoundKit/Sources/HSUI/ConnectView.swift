@@ -14,6 +14,8 @@ import UIKit
 struct ConnectView: View {
     /// The onboarding model.
     let model: ConnectModel
+    /// The optional cancel action for the Add Account sheet; nil when the screen has no way back.
+    var onCancel: (() -> Void)? = nil
 
     @Environment(\.openURL) private var openURL
     @FocusState private var isAddressFocused: Bool
@@ -60,6 +62,21 @@ struct ConnectView: View {
             } footer: {
                 Text("Enter your server's address on your local network.", bundle: #bundle)
             }
+            if !model.savedAccounts.isEmpty {
+                Section {
+                    ForEach(model.savedAccounts) { account in
+                        Button {
+                            model.selectAccount(account.id)
+                        } label: {
+                            AccountRow(account: account, isActive: false)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("connect.saved.\(account.id)")
+                    }
+                } header: {
+                    Text("Saved Accounts", bundle: #bundle)
+                }
+            }
             if case .failed(let message) = model.phase {
                 Section {
                     Text(message.text)
@@ -100,6 +117,18 @@ struct ConnectView: View {
             }
         }
         .navigationTitle(Text("Hearthsound", bundle: #bundle))
+        .toolbar {
+            if let onCancel {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button {
+                        onCancel()
+                    } label: {
+                        Text("Cancel", bundle: #bundle)
+                    }
+                    .accessibilityIdentifier("connect.cancel")
+                }
+            }
+        }
         .sheet(isPresented: certificatePresented) {
             if let details = model.certificate {
                 CertificateSheet(

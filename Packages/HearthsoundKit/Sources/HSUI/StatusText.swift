@@ -62,9 +62,11 @@ extension StatusMessage {
             return String(localized: "This API key is not valid.", bundle: #bundle)
         case .differentUser(let username):
             return String(
-                format: String(localized: "Sign in as %@. To use another account, sign out first.", bundle: #bundle),
+                format: String(localized: "Sign in as %@. To use another account, add it in Settings.", bundle: #bundle),
                 username
             )
+        case .accountNotReadable:
+            return String(localized: "Could not read the saved account.", bundle: #bundle)
         case .keyNotSaved:
             return String(localized: "Could not save the key on this device. Try again.", bundle: #bundle)
         case .rateLimited(let after):

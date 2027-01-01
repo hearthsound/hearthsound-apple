@@ -63,6 +63,8 @@ package enum StatusMessage: Sendable, Equatable {
     case server
     /// The key could not be revoked; the user must remove it in the web client.
     case keyNotRevoked(keyName: String)
+    /// A saved account could not be read to switch to it.
+    case accountNotReadable
 
     /// Maps an acquisition to its progress or result text.
     ///

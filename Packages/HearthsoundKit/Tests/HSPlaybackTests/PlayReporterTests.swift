@@ -125,6 +125,14 @@ struct PlayReporterTests {
         harness.engine.emit(.ended, token: token1)
         await poll { harness.engine.loadRecords.count == 2 }
         let token2 = try #require(harness.engine.loadRecords.last).item.token
+        await poll {
+            reportingRequests(harness.server).contains {
+                $0.path.hasSuffix("/rest/reportPlayback")
+                    && form($0, "state") == "stopped"
+                    && form($0, "ignoreScrobble") == "true"
+                    && form($0, "mediaId") == "tr_1"
+            }
+        }
         #expect(reportingRequests(harness.server).contains {
             $0.path.hasSuffix("/rest/reportPlayback")
                 && form($0, "state") == "stopped"

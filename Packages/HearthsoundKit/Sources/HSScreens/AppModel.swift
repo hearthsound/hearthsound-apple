@@ -382,7 +382,8 @@ public final class AppModel {
             notice: notice,
             savedAccounts: savedAccounts ?? accounts
         )
-        model.onSignedIn = { [weak self] account, key in
+        model.onSignedIn = { [weak self, weak model] account, key in
+            model?.stop()
             guard let self else { return }
             self.handleSignedIn(account: account, key: key)
         }
