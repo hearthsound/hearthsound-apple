@@ -4,6 +4,7 @@ import Foundation
 import HSModel
 import HSPlayback
 import HSScreens
+import HSStore
 import HSTestSupport
 import HSTransport
 import SwiftUI
@@ -146,5 +147,133 @@ private func prepareDownloadRows(_ session: SessionModel, _ transfers: FakeTrans
             SongRow(song: downloadSong("tr_dl_refused", "Refused Download"), session: session, onPlay: {})
         }
         .listStyle(.plain)
+    }
+}
+
+/// Stores one playlist and one album page for the downloaded screen previews.
+///
+/// - Parameters:
+///   - library: The preview's library store.
+///   - playlistName: The playlist's name.
+///   - albumTitle: The album's title.
+@MainActor
+private func fillDownloadedLibrary(_ library: LibraryStore, playlistName: String, albumTitle: String) async {
+    await library.replacePlaylists([
+        Playlist(id: "pl_1", name: playlistName, songCount: 2, covers: ["al_1"]),
+    ])
+    await library.replacePage(
+        AlbumDetail(
+            id: "al_1",
+            title: albumTitle,
+            artistLine: "Sample Artist",
+            artists: [ArtistCredit(id: "ar_1", name: "Sample Artist")]
+        ),
+        key: .album("al_1")
+    )
+}
+
+/// Adds the playlist, liked and album sources of the downloaded previews and, when asked, finishes them.
+///
+/// - Parameters:
+///   - session: The preview session.
+///   - transfers: Its fake transfers.
+///   - complete: Whether every transfer finishes.
+@MainActor
+private func addDownloadedSources(_ session: SessionModel, transfers: FakeTransfers, complete: Bool) async {
+    let playlistSongs = [downloadSong("tr_dl_p1", "First Song"), downloadSong("tr_dl_p2", "Second Song")]
+    let liked = [downloadSong("tr_dl_l1", "Liked Song")]
+    let album = [downloadSong("tr_dl_a1", "Album Song")]
+    session.downloads.add(.playlist("pl_1"), songs: playlistSongs)
+    session.downloads.add(.liked, songs: liked)
+    session.downloads.add(.album("al_1"), songs: album)
+    await SamplePlayback.waitUntil { transfers.starts.count >= 4 }
+    guard complete else { return }
+    for (_, job) in transfers.starts {
+        try? FileManager.default.createDirectory(
+            at: session.songFiles.downloadsDirectory,
+            withIntermediateDirectories: true
+        )
+        try? Data(count: 400).write(
+            to: session.songFiles.downloadsDirectory.appendingPathComponent(job.fileName)
+        )
+        transfers.running.removeAll { $0.songID == job.songID }
+        transfers.emit(.finished(job, status: 200, byteCount: 400))
+    }
+    await SamplePlayback.waitUntil { session.downloads.done.count == 4 }
+}
+
+#Preview("Downloaded Empty") {
+    PreviewSession(server: downloadServer) { session in
+        DownloadedScreen(session: session)
+    }
+}
+
+#Preview("Downloaded Running") {
+    PreviewSession(server: downloadServer, fill: { library in
+        await fillDownloadedLibrary(library, playlistName: "Morning Mix", albumTitle: "Sample Album")
+    }, prepareDownloads: { session, transfers in
+        await addDownloadedSources(session, transfers: transfers, complete: false)
+        if let job = transfers.starts.first?.1 {
+            transfers.emit(.progress(job, received: 200, expected: 400))
+        }
+    }) { session in
+        DownloadedScreen(session: session)
+    }
+}
+
+#Preview("Downloaded Waiting for Wi-Fi") {
+    PreviewSession(server: downloadServer, fill: { library in
+        await fillDownloadedLibrary(library, playlistName: "Morning Mix", albumTitle: "Sample Album")
+    }, prepareDownloads: { session, transfers in
+        session.downloads.networkChanged(NetworkPath(isSatisfied: true, isExpensive: true))
+        session.downloads.add(.playlist("pl_1"), songs: [downloadSong("tr_dl_p1", "First Song")])
+        await SamplePlayback.waitUntil { session.downloads.items["tr_dl_p1"]?.state == .waiting(.wifi) }
+    }) { session in
+        DownloadedScreen(session: session)
+    }
+}
+
+#Preview("Downloaded Failed") {
+    PreviewSession(server: downloadServer, fill: { library in
+        await fillDownloadedLibrary(library, playlistName: "Morning Mix", albumTitle: "Sample Album")
+    }, prepareDownloads: { session, transfers in
+        session.downloads.add(.playlist("pl_1"), songs: [
+            downloadSong("tr_dl_p1", "First Song"),
+            downloadSong("tr_dl_p2", "Second Song"),
+        ])
+        await SamplePlayback.waitUntil { transfers.starts.count >= 2 }
+        if let job = transfers.starts.first(where: { $0.1.songID == "tr_dl_p1" })?.1 {
+            transfers.running.removeAll { $0.songID == job.songID }
+            transfers.emit(.finished(job, status: 404, byteCount: 0))
+            await SamplePlayback.waitUntil {
+                session.downloads.items["tr_dl_p1"]?.state == .failed(.notOnServer)
+            }
+        }
+    }) { session in
+        DownloadedScreen(session: session)
+    }
+}
+
+#Preview("Downloaded Filled") {
+    PreviewSession(server: downloadServer, fill: { library in
+        await fillDownloadedLibrary(library, playlistName: "Morning Mix", albumTitle: "Sample Album")
+    }, prepareDownloads: { session, transfers in
+        await addDownloadedSources(session, transfers: transfers, complete: true)
+    }) { session in
+        DownloadedScreen(session: session)
+    }
+}
+
+#Preview("Downloaded Long Titles") {
+    PreviewSession(server: downloadServer, fill: { library in
+        await fillDownloadedLibrary(
+            library,
+            playlistName: "A Very Long Playlist Name That Goes On for Quite a While Indeed",
+            albumTitle: "An Album With an Extraordinarily Long Title That Keeps Going on and on"
+        )
+    }, prepareDownloads: { session, transfers in
+        await addDownloadedSources(session, transfers: transfers, complete: true)
+    }) { session in
+        DownloadedScreen(session: session)
     }
 }

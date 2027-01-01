@@ -858,6 +858,8 @@ package final class LibrarySync {
             case .random:
                 songs = try await rest.randomSongs(count: Self.homeLongListSize)
                 keepsDetails = false
+            case .downloaded:
+                return nil
             }
             if claimStore(read, of: collection.key) {
                 await store.replaceSongs(songs, in: collection, revision: revision, keepsDetails: keepsDetails)

@@ -232,6 +232,18 @@ package final class DownloadManager {
         return DownloadSummary(total: ids.count, done: doneCount, failed: failed, wait: wait, fraction: average)
     }
 
+    /// How many wanted songs are still waiting or downloading.
+    package var unfinishedCount: Int {
+        items.values.filter { item in
+            switch item.state {
+            case .downloading, .fetching, .waiting:
+                return true
+            case .failed:
+                return false
+            }
+        }.count
+    }
+
     // MARK: - Changes from the listener
 
     /// Wants every song of a list downloaded.

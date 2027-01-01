@@ -48,6 +48,25 @@ struct LibraryScreen: View {
                         Image(systemName: "heart")
                     }
                 }
+                if session.account.canDownload || !session.downloads.sources.isEmpty {
+                    NavigationLink(value: Route.downloaded) {
+                        HStack(spacing: 8) {
+                            Label {
+                                Text("Downloaded", bundle: #bundle)
+                            } icon: {
+                                Image(systemName: "arrow.down.circle.fill")
+                            }
+                            Spacer(minLength: 4)
+                            let unfinished = session.downloads.unfinishedCount
+                            if unfinished > 0 {
+                                Text(verbatim: "\(unfinished)")
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("library.downloaded")
+                }
                 if session.showsFetches {
                     NavigationLink(value: Route.fetches) {
                         HStack(spacing: 8) {

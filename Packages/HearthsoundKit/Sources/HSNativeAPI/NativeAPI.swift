@@ -373,7 +373,7 @@ package struct NativeAPI: Sendable {
             return try await artistTopSongs(id: id, limit: 100)
         case .artistPreview(let id):
             return try await artistTopSongs(id: id, limit: 5)
-        case .random:
+        case .random, .downloaded:
             throw HSError.invalid(detail: nil)
         }
     }

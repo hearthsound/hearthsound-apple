@@ -510,6 +510,9 @@ package final class SessionModel {
     /// - Parameter collection: The collection to read.
     /// - Returns: The songs, or an error when nothing is stored.
     private func songs(in collection: SongCollection) async -> Result<[Song], HSError> {
+        if case .downloaded = collection {
+            return .success(library.songs(in: collection) ?? [])
+        }
         do {
             return .success(try await native.songs(in: collection))
         } catch {

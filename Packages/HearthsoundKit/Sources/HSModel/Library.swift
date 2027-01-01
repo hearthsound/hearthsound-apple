@@ -386,6 +386,8 @@ public enum SongCollection: Hashable, Sendable {
     case artistPreview(String)
     /// A random set of library songs.
     case random
+    /// Every song wanted for download, once each, by title.
+    case downloaded
 
     /// The collection's stable key, used by the queue endpoint and the database.
     public var key: String {
@@ -399,6 +401,7 @@ public enum SongCollection: Hashable, Sendable {
         case .artistTop(let id): return "artist-top:\(id)"
         case .artistPreview(let id): return "artist-preview:\(id)"
         case .random: return "random"
+        case .downloaded: return "downloaded"
         }
     }
 
@@ -409,7 +412,7 @@ public enum SongCollection: Hashable, Sendable {
         case .album(let id): return .album(id)
         case .artist(let id): return .artist(id)
         case .playlist(let id): return .playlist(id)
-        case .liked, .library, .artistTop, .artistPreview, .random:
+        case .liked, .library, .artistTop, .artistPreview, .random, .downloaded:
             return nil
         }
     }
@@ -425,7 +428,7 @@ public enum SongCollection: Hashable, Sendable {
         case .playlist(let id): return .playlist(id)
         case .album(let id): return .album(id)
         case .artist(let id): return .artist(id)
-        case .liked, .library, .artistTop, .artistPreview, .random:
+        case .liked, .library, .artistTop, .artistPreview, .random, .downloaded:
             return song.map { .track($0.id) }
         }
     }

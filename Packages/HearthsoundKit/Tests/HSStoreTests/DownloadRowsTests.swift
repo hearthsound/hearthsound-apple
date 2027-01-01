@@ -335,4 +335,25 @@ struct DownloadRowsTests {
         #expect(throws: HSError.cancelled) { try store.downloadSources() }
         await #expect(throws: HSError.cancelled) { try await store.saveDownloadSource(key: "liked", songs: []) }
     }
+    /// Checks the downloaded collection lists every wanted song once, by title, indexed by letter.
+    @Test func downloadedCollectionIsUniqueAndOrdered() async throws {
+        let directory = try makeSupportDirectory()
+        let store = LibraryStore(accountID: "acct-1", supportDirectory: directory, log: quietLog())
+        defer { store.erase() }
+
+        try await store.saveDownloadSource(key: "album:al_1", songs: [song("tr_2", title: "Beta"), song("tr_1", title: "alpha")])
+        try await store.saveDownloadSource(key: "liked", songs: [song("tr_1", title: "alpha"), song("tr_3", title: "Gamma")])
+
+        #expect(store.songs(in: .downloaded)?.map(\.id) == ["tr_1", "tr_2", "tr_3"])
+        let list = Recorder(store.songList(in: .downloaded))
+        defer { list.cancel() }
+        await poll { (list.all.last ?? nil)?.songs.count == 3 }
+        let stored = try #require(list.all.last ?? nil)
+        #expect(stored.sections.map(\.id) == ["A", "B", "G"])
+        #expect(stored.songs.map(\.id) == ["tr_1", "tr_2", "tr_3"])
+
+        try await store.removeDownloadSource(key: "liked")
+        #expect(store.songs(in: .downloaded)?.map(\.id) == ["tr_1", "tr_2"])
+    }
+
 }

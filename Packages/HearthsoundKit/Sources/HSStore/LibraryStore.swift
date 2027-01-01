@@ -604,6 +604,11 @@ package final class LibraryStore: Sendable {
     /// - Returns: The songs in list order, or nil when the list was never stored.
     package func songs(in collection: SongCollection) -> [Song]? {
         guard !lifecycle.isClosed else { return nil }
+        if case .downloaded = collection {
+            return (try? writer.read { db in
+                try Self.fetchDownloadedSongs(db)
+            }) ?? []
+        }
         return try? writer.read { db in
             guard try Self.hasCollection(db, key: collection.key) else { return nil }
             return try Self.fetchSongs(db, key: collection.key)
@@ -692,6 +697,11 @@ package final class LibraryStore: Sendable {
     /// - Parameter collection: The list's collection.
     /// - Returns: A stream that yields nil until the list was read once.
     package func songStream(in collection: SongCollection) -> AsyncStream<[Song]?> {
+        if case .downloaded = collection {
+            return observe { db -> [Song]? in
+                try Self.fetchDownloadedSongs(db)
+            }
+        }
         let key = collection.key
         return observe { db in
             guard try Self.hasCollection(db, key: key) else { return nil }
@@ -707,6 +717,11 @@ package final class LibraryStore: Sendable {
     /// - Parameter collection: The list's collection.
     /// - Returns: A stream that yields nil until the list was read once.
     package func songList(in collection: SongCollection) -> AsyncStream<SongList?> {
+        if case .downloaded = collection {
+            return observe { db -> SongList? in
+                SongList(songs: try Self.fetchDownloadedSongs(db), indexed: true)
+            }
+        }
         let key = collection.key
         let indexed: Bool
         if case .library(.sorted(.title)) = collection {
@@ -1717,31 +1732,51 @@ package final class LibraryStore: Sendable {
             arguments: [key]
         )
         let decoder = JSONDecoder()
-        return rows.map { row in
-            let artistsJSON: String = row["artists"]
-            let artists = (try? decoder.decode(
-                [ArtistCredit].self,
-                from: Data(artistsJSON.utf8)
-            )) ?? []
-            let rawAvailability: String = row["availability"]
-            return Song(
-                id: row["id"],
-                title: row["title"],
-                artists: artists,
-                albumID: row["albumID"],
-                albumTitle: row["albumTitle"],
-                duration: row["duration"],
-                availability: Availability(rawValue: rawAvailability),
-                inLibrary: row["inLibrary"],
-                isExplicit: row["isExplicit"],
-                hasImage: row["hasImage"],
-                feedback: Feedback(
-                    isLiked: row["liked"],
-                    isDisliked: row["disliked"],
-                    rating: row["rating"]
-                )
+        return rows.map { Self.song(from: $0, decoder: decoder) }
+    }
+
+    /// Reads every wanted downloaded song once, by title.
+    private static func fetchDownloadedSongs(_ db: Database) throws -> [Song] {
+        let rows = try Row.fetchAll(
+            db,
+            sql: """
+                SELECT DISTINCT song.id, song.title, song.artists, song.albumID, song.albumTitle, song.duration,
+                       song.availability, song.inLibrary, song.isExplicit, song.hasImage,
+                       song.liked, song.disliked, song.rating
+                FROM downloadSourceSong
+                JOIN song ON song.id = downloadSourceSong.songID
+                ORDER BY song.title COLLATE NOCASE, song.id
+                """
+        )
+        let decoder = JSONDecoder()
+        return rows.map { Self.song(from: $0, decoder: decoder) }
+    }
+
+    /// Maps one song row to the song model.
+    private static func song(from row: Row, decoder: JSONDecoder) -> Song {
+        let artistsJSON: String = row["artists"]
+        let artists = (try? decoder.decode(
+            [ArtistCredit].self,
+            from: Data(artistsJSON.utf8)
+        )) ?? []
+        let rawAvailability: String = row["availability"]
+        return Song(
+            id: row["id"],
+            title: row["title"],
+            artists: artists,
+            albumID: row["albumID"],
+            albumTitle: row["albumTitle"],
+            duration: row["duration"],
+            availability: Availability(rawValue: rawAvailability),
+            inLibrary: row["inLibrary"],
+            isExplicit: row["isExplicit"],
+            hasImage: row["hasImage"],
+            feedback: Feedback(
+                isLiked: row["liked"],
+                isDisliked: row["disliked"],
+                rating: row["rating"]
             )
-        }
+        )
     }
 
     /// Converts a date to unix milliseconds.
