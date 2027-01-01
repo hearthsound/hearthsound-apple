@@ -65,7 +65,7 @@ private func makePrefs(
         canAcquire: true,
         mediaDirectory: mediaDirectory,
         library: library,
-        songCache: SongCache(accountID: name, cachesDirectory: harness.cachesDirectory, library: library),
+        songFiles: SongFiles(accountID: name, cachesDirectory: harness.cachesDirectory, supportDirectory: harness.supportDirectory, library: library),
         http: harness.client,
         clock: harness.clock
     )

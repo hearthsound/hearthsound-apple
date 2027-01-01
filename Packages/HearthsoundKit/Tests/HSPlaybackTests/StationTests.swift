@@ -154,7 +154,7 @@ private func restoredController(_ harness: PlaybackHarness) -> (PlaybackControll
         canAcquire: true,
         mediaDirectory: MediaDirectory(accountID: "restored", cachesDirectory: harness.directory),
         library: harness.library,
-        songCache: harness.songCache,
+        songFiles: harness.songFiles,
         http: harness.client,
         clock: harness.clock
     )

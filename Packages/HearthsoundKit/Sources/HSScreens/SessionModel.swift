@@ -53,7 +53,7 @@ package final class SessionModel {
     /// The local library database.
     package let library: LibraryStore
     /// The songs played before, kept on the phone.
-    package let songCache: SongCache
+    package let songFiles: SongFiles
     /// The space kept songs may use, in bytes; zero is Off.
     package private(set) var songCacheLimit: Int64
     /// The space kept songs use now, or nil while it is being counted.
@@ -167,14 +167,15 @@ package final class SessionModel {
             log: log
         )
         self.library = library
-        let songCache = SongCache(
+        let songFiles = SongFiles(
             accountID: account.id,
             cachesDirectory: dependencies.cachesDirectory,
+            supportDirectory: dependencies.supportDirectory,
             library: library
         )
-        self.songCache = songCache
-        self.songCacheLimit = max(0, library.setting(Int64.self, key: SongCache.limitKey) ?? SongCache.defaultLimit)
-        Task { await songCache.prepare() }
+        self.songFiles = songFiles
+        self.songCacheLimit = max(0, library.setting(Int64.self, key: SongFiles.limitKey) ?? SongFiles.defaultLimit)
+        Task { await songFiles.prepare() }
         let playback = PlaybackController(
             engine: dependencies.engine,
             session: dependencies.session,
@@ -184,7 +185,7 @@ package final class SessionModel {
             canAcquire: account.canAcquire,
             mediaDirectory: mediaDirectory,
             library: library,
-            songCache: songCache,
+            songFiles: songFiles,
             http: http,
             clock: clock
         )
@@ -532,7 +533,7 @@ package final class SessionModel {
     /// Counts the space the kept songs use, for the account screen.
     package func refreshSongCacheUsage() async {
         songCacheUsed = nil
-        let used = await songCache.usedBytes()
+        let used = await songFiles.usedBytes()
         songCacheUsed = used
     }
 
@@ -541,7 +542,7 @@ package final class SessionModel {
     /// - Parameter limit: The limit in bytes; zero is Off.
     package func setSongCacheLimit(_ limit: Int64) async {
         songCacheLimit = max(0, limit)
-        await songCache.setLimit(songCacheLimit)
+        await songFiles.setLimit(songCacheLimit)
         await refreshSongCacheUsage()
     }
 
@@ -577,7 +578,7 @@ package final class SessionModel {
         home.stop()
         entityStatusTask?.cancel()
         entityStatusTask = nil
-        await songCache.removeAll()
+        await songFiles.removeAll()
         library.erase()
         songCacheUsed = nil
         await events.finishSignals()

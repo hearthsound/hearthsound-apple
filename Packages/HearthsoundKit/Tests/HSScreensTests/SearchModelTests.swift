@@ -49,7 +49,7 @@ private func makeSearch(_ harness: ScreensHarness) -> SearchModel {
         canAcquire: account.canAcquire,
         mediaDirectory: MediaDirectory(accountID: "search", cachesDirectory: harness.cachesDirectory),
         library: library,
-        songCache: SongCache(accountID: "search", cachesDirectory: harness.cachesDirectory, library: library),
+        songFiles: SongFiles(accountID: "search", cachesDirectory: harness.cachesDirectory, supportDirectory: harness.supportDirectory, library: library),
         http: harness.client,
         clock: harness.clock
     )

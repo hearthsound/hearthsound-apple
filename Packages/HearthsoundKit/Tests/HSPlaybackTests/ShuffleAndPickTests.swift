@@ -183,7 +183,7 @@ struct ShuffleAndPickTests {
             canAcquire: true,
             mediaDirectory: MediaDirectory(accountID: "second", cachesDirectory: harness.directory),
             library: library,
-            songCache: SongCache(accountID: "second", cachesDirectory: harness.directory, library: library),
+            songFiles: SongFiles(accountID: "second", cachesDirectory: harness.directory, supportDirectory: harness.directory, library: library),
             http: harness.client,
             clock: harness.clock
         )

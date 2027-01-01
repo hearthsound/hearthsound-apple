@@ -227,10 +227,10 @@ struct SessionTests {
             notice.set(value)
         }
 
-        try FileManager.default.createDirectory(at: session.songCache.directory, withIntermediateDirectories: true)
-        let kept = session.songCache.directory.appendingPathComponent("kept-1")
+        try FileManager.default.createDirectory(at: session.songFiles.directory, withIntermediateDirectories: true)
+        let kept = session.songFiles.directory.appendingPathComponent("kept-1")
         try Data(count: 100).write(to: kept)
-        await session.songCache.keep(
+        await session.songFiles.keep(
             linkedFile: kept,
             songID: "tr_1",
             file: StoredFile(contentType: "audio/flac", suffix: "flac", size: 100, duration: 30)
@@ -245,7 +245,7 @@ struct SessionTests {
         let remaining = await harness.accountStore.accounts
         #expect(remaining.isEmpty)
         #expect(!FileManager.default.fileExists(atPath: media.url.path))
-        #expect(!FileManager.default.fileExists(atPath: session.songCache.directory.path), "kept songs were left behind")
+        #expect(!FileManager.default.fileExists(atPath: session.songFiles.directory.path), "kept songs were left behind")
     }
 
     /// Checks a successful sign-out has no notice.

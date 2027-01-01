@@ -1412,7 +1412,7 @@ struct PlaybackControllerTests {
             canAcquire: true,
             mediaDirectory: mediaDirectory,
             library: library,
-            songCache: SongCache(accountID: "second", cachesDirectory: harness.directory, library: library),
+            songFiles: SongFiles(accountID: "second", cachesDirectory: harness.directory, supportDirectory: harness.directory, library: library),
             http: harness.client,
             clock: harness.clock
         )
@@ -1987,7 +1987,7 @@ struct PlaybackControllerTests {
         #expect(row.byteCount == Int64(audio.count))
         #expect(!row.isTranscode)
         #expect(row.file.suffix == "flac")
-        #expect(FileManager.default.fileExists(atPath: harness.songCache.directory.appendingPathComponent(row.fileName).path))
+        #expect(FileManager.default.fileExists(atPath: harness.songFiles.directory.appendingPathComponent(row.fileName).path))
     }
 
     /// A download that never finished is not kept.
@@ -2043,11 +2043,11 @@ struct PlaybackControllerTests {
         file: StoredFile? = nil,
         isTranscode: Bool = false
     ) async throws -> URL {
-        try FileManager.default.createDirectory(at: harness.songCache.directory, withIntermediateDirectories: true)
-        let url = harness.songCache.directory.appendingPathComponent(UUID().uuidString.lowercased())
+        try FileManager.default.createDirectory(at: harness.songFiles.directory, withIntermediateDirectories: true)
+        let url = harness.songFiles.directory.appendingPathComponent(UUID().uuidString.lowercased())
         try Data(count: 4096).write(to: url)
         let stored = file ?? StoredFile(contentType: "audio/flac", suffix: "flac", size: 12345, duration: 120)
-        await harness.songCache.keep(linkedFile: url, songID: songID, file: stored, isTranscode: isTranscode)
+        await harness.songFiles.keep(linkedFile: url, songID: songID, file: stored, isTranscode: isTranscode)
         return url
     }
 

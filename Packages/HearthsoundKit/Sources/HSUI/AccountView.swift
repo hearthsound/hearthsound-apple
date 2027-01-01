@@ -57,7 +57,7 @@ struct AccountView: View {
                             }
                         )
                     ) {
-                        ForEach(SongCache.limits, id: \.self) { limit in
+                        ForEach(SongFiles.limits, id: \.self) { limit in
                             Text(Self.limitLabel(limit), bundle: #bundle).tag(limit)
                         }
                     } label: {
