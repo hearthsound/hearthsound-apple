@@ -931,9 +931,34 @@ package final class SessionModel {
     ///   - destination: Where they land.
     package func moveAddresses(fromOffsets source: IndexSet, toOffset destination: Int) async {
         var updated = account
-        updated.addresses.move(fromOffsets: source, toOffset: destination)
+        updated.addresses = Self.reordered(updated.addresses, moving: source, to: destination)
         await saveAccount(updated)
         await chooseActiveAddress()
+    }
+
+    /// Moves the rows at the given offsets to a new position.
+    ///
+    /// - Parameters:
+    ///   - items: The list to reorder.
+    ///   - source: The moved rows.
+    ///   - destination: Where they land, counted before the move as in a list editor.
+    /// - Returns: The reordered list.
+    private static func reordered<Element>(
+        _ items: [Element],
+        moving source: IndexSet,
+        to destination: Int
+    ) -> [Element] {
+        let moved = source.sorted().filter { items.indices.contains($0) }
+        guard !moved.isEmpty else { return items }
+        let adjusted = destination - moved.filter { $0 < destination }.count
+        let picked = moved.map { items[$0] }
+        var remaining = items
+        for index in moved.reversed() {
+            remaining.remove(at: index)
+        }
+        let place = min(max(adjusted, 0), remaining.count)
+        remaining.insert(contentsOf: picked, at: place)
+        return remaining
     }
 
     /// Deletes one address, keeping at least one, then switches to the first address that answers.
