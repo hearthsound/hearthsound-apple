@@ -233,6 +233,8 @@ public final class PlaybackController: MediaCommandHandling {
     package var onQueueMoved: ((_ current: Song?, _ next: Song?) -> Void)?
     /// Called when the server rejects the API key during playback work.
     package var onUnauthorized: (() -> Void)?
+    /// Whether a song is wanted for download, so its acquisition must not be abandoned when playback skips it.
+    package var isWantedDownload: (String) -> Bool = { _ in false }
     /// Called when a picked queue starts, with where it came from.
     package var onPicked: ((PlaySource) -> Void)?
     /// Loads artwork bytes for a song id and pixel size.
@@ -3388,6 +3390,7 @@ public final class PlaybackController: MediaCommandHandling {
     /// song, the next song or the waiting pick's song.
     private func abandonAcquisition(_ acquisitionID: String, songID: String) {
         guard !acquisitionID.isEmpty else { return }
+        guard !isWantedDownload(songID) else { return }
         let currentID = queue.current?.id
         let nextID: String? = {
             guard let index = queue.currentIndex, queue.entries.indices.contains(index) else { return nil }

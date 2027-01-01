@@ -104,6 +104,43 @@ extension LibraryStore {
         }
     }
 
+    /// Adds one song to a source, storing its row and skipping it when the source already holds it.
+    ///
+    /// - Parameters:
+    ///   - key: The source's key.
+    ///   - song: The song to add.
+    /// - Throws: `HSError.cancelled` when the store is closed, or a database error.
+    package func addDownloadSong(key: String, song: Song) async throws {
+        try requireOpen()
+        try await writer.write { db in
+            let encoder = JSONEncoder()
+            let upsert = try Self.upsertStatement(db, keepsDetails: true)
+            try Self.upsertSong(song, using: upsert, encoder: encoder)
+            try db.execute(
+                sql: """
+                    INSERT INTO downloadSource (key, addedAt, checkedAt) VALUES (?, ?, NULL)
+                    ON CONFLICT(key) DO NOTHING
+                    """,
+                arguments: [key, Self.milliseconds(Date())]
+            )
+            let exists = try Int.fetchOne(
+                db,
+                sql: "SELECT COUNT(*) FROM downloadSourceSong WHERE key = ? AND songID = ?",
+                arguments: [key, song.id]
+            ) ?? 0
+            guard exists == 0 else { return }
+            let position = try Int.fetchOne(
+                db,
+                sql: "SELECT COALESCE(MAX(position), -1) + 1 FROM downloadSourceSong WHERE key = ?",
+                arguments: [key]
+            ) ?? 0
+            try db.execute(
+                sql: "INSERT INTO downloadSourceSong (key, position, songID) VALUES (?, ?, ?)",
+                arguments: [key, position, song.id]
+            )
+        }
+    }
+
     /// Replaces the song ids of one source.
     ///
     /// - Parameters:

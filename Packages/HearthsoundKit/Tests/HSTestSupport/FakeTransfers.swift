@@ -7,17 +7,14 @@ import HSTransport
 /// A download transfer runner for tests and previews.
 package final class FakeTransfers: DownloadTransferring, @unchecked Sendable {
     private let lock = NSLock()
-    private let stream: AsyncStream<TransferEvent>
-    private let continuation: AsyncStream<TransferEvent>.Continuation
+    private var continuations: [UUID: AsyncStream<TransferEvent>.Continuation] = [:]
     private var startRecords: [(URLRequest, TransferJob)] = []
     private var cancelRecords: [Set<String>] = []
     private var runningJobs: [TransferJob] = []
     private var isInvalidated = false
 
-    /// Creates a fake with an empty event stream.
-    package init() {
-        (stream, continuation) = AsyncStream.makeStream(of: TransferEvent.self)
-    }
+    /// Creates a fake with no listeners yet.
+    package init() {}
 
     /// The requests started, with their jobs.
     package var starts: [(URLRequest, TransferJob)] {
@@ -40,9 +37,16 @@ package final class FakeTransfers: DownloadTransferring, @unchecked Sendable {
         set { lock.withLock { runningJobs = newValue } }
     }
 
-    /// A stream of the events emitted with `emit`.
+    /// A stream of the events emitted with `emit`; every call has its own listener.
     package func events() -> AsyncStream<TransferEvent> {
-        stream
+        AsyncStream { continuation in
+            let id = UUID()
+            lock.withLock { continuations[id] = continuation }
+            continuation.onTermination = { [weak self] _ in
+                guard let self else { return }
+                self.lock.withLock { self.continuations.removeValue(forKey: id) }
+            }
+        }
     }
 
     /// Records a started transfer and adds it to the running jobs.
@@ -74,8 +78,11 @@ package final class FakeTransfers: DownloadTransferring, @unchecked Sendable {
         }
     }
 
-    /// Emits one event to the manager.
+    /// Emits one event to every listener.
     package func emit(_ event: TransferEvent) {
-        continuation.yield(event)
+        let listeners = lock.withLock { Array(continuations.values) }
+        for listener in listeners {
+            listener.yield(event)
+        }
     }
 }
