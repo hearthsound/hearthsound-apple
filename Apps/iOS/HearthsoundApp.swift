@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 // HearthsoundApp: the iOS app entry point.
+import HSScreens
 import SwiftUI
 
 /// The Hearthsound iOS application.
@@ -14,6 +15,9 @@ struct HearthsoundApp: App {
             identifier.hasPrefix("app.hearthsound.downloads.")
         })) { _ in
             await AppRuntime.shared.model.finishTransfers()
+        }
+        .backgroundTask(.appRefresh(AppModel.refreshTaskIdentifier)) {
+            await AppRuntime.shared.model.refreshDownloads()
         }
     }
 }

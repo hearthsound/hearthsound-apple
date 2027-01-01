@@ -275,6 +275,47 @@ package final class LibrarySync {
         }
     }
 
+    /// Reads the playlist list, the songs of the changed wanted playlists and Liked Songs, for a
+    /// background refresh.
+    ///
+    /// - Parameters:
+    ///   - playlists: The ids of the playlists that are download sources.
+    ///   - liked: Whether Liked Songs is a download source.
+    /// - Returns: The error that stopped the run, or nil when it finished or stopped early.
+    package func refreshForDownloads(playlists: Set<String>, liked: Bool) async -> HSError? {
+        guard !isStopped else { return nil }
+        let playlistResult = await refreshPlaylists()
+        if case .failure(let failure) = playlistResult, stops(failure) { return failure }
+        let latest = (try? playlistResult.get()) ?? []
+        let stale = latest.filter { playlist in
+            playlists.contains(playlist.id)
+                && (store.revision(of: .playlist(playlist.id)) != playlist.changed || playlist.changed.isEmpty)
+        }
+        var index = 0
+        while index < stale.count {
+            let batch = Array(stale[index..<min(index + 3, stale.count)])
+            let results = await withTaskGroup(of: HSError?.self) { group -> [HSError?] in
+                for playlist in batch {
+                    group.addTask { [weak self] in
+                        guard let self else { return nil }
+                        return await self.refreshSongs(.playlist(playlist.id), revision: playlist.changed)
+                    }
+                }
+                var collected: [HSError?] = []
+                for await result in group {
+                    collected.append(result)
+                }
+                return collected
+            }
+            if let error = results.compactMap({ $0 }).first(where: stops) { return error }
+            index += batch.count
+        }
+        if liked {
+            return await refreshSongs(.liked, revision: nil)
+        }
+        return nil
+    }
+
     /// Refreshes the whole library, one run at a time.
     ///
     /// The order is recent items, playlists, the changed playlists' songs,

@@ -26,6 +26,9 @@ public final class AppModel {
         case failed
     }
 
+    /// The identifier of the background app refresh task.
+    public static let refreshTaskIdentifier = "app.hearthsound.Hearthsound.refresh"
+
     /// The current state.
     package private(set) var state: State = .launching
 
@@ -89,11 +92,13 @@ public final class AppModel {
         forwardActive()
     }
 
-    /// The phone scene entered the background.
+    /// The phone scene entered the background, and submits the next background refresh when
+    /// downloads have work a refresh can change.
     public func sceneEnteredBackground() {
         isPhoneActive = false
         guard !isCarConnected else { return }
         forwardBackground()
+        scheduleRefreshIfNeeded()
     }
 
     /// A car connected and its screen became available.
@@ -126,6 +131,24 @@ public final class AppModel {
         if case .signedIn(let session) = state {
             session.sceneEnteredBackground()
         }
+    }
+
+    /// Handles a background app refresh: loads the account, refreshes downloads, hands over
+    /// transfers and submits the next refresh.
+    public func refreshDownloads() async {
+        start()
+        await loadTask?.value
+        if case .signedIn(let session) = state {
+            await session.refreshDownloads()
+        }
+        scheduleRefreshIfNeeded()
+    }
+
+    /// Submits the next background refresh when downloads have a source a refresh can re-read or
+    /// a song being fetched.
+    private func scheduleRefreshIfNeeded() {
+        guard case .signedIn(let session) = state, session.downloads.needsBackgroundRefresh else { return }
+        dependencies.scheduleRefresh()
     }
 
     /// Handles a background download session launch: loads the app and waits until its transfers settle.

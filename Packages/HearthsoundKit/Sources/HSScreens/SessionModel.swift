@@ -394,6 +394,21 @@ package final class SessionModel {
         downloads.launch()
     }
 
+    /// Background refresh: reads the playlist list, the changed wanted playlists and Liked Songs,
+    /// checks the songs being fetched, then hands over whatever can be transferred.
+    package func refreshDownloads() async {
+        await downloads.waitUntilReconciled()
+        let playlistIDs = Set(downloads.sources.keys.compactMap { source -> String? in
+            if case .playlist(let id) = source { return id }
+            return nil
+        })
+        let liked = downloads.sources[.liked] != nil
+        if !playlistIDs.isEmpty || liked {
+            _ = await sync.refreshForDownloads(playlists: playlistIDs, liked: liked)
+        }
+        await downloads.refreshNow()
+    }
+
     /// Whether the Fetches row is shown in Library: a build that can fetch, for an account that may or sees
     /// everyone's fetches.
     package var showsFetches: Bool {

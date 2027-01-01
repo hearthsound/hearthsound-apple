@@ -26,6 +26,8 @@ public struct AppDependencies {
     public let isLocalNetworkDenied: @Sendable (String, Int) async -> Bool
     /// Emits whenever the network path changes.
     public let networkChanges: AsyncStream<NetworkPath>
+    /// Submits the next background app refresh. The app passes the system scheduler; tests leave it empty.
+    public let scheduleRefresh: @MainActor () -> Void
     /// Creates the download transfers for one account and downloads folder.
     package var makeTransfers: @Sendable (_ accountID: String, _ directory: URL, _ trustPolicy: TrustPolicy) -> any DownloadTransferring = {
         accountID,
@@ -50,6 +52,7 @@ public struct AppDependencies {
     ///   - keyName: The name given to this device's API keys.
     ///   - isLocalNetworkDenied: Reports whether the local network permission was denied.
     ///   - networkChanges: A stream that emits when the network path changes.
+    ///   - scheduleRefresh: Submits the next background app refresh.
     public init(
         engine: any AudioEngine,
         session: any AudioSessionControlling,
@@ -59,7 +62,8 @@ public struct AppDependencies {
         cachesDirectory: URL,
         keyName: String,
         isLocalNetworkDenied: @escaping @Sendable (String, Int) async -> Bool,
-        networkChanges: AsyncStream<NetworkPath>
+        networkChanges: AsyncStream<NetworkPath>,
+        scheduleRefresh: @escaping @MainActor () -> Void = {}
     ) {
         self.engine = engine
         self.session = session
@@ -70,5 +74,6 @@ public struct AppDependencies {
         self.keyName = keyName
         self.isLocalNetworkDenied = isLocalNetworkDenied
         self.networkChanges = networkChanges
+        self.scheduleRefresh = scheduleRefresh
     }
 }

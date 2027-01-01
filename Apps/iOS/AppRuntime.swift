@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 // AppRuntime: builds the app's system services, dependencies and app model.
+import BackgroundTasks
 import Foundation
 import HSAudioEngine
 import HSModel
@@ -59,7 +60,12 @@ final class AppRuntime {
             isLocalNetworkDenied: { host, port in
                 await check.isLocalNetworkDenied(host: host, port: port)
             },
-            networkChanges: monitor.changes
+            networkChanges: monitor.changes,
+            scheduleRefresh: {
+                let request = BGAppRefreshTaskRequest(identifier: AppModel.refreshTaskIdentifier)
+                request.earliestBeginDate = Date(timeIntervalSinceNow: 3600)
+                try? BGTaskScheduler.shared.submit(request)
+            }
         )
         self.dependencies = dependencies
         self.model = AppModel(dependencies: dependencies)
