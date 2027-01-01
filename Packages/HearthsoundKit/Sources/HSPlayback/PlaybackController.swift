@@ -163,6 +163,7 @@ public final class PlaybackController: MediaCommandHandling {
     private enum RecoveryTarget {
         case current
         case growingFromStart
+        case growingCheck
         case lookup
     }
 
@@ -1384,6 +1385,7 @@ public final class PlaybackController: MediaCommandHandling {
         pendingAcquisition.updateRest(updated)
         reporter.updateRest(updated)
         queueKeeper.updateRest(updated)
+        refusedEntryID = nil
         withdrawPrepared()
         feeder.cancel()
         maintainStation()
@@ -1975,6 +1977,8 @@ public final class PlaybackController: MediaCommandHandling {
         switch result {
         case .failure(let error):
             if error == .unauthorized {
+                // The key is being replaced: the station is asked again on the new connection.
+                if isConnectionChanging { return }
                 onUnauthorized?()
             }
             autoplayFailedFor = entryID
@@ -2048,6 +2052,8 @@ public final class PlaybackController: MediaCommandHandling {
                 return
             }
             if error == .unauthorized {
+                // The key is being replaced: the station is asked again on the new connection.
+                if isConnectionChanging { return }
                 onUnauthorized?()
             }
             stationProblem = error
@@ -3238,6 +3244,10 @@ public final class PlaybackController: MediaCommandHandling {
             storedRecovery = (error, expected, target)
             return
         }
+        if target == .growingCheck {
+            checkStoredAfterGrowingFailure(error: error, token: expected)
+            return
+        }
         if streamRetryAttempts >= 2 {
             finalFailure(token: expected, .playback(error))
             return
@@ -3260,6 +3270,8 @@ public final class PlaybackController: MediaCommandHandling {
                 await self.reloadAtCurrentPosition(token: expected)
             case .growingFromStart:
                 await self.loadGrowing(token: expected)
+            case .growingCheck:
+                break
             case .lookup:
                 self.setPhase(.resolving)
                 await self.resolve(song: song, token: expected)
@@ -3480,6 +3492,20 @@ public final class PlaybackController: MediaCommandHandling {
     /// Skips an automatically reached song when it may be, then fails for good.
     private func finalFailure(token expected: Int, _ failure: PlaybackFailure) {
         guard isCurrent(expected) else { return }
+        if failure == .playback(.unauthorized), isConnectionChanging {
+            // The key is being replaced: keep the place and try again once the new connection is in place.
+            let target: RecoveryTarget
+            switch currentDelivery {
+            case nil:
+                target = .lookup
+            case .growing:
+                target = .growingCheck
+            case .raw, .transcode:
+                target = .current
+            }
+            storedRecovery = (.unauthorized, expected, target)
+            return
+        }
         if origin == .advanced, skippedCount < 3, hasNext, isPlayRequested,
            failure != .playback(.unauthorized) {
             skippedCount += 1

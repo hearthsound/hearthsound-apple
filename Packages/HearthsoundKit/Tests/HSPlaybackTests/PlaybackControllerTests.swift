@@ -977,6 +977,90 @@ struct PlaybackControllerTests {
         #expect(harness.engine.loadRecords.last?.item.contentType == "audio/flac")
     }
 
+    /// Checks a stored song whose stream is refused while the key changes goes on with the new connection at its position.
+    @MainActor
+    @Test func storedSongSurvivesRefusalWhileConnectionChanges() async throws {
+        let harness = try PlaybackHarness { request in
+            if request.path.hasSuffix("/rest/getSong") {
+                return songResponse(id: "tr_1", contentType: "audio/flac", suffix: "flac", duration: 120)
+            }
+            if request.path.hasSuffix("/rest/stream") {
+                return audioResponse()
+            }
+            return envelope("")
+        }
+        defer { harness.shutdown() }
+        let song = Song(id: "tr_1", title: "Stored", artists: [], duration: 120, availability: .local)
+        harness.controller.play([song], startingAt: 0)
+        await poll { harness.engine.loadRecords.count == 1 }
+        let first = try #require(harness.engine.loadRecords.first)
+        harness.engine.emit(.playing, token: first.item.token)
+        await poll { harness.controller.phase == .playing }
+        harness.engine.emit(.position(30, received: nil), token: first.item.token)
+        await poll { harness.controller.position == 30 }
+
+        harness.controller.isConnectionChanging = true
+        harness.engine.emit(.failed(.unauthorized), token: first.item.token)
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(harness.controller.phase == .playing, "the refusal stopped playback during the change")
+
+        let connection = ServerConnection(address: harness.server.baseURL, apiKey: "hs_new_key", clientName: "c")
+        harness.controller.updateConnection(connection)
+        harness.controller.isConnectionChanging = false
+        await waitForDeadline(harness.clock, after: 0.5)
+        harness.clock.advance(by: .seconds(0.51))
+        await poll { harness.engine.loadRecords.count == 2 }
+        let second = try #require(harness.engine.loadRecords.last)
+        #expect(second.position == 30)
+        #expect(second.item.contentType == "audio/flac")
+    }
+
+    /// Checks a growing stream refused while the key changes takes the stored file it now has at its position.
+    @MainActor
+    @Test func growingStreamSurvivesRefusalWhileConnectionChanges() async throws {
+        let stored = Locked(false)
+        let harness = try PlaybackHarness { request in
+            if request.path.hasSuffix("/rest/getSong") {
+                return stored.get()
+                    ? songResponse(id: "tr_1", contentType: "audio/flac", suffix: "flac")
+                    : songResponse(id: "tr_1", contentType: "", suffix: "")
+            }
+            if request.path.hasSuffix("/rest/hsAcquire") {
+                return acquireResponse([
+                    #"{"id":"ac_g","targetId":"tr_1","state":"downloading","progressive":true}"#,
+                ])
+            }
+            if request.path.hasSuffix("/rest/stream") {
+                return audioResponse()
+            }
+            return envelope("")
+        }
+        defer { harness.shutdown() }
+        let song = Song(id: "tr_1", title: "Growing", artists: [], duration: 180, availability: .acquiring)
+        harness.controller.play([song], startingAt: 0)
+        await poll { harness.engine.loadRecords.count == 1 }
+        let first = try #require(harness.engine.loadRecords.first)
+        harness.engine.emit(.playing, token: first.item.token)
+        await poll { harness.controller.phase == .playing }
+        harness.engine.emit(.position(20, received: 40), token: first.item.token)
+        await poll { harness.controller.position == 20 }
+
+        harness.controller.isConnectionChanging = true
+        harness.engine.emit(.failed(.unauthorized), token: first.item.token)
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(harness.controller.phase == .playing, "the refusal stopped playback during the change")
+
+        stored.set(true)
+        let connection = ServerConnection(address: harness.server.baseURL, apiKey: "hs_new_key", clientName: "c")
+        harness.controller.updateConnection(connection)
+        harness.controller.isConnectionChanging = false
+        await poll { harness.engine.loadRecords.count == 2 }
+        let second = try #require(harness.engine.loadRecords.last)
+        #expect(second.item.contentType == "audio/flac")
+        #expect(second.position == 20)
+        #expect(harness.controller.position == 20)
+    }
+
     /// Checks media services reset recreates the engine and reloads the current position.
     @MainActor
     @Test func servicesResetReloadsPlayback() async throws {

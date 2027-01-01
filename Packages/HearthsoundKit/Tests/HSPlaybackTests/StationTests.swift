@@ -235,6 +235,47 @@ struct StationTests {
         #expect(harness.controller.phase != .findingSongs)
     }
 
+    /// A refill refused while the connection changes keeps waiting, and the new connection plays the songs it asks for.
+    @MainActor
+    @Test func refillRefusedWhileConnectionChangesContinues() async throws {
+        let stub = StationStub()
+        let startIDs = (1...5).map { "tr_s\($0)" }
+        let firstBatch = (1...5).map { "tr_b\($0)" }
+        stub.plan.update { plan in
+            plan.startReply = radioStart(items: startIDs.map { queueItemJSON($0) })
+            plan.batches = [radioBatch(firstBatch.map { queueItemJSON($0) })]
+        }
+        let harness = try PlaybackHarness(handler: stub.handler)
+        defer { harness.shutdown() }
+
+        _ = await harness.controller.startStation(.track("tr_1"))
+        await poll { harness.controller.queue.entries.count == 10 }
+        let last = try #require(harness.controller.queue.entries.last)
+        stub.plan.update { plan in
+            plan.batches = [problem(401, "unauthenticated"), problem(401, "unauthenticated")]
+        }
+        harness.controller.isConnectionChanging = true
+        harness.controller.jump(to: last.id)
+        await poll { harness.engine.loadRecords.count == 2 }
+        harness.controller.next()
+        await poll { harness.controller.phase == .findingSongs }
+        await poll { stub.trackBodies.get().count >= 3 }
+        try? await Task.sleep(for: .milliseconds(80))
+        #expect(harness.controller.phase == .findingSongs)
+        #expect(harness.controller.stationProblem == nil)
+        #expect(harness.controller.stationNote == .finding)
+
+        stub.plan.update { plan in
+            plan.batches = [radioBatch([queueItemJSON("tr_n1")])]
+        }
+        let connection = ServerConnection(address: harness.server.baseURL, apiKey: "hs_new_key", clientName: "c")
+        harness.controller.updateConnection(connection)
+        harness.controller.isConnectionChanging = false
+        await poll { harness.controller.queue.current?.id == "tr_n1" }
+        await poll { harness.engine.loadRecords.count == 3 }
+        #expect(harness.controller.phase != .findingSongs)
+    }
+
     /// Pausing while waiting keeps the late song paused.
     @MainActor
     @Test func pausingWhileWaitingStaysPaused() async throws {
