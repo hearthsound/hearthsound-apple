@@ -1327,7 +1327,7 @@ struct PlaybackControllerTests {
             return false
         }
         harness.controller.play(songs, startingAt: 2)
-        await poll { harness.server.requests.contains { $0.path.hasSuffix("/rest/hsAbandonAcquisition") } }
+        await poll { abandonIDs.get() == ["ac_tr_a"] }
         let paths = harness.server.requests.map(\.path)
         #expect(abandonIDs.get() == ["ac_tr_a"], "paths: \(paths)")
         await poll { harness.engine.loadRecords.count == 1 }

@@ -1043,10 +1043,14 @@ package final class DownloadManager {
         isRecovering = true
         await recoverDownloads()
         isRecovering = false
-        guard recoveryAgain else { return }
-        recoveryAgain = false
-        if needsRecovery && !hasRecovered && !isStopped {
-            await recoverOnce()
+        if recoveryAgain {
+            recoveryAgain = false
+            if needsRecovery && !hasRecovered && !isStopped {
+                await recoverOnce()
+            }
+        }
+        if !isStopped, hasRecovered {
+            requestReconcile()
         }
     }
 
