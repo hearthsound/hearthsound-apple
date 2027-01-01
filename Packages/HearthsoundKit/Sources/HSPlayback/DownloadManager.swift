@@ -794,9 +794,9 @@ package final class DownloadManager {
     ///
     /// - Parameter ids: The songs to request, in order.
     private func requestAcquisitions(ids: [String]) async {
-        guard canAcquire, AcquisitionService.isAvailable, !isStopped, !ids.isEmpty else { return }
+        guard canAcquire, AcquisitionService.isAvailable, !isStopped, !isPaused, !ids.isEmpty else { return }
         var pending = ids
-        while !isStopped {
+        while !isStopped, !isPaused {
             let wanted = pending.filter { isWanted($0) && !done.contains($0) }
             guard !wanted.isEmpty else { return }
             let retried = wanted.filter { retriedIDs.contains($0) }
@@ -850,7 +850,7 @@ package final class DownloadManager {
                 }
                 return
             }
-            guard !isStopped else { return }
+            guard !isStopped, !isPaused else { return }
             for id in chunk {
                 acquireRequests[id, default: 0] += 1
             }
@@ -931,7 +931,7 @@ package final class DownloadManager {
         if let readList, !staleAlbums.isEmpty {
             let read = readList
             var index = 0
-            while index < staleAlbums.count && !isStopped {
+            while index < staleAlbums.count, !isStopped, !isPaused {
                 let chunk = Array(staleAlbums[index..<min(index + 4, staleAlbums.count)])
                 index += chunk.count
                 let unreachable = await withTaskGroup(of: HSError?.self, returning: Bool.self) { group in
@@ -950,13 +950,13 @@ package final class DownloadManager {
                 if unreachable { return }
             }
         }
-        guard !isStopped,
+        guard !isStopped, !isPaused,
               let songsRow = rows.first(where: { $0.key == DownloadSource.songs.key }),
               !songsRow.songIDs.isEmpty
         else { return }
         var lookups: [String: StoredFile] = [:]
         var index = 0
-        while index < songsRow.songIDs.count && !isStopped {
+        while index < songsRow.songIDs.count, !isStopped, !isPaused {
             let chunk = Array(songsRow.songIDs[index..<min(index + 4, songsRow.songIDs.count)])
             index += chunk.count
             let unreachable = await withTaskGroup(of: (String, SongLookup??, HSError?).self, returning: Bool.self) { group in
@@ -988,7 +988,8 @@ package final class DownloadManager {
             if unreachable { return }
         }
         for id in songsRow.songIDs {
-            guard !isStopped, let file = lookups[id] else { continue }
+            guard !isStopped, !isPaused else { return }
+            guard let file = lookups[id] else { continue }
             await applyStoredFile(file, to: id)
         }
     }
@@ -1102,9 +1103,9 @@ package final class DownloadManager {
         await waitUntilReconciled()
     }
 
-    /// Cancels the running transfers and starts none until `resume()`.
+    /// Cancels the running transfers and starts no transfer, lookup or fetch until `resume()`.
     ///
-    /// Called while the account's key changes: many transfers are handed to the system at once, and
+    /// Called while the account's key changes: many transfers and lookups would go out at once, and
     /// each would be refused within milliseconds with the old key.
     package func pause() async {
         guard !isPaused else { return }
@@ -1595,7 +1596,7 @@ package final class DownloadManager {
             var networkWait: DownloadWait?
             let needed = Set(needLookup)
             for (source, ids) in map where source != .songs {
-                if networkWait != nil { break }
+                if networkWait != nil || isStopped || isPaused { break }
                 let waitingIDs = ids.filter {
                     needed.contains($0) && lookups[$0] == nil && !missing.contains($0) && !gone.contains($0)
                         && !lookupFailed.contains($0)
@@ -1610,21 +1611,26 @@ package final class DownloadManager {
                         }
                     }
                 } catch let error as HSError {
-                    // A list the server no longer has falls back to one lookup per song.
-                    if error == .unauthorized { onUnauthorized?() }
+                    // A refused key ends the pass; a list the server no longer has falls back to one
+                    // lookup per song.
+                    if error == .unauthorized {
+                        onUnauthorized?()
+                        return
+                    }
                     if Self.isUnreachable(error) {
                         networkWait = error == .offline ? .connection : .server
                     }
                 } catch {
                     networkWait = .server
                 }
-                guard !isStopped else { return }
+                guard !isStopped, !isPaused else { return }
             }
             let remaining = needLookup.filter {
                 lookups[$0] == nil && !missing.contains($0) && !gone.contains($0) && !lookupFailed.contains($0)
             }
             var index = 0
-            while index < remaining.count, networkWait == nil, !isStopped {
+            var refusedLookup = false
+            while index < remaining.count, networkWait == nil, !isStopped, !isPaused {
                 let chunk = Array(remaining[index..<min(index + 4, remaining.count)])
                 index += chunk.count
                 let stop = await withTaskGroup(of: (String, SongLookup??, HSError?).self, returning: Bool.self) { group in
@@ -1653,8 +1659,11 @@ package final class DownloadManager {
                             gone.insert(id)
                         default:
                             if let error {
-                                if error == .unauthorized { onUnauthorized?() }
-                                if error == .notFound {
+                                if error == .unauthorized {
+                                    onUnauthorized?()
+                                    refusedLookup = true
+                                    group.cancelAll()
+                                } else if error == .notFound {
                                     gone.insert(id)
                                 } else if Self.isUnreachable(error) {
                                     lookupFailed.insert(id)
@@ -1674,8 +1683,10 @@ package final class DownloadManager {
                     }
                     return false
                 }
+                if refusedLookup { return }
                 if stop { break }
             }
+            guard !isStopped, !isPaused else { return }
             let usedBytes: Int64
             do {
                 usedBytes = try library.downloadBytes()
@@ -1737,7 +1748,7 @@ package final class DownloadManager {
                     items[id] = DownloadItem(state: .waiting(networkPath.isSatisfied ? .server : .connection))
                 }
             }
-            if !toAcquire.isEmpty, !isStopped {
+            if !toAcquire.isEmpty, !isStopped, !isPaused {
                 await requestAcquisitions(ids: toAcquire)
             }
         }
@@ -1813,7 +1824,7 @@ package final class DownloadManager {
         let directory = files.downloadsDirectory
         let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
         for name in names {
-            guard !isStopped else { return }
+            guard !isStopped, !isPaused else { return }
             let url = directory.appendingPathComponent(name)
             guard let parsed = Self.parseDownloadName(name) else {
                 try? FileManager.default.removeItem(at: url)
@@ -1821,7 +1832,7 @@ package final class DownloadManager {
             }
             do {
                 let lookup = try await rest.song(id: parsed.songID)
-                guard !isStopped else { return }
+                guard !isStopped, !isPaused else { return }
                 guard let lookup, let file = lookup.file else {
                     try? FileManager.default.removeItem(at: url)
                     continue

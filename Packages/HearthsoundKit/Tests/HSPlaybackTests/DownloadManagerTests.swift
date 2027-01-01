@@ -480,6 +480,60 @@ struct DownloadManagerTests {
         await harness.shutdown()
     }
 
+    /// A refused key in the source list ends the pass: no lookup per song goes out afterwards.
+    @Test func refusedKeyEndsTheLookupPass() async throws {
+        let harness = try DownloadHarness(canAcquire: false, handler: { request in
+            if request.path == "/rest/getStarred2" {
+                return StubResponse.data(
+                    Data("""
+                        {"subsonic-response":{"status":"failed","error":{"code":40,"message":"Wrong username or password"}}}
+                        """.utf8),
+                    status: 200,
+                    headers: ["Content-Type": "application/json"]
+                )
+            }
+            if request.path == "/rest/getSong" {
+                return songAnswer(id: requestID(request) ?? "")
+            }
+            return StubResponse.data(Data(), status: 404)
+        })
+        harness.manager.add(.liked, songs: [song("tr_1"), song("tr_2")])
+        await poll { harness.server.requests.contains { $0.path == "/rest/getStarred2" } }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(harness.server.requests.map(\.path) == ["/rest/getStarred2"])
+        #expect(harness.transfers.starts.isEmpty)
+        await harness.shutdown()
+    }
+
+    /// Pausing during a source lookup starts no lookup per song and no transfer.
+    @Test func pauseDuringSourceLookupStartsNothing() async throws {
+        let gate = DispatchSemaphore(value: 0)
+        let harness = try DownloadHarness(handler: { request in
+            if request.path == "/rest/getStarred2" {
+                gate.wait()
+                return StubResponse.data(
+                    Data("""
+                        {"subsonic-response":{"status":"ok","starred2":{"song":[]}}}
+                        """.utf8),
+                    status: 200,
+                    headers: ["Content-Type": "application/json"]
+                )
+            }
+            if request.path == "/rest/getSong" {
+                return songAnswer(id: requestID(request) ?? "")
+            }
+            return StubResponse.data(Data(), status: 404)
+        })
+        harness.manager.add(.liked, songs: [song("tr_1"), song("tr_2")])
+        await poll { harness.server.requests.contains { $0.path == "/rest/getStarred2" } }
+        await harness.manager.pause()
+        gate.signal()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(harness.server.requests.map(\.path) == ["/rest/getStarred2"])
+        #expect(harness.transfers.starts.isEmpty)
+        await harness.shutdown()
+    }
+
     /// A network path that blocks cellular stops a running transfer and resumes it when the path allows.
     @Test func networkBlocksRunningTransfer() async throws {
         let harness = try DownloadHarness(handler: songStub())
