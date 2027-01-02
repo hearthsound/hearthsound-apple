@@ -90,7 +90,7 @@ struct ConnectView: View {
             }
         }
         .formActions {
-            AccentButton(
+            BusyButton(
                 Text("Connect", bundle: #bundle),
                 isBusy: model.phase == .probing
             ) {
@@ -258,7 +258,7 @@ struct CertificateSheet: View {
                 }
             }
             .formActions {
-                AccentButton(Text("Trust", bundle: #bundle)) {
+                BusyButton(Text("Trust", bundle: #bundle)) {
                     onTrust()
                 }
                 .primaryPill()

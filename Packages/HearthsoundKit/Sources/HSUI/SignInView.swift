@@ -92,7 +92,7 @@ struct SignInView: View {
             }
         }
         .formActions {
-            AccentButton(
+            BusyButton(
                 Text("Sign In", bundle: #bundle),
                 isBusy: model.isSubmitting
             ) {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // AddressesView: the server's addresses, in the order the app tries them, with the add sheet.
 import Foundation
+import HSDesign
 import HSModel
 import HSScreens
 import SwiftUI
@@ -106,15 +107,12 @@ struct AddAddressSheet: View {
                     }
                 }
                 Section {
-                    Button {
+                    BusyButton(
+                        Text("Add", bundle: #bundle),
+                        isBusy: model.phase == .probing,
+                        style: .plain
+                    ) {
                         model.probe()
-                    } label: {
-                        HStack(spacing: 8) {
-                            Text("Add", bundle: #bundle)
-                            if model.phase == .probing {
-                                ProgressView()
-                            }
-                        }
                     }
                     .disabled(model.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.phase == .probing)
                     .accessibilityIdentifier("addresses.addConfirm")

@@ -135,7 +135,7 @@ struct PageHeader<Cover: View>: View {
     private func buttonRow(namesPlay: Bool) -> some View {
         HStack(spacing: radio == nil ? 12 : 8) {
             Group {
-                let play = AccentButton(Text("Play", bundle: #bundle), systemImage: "play.fill", action: onPlay)
+                let play = BusyButton(Text("Play", bundle: #bundle), systemImage: "play.fill", action: onPlay)
                 if namesPlay {
                     play.labelStyle(.titleAndIcon)
                 } else {
@@ -145,35 +145,16 @@ struct PageHeader<Cover: View>: View {
             .disabled(!playable)
             if let radio {
                 radio
-                    .buttonStyle(.bordered)
                     .accessibilityIdentifier("page.radio")
             }
-            Button(action: onShuffle) {
-                BorderedButtonLabel(title: Text("Shuffle", bundle: #bundle), systemImage: "shuffle")
-            }
-            .buttonStyle(.bordered)
+            BusyButton(
+                Text("Shuffle", bundle: #bundle),
+                systemImage: "shuffle",
+                style: .bordered,
+                action: onShuffle
+            )
             .disabled(!playable)
         }
-    }
-}
-
-/// The label inside a bordered button, which dims when the button is disabled.
-struct BorderedButtonLabel: View {
-    /// The name of the button.
-    let title: Text
-    /// The SF Symbol before the name.
-    let systemImage: String
-
-    @Environment(\.isEnabled) private var isEnabled
-
-    /// The symbol with the name, in primary or secondary color.
-    var body: some View {
-        Label {
-            title
-        } icon: {
-            Image(systemName: systemImage)
-        }
-        .foregroundStyle(isEnabled ? Color.primary : Color.secondary)
     }
 }
 

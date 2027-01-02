@@ -246,8 +246,8 @@ private let rowsServer = PreviewServer.answering { request in
 #Preview("Buttons") {
     PreviewSession(chrome: .none, server: .silent) { _ in
         VStack(spacing: 24) {
-            AccentButton(Text("Play")) {}
-            AccentButton(Text("Play")) {}
+            BusyButton(Text("Play")) {}
+            BusyButton(Text("Play")) {}
                 .disabled(true)
             GlassControlGroup {
                 Button {} label: {

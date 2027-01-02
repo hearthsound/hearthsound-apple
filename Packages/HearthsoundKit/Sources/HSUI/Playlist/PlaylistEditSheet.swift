@@ -65,7 +65,7 @@ struct PlaylistEditSheet: View {
             .environment(\.editMode, .constant(.active))
             .accessibilityIdentifier("playlistEdit.songs")
             .formActions {
-                AccentButton(Text("Done", bundle: #bundle), isBusy: isSaving) {
+                BusyButton(Text("Done", bundle: #bundle), isBusy: isSaving) {
                     Task { await save() }
                 }
                 .primaryPill()

@@ -154,7 +154,13 @@ struct AccountView: View {
                 }
             }
             .formActions {
-                Button(role: .destructive) {
+                BusyButton(
+                    Text("Sign Out", bundle: #bundle),
+                    isBusy: session.isSigningOut || preparingSignOut,
+                    style: .bordered,
+                    color: .red,
+                    role: .destructive
+                ) {
                     preparingSignOut = true
                     Task {
                         await session.prepareSignOut()
@@ -162,18 +168,9 @@ struct AccountView: View {
                         preparingSignOut = false
                         confirmingSignOut = true
                     }
-                } label: {
-                    BusyLabel(isBusy: session.isSigningOut || preparingSignOut) {
-                        Text("Sign Out", bundle: #bundle)
-                    }
                 }
                 .secondaryPill()
-                .tint(.red)
                 .disabled(session.isSigningOut || preparingSignOut)
-                .busyAccessibility(
-                    Text("Sign Out", bundle: #bundle),
-                    isBusy: session.isSigningOut || preparingSignOut
-                )
                 .accessibilityIdentifier("account.signOut")
             }
             .navigationTitle(Text("Settings", bundle: #bundle))

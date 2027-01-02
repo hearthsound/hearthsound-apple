@@ -465,13 +465,13 @@ struct CreateCredentialSheet: View {
     @ViewBuilder
     private func actions(model: CredentialFormModel) -> some View {
         if model.isCreated {
-            AccentButton(Text("Done", bundle: #bundle)) {
+            BusyButton(Text("Done", bundle: #bundle)) {
                 onDone()
             }
             .primaryPill()
             .accessibilityIdentifier("credentials.done")
         } else {
-            AccentButton(
+            BusyButton(
                 Text("Create", bundle: #bundle),
                 isBusy: model.phase == .creating
             ) {

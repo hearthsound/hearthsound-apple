@@ -381,7 +381,7 @@ struct ServiceView: View {
     @ViewBuilder
     private var actions: some View {
         if draft != nil {
-            AccentButton(
+            BusyButton(
                 Text(service.isLinked ? "Save" : "Connect", bundle: #bundle),
                 isBusy: isSaving
             ) {
@@ -392,17 +392,17 @@ struct ServiceView: View {
             .accessibilityIdentifier("service.save")
         }
         if service.isLinked {
-            Button(role: .destructive) {
+            BusyButton(
+                Text("Disconnect", bundle: #bundle),
+                isBusy: isDisconnecting,
+                style: .bordered,
+                color: .red,
+                role: .destructive
+            ) {
                 confirmingDisconnect = true
-            } label: {
-                BusyLabel(isBusy: isDisconnecting) {
-                    Text("Disconnect", bundle: #bundle)
-                }
             }
             .secondaryPill()
-            .tint(.red)
             .disabled(isDisconnecting || isOffline)
-            .busyAccessibility(Text("Disconnect", bundle: #bundle), isBusy: isDisconnecting)
             .accessibilityIdentifier("service.disconnect")
         }
     }

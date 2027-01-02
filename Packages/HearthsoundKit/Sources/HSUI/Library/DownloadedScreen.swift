@@ -371,15 +371,16 @@ struct DownloadedSongsScreen: View {
         return List {
             Section {
                 HStack(spacing: 12) {
-                    AccentButton(Text("Play", bundle: #bundle), systemImage: "play.fill") {
+                    BusyButton(Text("Play", bundle: #bundle), systemImage: "play.fill") {
                         Task { _ = await session.play(.downloaded, shuffled: false) }
                     }
-                    Button {
+                    BusyButton(
+                        Text("Shuffle", bundle: #bundle),
+                        systemImage: "shuffle",
+                        style: .bordered
+                    ) {
                         Task { _ = await session.play(.downloaded, shuffled: true) }
-                    } label: {
-                        BorderedButtonLabel(title: Text("Shuffle", bundle: #bundle), systemImage: "shuffle")
                     }
-                    .buttonStyle(.bordered)
                 }
                 .labelStyle(.titleAndIcon)
                 .labelIconToTitleSpacing(8)

@@ -47,28 +47,34 @@ struct StartRadioButton: View {
     /// The button.
     var body: some View {
         let isStarting = session.stations.isStarting(seed)
-        Button {
-            Task {
-                await session.stations.start(seed)
-            }
-        } label: {
-            if isInHeader {
-                BusyLabel(isBusy: isStarting) {
-                    BorderedButtonLabel(
-                        title: Text("Radio", bundle: #bundle),
-                        systemImage: "dot.radiowaves.left.and.right"
-                    )
+        if isInHeader {
+            BusyButton(
+                Text("Radio", bundle: #bundle),
+                systemImage: "dot.radiowaves.left.and.right",
+                isBusy: isStarting,
+                style: .bordered,
+                accessibilityTitle: Text("Start Radio", bundle: #bundle)
+            ) {
+                Task {
+                    await session.stations.start(seed)
                 }
-            } else {
+            }
+            .disabled(isStarting || !session.isServerReachable)
+        } else {
+            // A menu shows no spinner, so the entry dims while the station starts.
+            Button {
+                Task {
+                    await session.stations.start(seed)
+                }
+            } label: {
                 Label {
                     Text("Start Radio", bundle: #bundle)
                 } icon: {
                     Image(systemName: "dot.radiowaves.left.and.right")
                 }
             }
+            .disabled(isStarting || !session.isServerReachable)
         }
-        .disabled(isStarting || !session.isServerReachable)
-        .busyAccessibility(Text("Start Radio", bundle: #bundle), isBusy: isStarting)
     }
 }
 

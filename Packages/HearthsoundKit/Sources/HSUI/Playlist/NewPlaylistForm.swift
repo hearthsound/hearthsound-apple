@@ -49,7 +49,7 @@ struct NewPlaylistForm: View {
                 }
             }
             .formActions {
-                AccentButton(Text(created == nil ? "Create" : "Try Again", bundle: #bundle), isBusy: isCreating) {
+                BusyButton(Text(created == nil ? "Create" : "Try Again", bundle: #bundle), isBusy: isCreating) {
                     Task { await create() }
                 }
                 .primaryPill()

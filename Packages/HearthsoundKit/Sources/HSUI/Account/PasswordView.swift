@@ -71,13 +71,13 @@ struct PasswordView: View {
         .disabled(model.phase == .changing)
         .formActions {
             if model.phase == .changed {
-                AccentButton(Text("Done", bundle: #bundle)) {
+                BusyButton(Text("Done", bundle: #bundle)) {
                     dismiss()
                 }
                 .primaryPill()
                 .accessibilityIdentifier("password.done")
             } else {
-                AccentButton(
+                BusyButton(
                     Text("Change Password", bundle: #bundle),
                     isBusy: model.phase == .changing
                 ) {
