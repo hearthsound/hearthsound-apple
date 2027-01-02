@@ -144,13 +144,14 @@ func sampleAccount(
     address: URL,
     keyID: String? = "ak_1",
     canAcquire: Bool = true,
-    userID: String = "us_1"
+    userID: String = "us_1",
+    username: String = "admin"
 ) -> Account {
     Account(
         id: id,
         address: address,
         userID: userID,
-        username: "admin",
+        username: username,
         displayName: "Admin",
         keyID: keyID,
         isAdmin: true,
@@ -177,9 +178,10 @@ final class ScreensHarness {
     let cachesDirectory: URL
     let accountStore: AccountStore
     let dependencies: AppDependencies
-    let denied: Locked<Set<String>>
     let networkContinuation: AsyncStream<NetworkPath>.Continuation
     let transfers: FakeTransfers
+    /// What the system reports about local network access; nil while its question is open.
+    let localNetworkAccess: Locked<LocalNetworkAccess?>
 
     /// Creates a harness around a stub handler.
     init(handler: @escaping @Sendable (StubRequest) -> StubResponse) throws {
@@ -199,8 +201,8 @@ final class ScreensHarness {
         try FileManager.default.createDirectory(at: cachesDirectory, withIntermediateDirectories: true)
         let accountStore = AccountStore(directory: supportDirectory, log: HSLog { _, _ in })
         let (networkStream, networkContinuation) = AsyncStream<NetworkPath>.makeStream()
-        let denied = Locked<Set<String>>([])
         let transfers = FakeTransfers()
+        let localNetworkAccess = Locked<LocalNetworkAccess?>(.allowed)
         var dependencies = AppDependencies(
             engine: engine,
             session: session,
@@ -209,8 +211,12 @@ final class ScreensHarness {
             supportDirectory: supportDirectory,
             cachesDirectory: cachesDirectory,
             keyName: "Hearthsound on iPhone",
-            localNetworkAccess: { host, port in
-                denied.get().contains("\(host):\(port)") ? .denied : .notBlocked
+            localNetworkAccess: { _ in
+                while !Task.isCancelled {
+                    if let access = localNetworkAccess.get() { return access }
+                    try? await Task.sleep(for: .milliseconds(5))
+                }
+                return .unreachable
             },
             networkChanges: networkStream
         )
@@ -229,9 +235,9 @@ final class ScreensHarness {
         self.cachesDirectory = cachesDirectory
         self.accountStore = accountStore
         self.dependencies = dependencies
-        self.denied = denied
         self.networkContinuation = networkContinuation
         self.transfers = transfers
+        self.localNetworkAccess = localNetworkAccess
     }
 
     /// Stops the server, invalidates the client and finishes the network stream.

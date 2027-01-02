@@ -35,7 +35,13 @@ package final class AddAddressModel {
     }
 
     /// The address text the user typed.
-    package var address = ""
+    package var address = "" {
+        didSet {
+            guard address != oldValue, phase == .probing else { return }
+            probeTask?.cancel()
+            phase = .idle
+        }
+    }
     /// The current phase.
     package private(set) var phase: Phase = .idle
     /// The certificate waiting for trust.

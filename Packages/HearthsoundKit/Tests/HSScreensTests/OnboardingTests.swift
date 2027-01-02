@@ -327,6 +327,120 @@ struct OnboardingTests {
         #expect(model.error == .apiKeyRejected)
     }
 
+    /// Builds a connect model for a harness whose question about local network access is open.
+    @MainActor
+    private func waitingConnect(_ harness: ScreensHarness) -> ConnectModel {
+        harness.localNetworkAccess.set(nil)
+        return ConnectModel(
+            dependencies: harness.dependencies,
+            http: harness.client,
+            trustPolicy: harness.trustPolicy,
+            accountStore: harness.accountStore,
+            clientName: "hearthsound-ios-test",
+            initialAddress: "http://127.0.0.1:\(harness.server.port)"
+        )
+    }
+
+    /// Checks one tap on Connect shows only progress until local network access is allowed, then the sign-in form.
+    @MainActor
+    @Test func connectContinuesOnceLocalNetworkIsAllowed() async throws {
+        let harness = try ScreensHarness(handler: Self.makeHandler())
+        defer { harness.shutdown() }
+        let connect = waitingConnect(harness)
+
+        connect.connect()
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(connect.phase == .probing)
+        #expect(harness.server.requests.isEmpty)
+
+        harness.localNetworkAccess.set(.allowed)
+        await poll { connect.phase == .signingIn }
+        #expect(connect.phase == .signingIn)
+        #expect(connect.signIn?.address == harness.server.baseURL)
+    }
+
+    /// Checks denied local network access ends with its own message and lets the listener try again.
+    @MainActor
+    @Test func refusedLocalNetworkCanBeTriedAgain() async throws {
+        let harness = try ScreensHarness(handler: Self.makeHandler())
+        defer { harness.shutdown() }
+        let connect = waitingConnect(harness)
+        connect.connect()
+        #expect(connect.phase == .probing)
+
+        harness.localNetworkAccess.set(.denied)
+        await poll { connect.phase != .probing }
+        #expect(connect.phase == .failed(.localNetworkDenied))
+        #expect(connect.signIn == nil)
+        #expect(harness.server.requests.isEmpty)
+
+        harness.localNetworkAccess.set(.allowed)
+        connect.connect()
+        await poll { connect.phase == .signingIn }
+        #expect(connect.phase == .signingIn)
+    }
+
+    /// Checks editing the address stops an attempt that waits for access.
+    @MainActor
+    @Test func editingTheAddressStopsWaiting() async throws {
+        let harness = try ScreensHarness(handler: Self.makeHandler())
+        defer { harness.shutdown() }
+        let connect = waitingConnect(harness)
+        connect.connect()
+        #expect(connect.phase == .probing)
+        connect.address += "1"
+        #expect(connect.phase == .idle)
+
+        harness.localNetworkAccess.set(.allowed)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(connect.phase == .idle)
+        #expect(harness.server.requests.isEmpty)
+    }
+
+    /// Checks the add-address sheet waits for local network access too, and then adds the address.
+    @MainActor
+    @Test func addAddressContinuesOnceLocalNetworkIsAllowed() async throws {
+        let harness = try ScreensHarness(handler: Self.makeHandler())
+        defer { harness.shutdown() }
+        let port = Int(harness.server.port)
+        let session = SessionModel(
+            account: Account(
+                id: "account-1",
+                address: try #require(URL(string: "http://localhost:\(port)")),
+                userID: "us_1",
+                username: "admin",
+                displayName: "Admin",
+                keyID: "ak_1",
+                isAdmin: true,
+                canAcquire: true,
+                canDownload: true,
+                pinnedKeySHA256: nil,
+                serverVersion: .minimum
+            ),
+            key: "hs_key",
+            clientName: "hearthsound-ios-test",
+            dependencies: harness.dependencies,
+            http: harness.client,
+            trustPolicy: harness.trustPolicy,
+            accountStore: harness.accountStore,
+            clock: harness.clock
+        )
+        let sheet = AddAddressModel(session: session)
+        let added = Locked(false)
+        sheet.onAdded = { added.set(true) }
+        harness.localNetworkAccess.set(nil)
+        sheet.address = harness.server.baseURL.absoluteString
+        sheet.probe()
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(sheet.phase == .probing)
+        #expect(sheet.failure == nil)
+
+        harness.localNetworkAccess.set(.allowed)
+        await poll { added.get() }
+        #expect(added.get())
+        #expect(sheet.failure == nil)
+    }
+
     /// Checks cancelling sign-in returns to the address form and keeps the address.
     @MainActor
     @Test func cancelSignInReturnsToAddress() async throws {

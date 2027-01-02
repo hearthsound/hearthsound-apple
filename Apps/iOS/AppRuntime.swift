@@ -45,9 +45,10 @@ final class AppRuntime {
 
         let monitor = NetworkMonitor()
         self.networkMonitor = monitor
-        let check = LocalNetworkCheck(isAppActive: {
-            UIApplication.shared.applicationState == .active
-        })
+        let localNetwork = LocalNetworkCheck(
+            resignedActive: UIApplication.willResignActiveNotification,
+            becameActive: UIApplication.didBecomeActiveNotification
+        )
         let keyName = UIDevice.current.userInterfaceIdiom == .pad
             ? "Hearthsound on iPad"
             : "Hearthsound on iPhone"
@@ -59,9 +60,7 @@ final class AppRuntime {
             supportDirectory: supportDirectory,
             cachesDirectory: cachesDirectory,
             keyName: keyName,
-            localNetworkAccess: { host, port in
-                await check.access(host: host, port: port)
-            },
+            localNetworkAccess: { await localNetwork.access(to: $0) },
             networkChanges: monitor.changes,
             scheduleRefresh: {
                 let request = BGAppRefreshTaskRequest(identifier: AppModel.refreshTaskIdentifier)

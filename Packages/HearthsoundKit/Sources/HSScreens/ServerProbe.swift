@@ -35,18 +35,21 @@ package enum ServerProbeFailure: Error, Sendable, Equatable {
 }
 
 /// Probes typed addresses for a Hearthsound server.
+///
+/// A server on the local network is asked for only once the system reported
+/// that the app has access. Until then a probe waits.
 package enum ServerProbe {
     /// Probes the candidates of a typed address.
     ///
     /// - Parameters:
     ///   - input: The text the user typed.
     ///   - http: The HTTP client to use.
-    ///   - localNetworkAccess: Reports how local network privacy affected a host and port.
+    ///   - localNetworkAccess: Waits until the system reports whether an address can be reached.
     /// - Returns: The first usable server.
     package static func probe(
         input: String,
         http: HTTPClient,
-        localNetworkAccess: @escaping @Sendable (String, Int) async -> LocalNetworkAccess = { _, _ in .notBlocked }
+        localNetworkAccess: @escaping @Sendable (URL) async -> LocalNetworkAccess = { _ in .allowed }
     ) async throws -> ProbeResult {
         let candidates = ServerAddress.candidates(for: input)
         guard !candidates.isEmpty else {
@@ -54,31 +57,6 @@ package enum ServerProbe {
         }
         return try await probe(
             candidates: candidates,
-            http: http,
-            localNetworkAccess: localNetworkAccess
-        )
-    }
-
-    /// Probes an explicit candidate list in order.
-    ///
-    /// `unreachable` tries the next candidate; an untrusted certificate stops
-    /// at once and never falls back to plain HTTP; a same-host redirect to
-    /// `https` restarts once with the upgraded address. A server that does not
-    /// identify as Hearthsound fails with `notHearthsound`; a version below
-    /// 0.7.2 fails with `serverTooOld`.
-    ///
-    /// - Parameters:
-    ///   - candidates: The base URLs to try, in order.
-    ///   - http: The HTTP client to use.
-    ///   - localNetworkAccess: Reports how local network privacy affected a host and port.
-    /// - Returns: The first usable server.
-    package static func probe(
-        candidates initial: [URL],
-        http: HTTPClient,
-        localNetworkAccess: @escaping @Sendable (String, Int) async -> LocalNetworkAccess = { _, _ in .notBlocked }
-    ) async throws -> ProbeResult {
-        try await probe(
-            candidates: initial,
             localNetworkAccess: localNetworkAccess,
             identify: { url in
                 try await RestClient.identifyDetailed(address: url, http: http)
@@ -94,30 +72,45 @@ package enum ServerProbe {
         )
     }
 
-    /// Probes candidate URLs with injected identify and setup operations.
+    /// Probes candidate URLs in order with injected identify and setup operations.
+    ///
+    /// `unreachable` tries the next candidate; an untrusted certificate stops
+    /// at once and never falls back to plain HTTP; a same-host redirect to
+    /// `https` restarts once with the upgraded address. A server that does not
+    /// identify as Hearthsound fails with `notHearthsound`; a version below
+    /// 0.7.2 fails with `serverTooOld`. No request is sent before
+    /// `localNetworkAccess` allows it, and denied access fails with
+    /// `localNetworkDenied`.
     ///
     /// - Parameters:
     ///   - initial: The base URLs to try, in order.
-    ///   - localNetworkAccess: Reports how local network privacy affected a host and port.
+    ///   - localNetworkAccess: Waits until the system reports whether an address can be reached.
     ///   - identify: Identifies one candidate.
     ///   - setupRequired: Reads whether a candidate needs setup.
     /// - Returns: The first usable server.
     package static func probe(
         candidates initial: [URL],
-        localNetworkAccess: @escaping @Sendable (String, Int) async -> LocalNetworkAccess = { _, _ in .notBlocked },
+        localNetworkAccess: @escaping @Sendable (URL) async -> LocalNetworkAccess = { _ in .allowed },
         identify: @escaping @Sendable (URL) async throws -> IdentifyOutcome,
         setupRequired: @escaping @Sendable (URL) async throws -> Bool
     ) async throws -> ProbeResult {
         var candidates = initial
         var index = 0
         var restarted: Set<URL> = []
-        var retriedAfterGrant: Set<URL> = []
         var lastError: HSError = .unreachable
 
         while index < candidates.count {
             let candidate = candidates[index]
             index += 1
             do {
+                switch await localNetworkAccess(candidate) {
+                case .allowed:
+                    break
+                case .denied:
+                    throw HSError.localNetworkDenied
+                case .unreachable:
+                    throw HSError.unreachable
+                }
                 let outcome = try await identify(candidate)
                 if let redirect = outcome.redirect {
                     if let upgraded = upgradedHTTPS(candidate: candidate, redirect: redirect),
@@ -165,27 +158,8 @@ package enum ServerProbe {
                         details: details,
                         changed: changed
                     )
-                case .unreachable, .offline:
-                    let host = candidate.host ?? ""
-                    let port = candidate.port
-                        ?? (candidate.scheme?.lowercased() == "https" ? 443 : 80)
-                    switch await localNetworkAccess(host, port) {
-                    case .denied:
-                        throw ServerProbeFailure.error(.localNetworkDenied)
-                    case .granted:
-                        if !retriedAfterGrant.contains(candidate) {
-                            retriedAfterGrant.insert(candidate)
-                            candidates.insert(candidate, at: index)
-                            continue
-                        }
-                    case .notBlocked:
-                        break
-                    }
-                    if error == .offline {
-                        throw ServerProbeFailure.error(.offline)
-                    }
+                case .unreachable:
                     lastError = error
-                    continue
                 case .notFound, .decoding:
                     throw ServerProbeFailure.error(.notHearthsound)
                 default:

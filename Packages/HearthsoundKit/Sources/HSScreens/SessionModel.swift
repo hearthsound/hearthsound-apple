@@ -893,8 +893,8 @@ package final class SessionModel {
         trustPolicy
     }
 
-    /// How local network privacy affected a host and port, for the add-address sheet.
-    package var localNetworkAccess: @Sendable (String, Int) async -> LocalNetworkAccess {
+    /// Waits until the system reports whether a server's address can be reached, for the add-address sheet.
+    package var localNetworkAccess: @Sendable (URL) async -> LocalNetworkAccess {
         dependencies.localNetworkAccess
     }
 

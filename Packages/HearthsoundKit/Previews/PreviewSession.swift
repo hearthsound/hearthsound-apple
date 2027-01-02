@@ -103,7 +103,7 @@ final class PreviewWorld {
     let http: HTTPClient
     /// The stored accounts.
     let accountStore: AccountStore
-    /// Whether the local network permission is reported as denied.
+    /// Whether local network access is reported as denied.
     let isLocalNetworkDenied: Bool
     /// The stub server, when the server is a stub.
     let stub: StubServer?
@@ -112,7 +112,7 @@ final class PreviewWorld {
     ///
     /// - Parameters:
     ///   - server: How requests end.
-    ///   - isLocalNetworkDenied: Whether the local network permission is reported as denied.
+    ///   - isLocalNetworkDenied: Whether local network access is reported as denied.
     init(server: PreviewServer = .silent, isLocalNetworkDenied: Bool = false) {
         self.server = server
         self.isLocalNetworkDenied = isLocalNetworkDenied
@@ -155,7 +155,7 @@ final class PreviewWorld {
     ///   - secrets: The key store.
     /// - Returns: The dependencies.
     func dependencies(engine: FakeEngine = FakeEngine(), secrets: any SecretStore = MemorySecretStore()) -> AppDependencies {
-        let denied = isLocalNetworkDenied
+        let access: LocalNetworkAccess = isLocalNetworkDenied ? .denied : .allowed
         var dependencies = AppDependencies(
             engine: engine,
             session: FakeSession(),
@@ -164,7 +164,7 @@ final class PreviewWorld {
             supportDirectory: support,
             cachesDirectory: caches,
             keyName: "Preview",
-            localNetworkAccess: { _, _ in denied ? .denied : .notBlocked },
+            localNetworkAccess: { _ in access },
             networkChanges: AsyncStream<NetworkPath> { _ in }
         )
         dependencies.makeTransfers = { _, _, _ in FakeTransfers() }
@@ -353,7 +353,7 @@ struct PreviewHost<Value, Content: View>: View {
     /// - Parameters:
     ///   - chrome: Whether the screen sits inside a navigation stack.
     ///   - server: How requests end.
-    ///   - isLocalNetworkDenied: Whether the local network permission is reported as denied.
+    ///   - isLocalNetworkDenied: Whether local network access is reported as denied.
     ///   - prepare: Builds the model and sets its state before the screen appears.
     ///   - content: The screen.
     init(

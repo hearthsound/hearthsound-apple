@@ -1,130 +1,148 @@
 // SPDX-License-Identifier: MPL-2.0
-// LocalNetworkCheck: reports how local network privacy affected a connection attempt.
+// LocalNetworkCheck: waits for the system to report whether the app may reach a server on the local network.
+import dnssd
 import Foundation
 import HSModel
 import Network
 
-/// Checks how local network privacy affects a TCP connection to a server.
+/// Waits for the system to report whether the app may reach a server on the local network.
 ///
-/// The iOS question about local network access appears the first time the app
-/// reaches a local address. While it is open, a connection waits for the
-/// answer and the app is inactive. This check follows one connection and
-/// reports what the answer was.
+/// The system has no call that returns this. Searching for a Bonjour service
+/// needs the same permission. The system holds the search while its question is
+/// open and reports a denial to it, and it opens a waiting connection once
+/// access is allowed. The service type must be listed under
+/// `NSBonjourServices` in the app's Info.plist.
 public struct LocalNetworkCheck: Sendable {
-    /// Reports whether the app is active right now.
-    private let isAppActive: @MainActor @Sendable () -> Bool
+    /// Posted when the app becomes inactive.
+    private let resignedActive: Notification.Name
+    /// Posted when the app becomes active.
+    private let becameActive: Notification.Name
 
-    /// Creates a checker.
-    ///
-    /// - Parameter isAppActive: Reports whether the app is active right now.
-    public init(isAppActive: @escaping @MainActor @Sendable () -> Bool) {
-        self.isAppActive = isAppActive
-    }
-
-    /// Tests a TCP connection to `host:port` and reports how local network
-    /// privacy affected it.
-    ///
-    /// A connection that is not blocked returns `notBlocked` after 3 seconds.
-    /// A blocked connection that becomes ready, fails, or waits for another
-    /// reason returns `granted`. A blocked connection whose app stays active
-    /// for 2 seconds without a break returns `denied`, because the iOS
-    /// question makes the app inactive while it is open. A cancelled task
-    /// returns `notBlocked`.
+    /// Creates a check.
     ///
     /// - Parameters:
-    ///   - host: The server host.
-    ///   - port: The server port.
-    /// - Returns: How local network privacy affected the connection.
-    public func access(host: String, port: Int) async -> LocalNetworkAccess {
-        guard !host.isEmpty, port > 0, port <= Int(UInt16.max),
-              let endpointPort = NWEndpoint.Port(rawValue: UInt16(port))
-        else {
-            return .notBlocked
+    ///   - resignedActive: The notification posted when the app becomes inactive.
+    ///   - becameActive: The notification posted when the app becomes active.
+    public init(resignedActive: Notification.Name, becameActive: Notification.Name) {
+        self.resignedActive = resignedActive
+        self.becameActive = becameActive
+    }
+
+    /// Waits until the system reports whether the app may reach a server.
+    ///
+    /// A server outside the local network needs no permission, so it is
+    /// reported as allowed at once and never causes the system's question. The
+    /// simulator has no local network privacy.
+    ///
+    /// ```swift
+    /// let access = await check.access(to: URL(string: "https://192.168.1.6")!)
+    /// ```
+    ///
+    /// - Parameter address: The server's address.
+    /// - Returns: Whether a request can be sent, access is denied or the server does not answer.
+    public func access(to address: URL) async -> LocalNetworkAccess {
+        #if targetEnvironment(simulator)
+        return .allowed
+        #else
+        let defaultPort = address.scheme?.lowercased() == "https" ? 443 : 80
+        guard let host = address.host,
+              let number = UInt16(exactly: address.port ?? defaultPort),
+              let port = NWEndpoint.Port(rawValue: number)
+        else { return .allowed }
+
+        let (events, continuation) = AsyncStream<LocalNetworkEvent>.makeStream()
+        let center = NotificationCenter.default
+        let observers = [
+            center.addObserver(forName: resignedActive, object: nil, queue: nil) { _ in continuation.yield(.inactive) },
+            center.addObserver(forName: becameActive, object: nil, queue: nil) { _ in continuation.yield(.active) },
+        ]
+        var attempt: Attempt?
+        defer {
+            attempt?.cancel()
+            observers.forEach { center.removeObserver($0) }
+            continuation.finish()
         }
-        let connection = NWConnection(
-            host: NWEndpoint.Host(host),
-            port: endpointPort,
-            using: .tcp
-        )
+        guard await LocalNetworks.contain(host: host) else { return .allowed }
+        return await LocalNetworkAccess.decided(by: events) {
+            attempt?.cancel()
+            attempt = Attempt(host: NWEndpoint.Host(host), port: port) { continuation.yield($0) }
+        }
+        #endif
+    }
+}
+
+/// One attempt to reach a server on the local network.
+///
+/// The search always starts before the connection. That way the search is what
+/// brings up the system's question, and a denial it reports is the answer.
+private final class Attempt: Sendable {
+    private let browser = NWBrowser(for: .bonjour(type: "_hearthsound._tcp", domain: nil), using: NWParameters())
+    private let connection: NWConnection
+    private let monitor = NWPathMonitor()
+
+    /// Starts an attempt.
+    ///
+    /// - Parameters:
+    ///   - host: The server's host.
+    ///   - port: The server's port.
+    ///   - report: Called with each event.
+    init(host: NWEndpoint.Host, port: NWEndpoint.Port, report: @escaping @Sendable (LocalNetworkEvent) -> Void) {
+        let options = NWProtocolTCP.Options()
+        // The limit of the first request to a server.
+        options.connectionTimeout = 10
+        let connection = NWConnection(host: host, port: port, using: NWParameters(tls: nil, tcp: options))
+        self.connection = connection
         let queue = DispatchQueue(label: "app.hearthsound.LocalNetworkCheck")
-        let (events, continuation) = AsyncStream<Event>.makeStream()
-        connection.stateUpdateHandler = { state in
+
+        connection.stateUpdateHandler = { [weak connection] state in
             switch state {
-            case .ready, .failed:
-                continuation.yield(.connectable)
-            case .preparing:
-                continuation.yield(.checkPath)
-            case .waiting:
-                continuation.yield(isPathDenied(connection) ? .blocked : .connectable)
+            case .ready:
+                report(.connected)
+            case .failed:
+                report(.failed)
+            case .waiting(let error):
+                if !Self.isBlocked(error, path: connection?.currentPath) { report(.failed) }
             default:
                 break
             }
         }
-        let ticker = DispatchSource.makeTimerSource(queue: queue)
-        ticker.schedule(deadline: .now(), repeating: .milliseconds(250))
-        ticker.setEventHandler {
-            continuation.yield(.tick)
-        }
-        ticker.resume()
-        connection.start(queue: queue)
-        defer {
-            connection.cancel()
-            ticker.cancel()
-            continuation.finish()
-        }
-
-        let clock = ContinuousClock()
-        let start = clock.now
-        var wasBlocked = false
-        var activeSince: ContinuousClock.Instant?
-        for await event in events {
-            switch event {
-            case .connectable:
-                return wasBlocked ? .granted : .notBlocked
-            case .blocked:
-                wasBlocked = true
-            case .checkPath:
-                if wasBlocked, !isPathDenied(connection) {
-                    return .granted
-                }
-            case .tick:
-                let now = clock.now
-                if !wasBlocked, now - start >= .seconds(3) {
-                    return .notBlocked
-                }
-                guard wasBlocked else { continue }
-                if await isAppActive() {
-                    let since = activeSince ?? now
-                    activeSince = since
-                    if now - since >= .seconds(2) {
-                        // The path reports the privacy block only while access is still off.
-                        return isPathDenied(connection) ? .denied : .granted
-                    }
-                } else {
-                    activeSince = nil
-                }
+        browser.stateUpdateHandler = { state in
+            switch state {
+            case .setup, .cancelled:
+                break
+            case .waiting(let error) where Self.isPolicyDenied(error):
+                report(.denied)
+            default:
+                if connection.state == .setup { connection.start(queue: queue) }
             }
         }
-        return .notBlocked
+        monitor.pathUpdateHandler = { path in
+            if path.status == .unsatisfied { report(.offline) }
+        }
+        monitor.start(queue: queue)
+        browser.start(queue: queue)
     }
 
-    /// Whether the connection is blocked by local network privacy right now.
+    /// Stops the attempt.
+    func cancel() {
+        browser.cancel()
+        connection.cancel()
+        monitor.cancel()
+    }
+
+    /// Whether an error is the system's denial of local network access.
+    private static func isPolicyDenied(_ error: NWError) -> Bool {
+        if case .dns(let code) = error { return Int(code) == kDNSServiceErr_PolicyDenied }
+        return false
+    }
+
+    /// Whether a connection waits because local network access is not allowed yet.
     ///
-    /// - Parameter connection: The connection being checked.
-    /// - Returns: True when its path reports `localNetworkDenied`.
-    private func isPathDenied(_ connection: NWConnection) -> Bool {
-        connection.currentPath?.unsatisfiedReason == .localNetworkDenied
+    /// The path does not always name the reason, for example while a VPN is on.
+    /// The error is then the one of an interface that is down.
+    private static func isBlocked(_ error: NWError, path: NWPath?) -> Bool {
+        if path?.unsatisfiedReason == .localNetworkDenied || isPolicyDenied(error) { return true }
+        if case .posix(.ENETDOWN) = error { return true }
+        return false
     }
-}
-
-/// One event in the life of a checked connection.
-private enum Event: Sendable {
-    /// The connection became ready, failed, or waits for another reason.
-    case connectable
-    /// The connection waits because local network access is not allowed.
-    case blocked
-    /// The connection is preparing again, as after the privacy answer.
-    case checkPath
-    /// A quarter of a second passed.
-    case tick
 }

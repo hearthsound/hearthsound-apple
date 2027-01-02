@@ -22,8 +22,8 @@ public struct AppDependencies {
     public let cachesDirectory: URL
     /// The name given to this device's API keys.
     public let keyName: String
-    /// Reports how local network privacy affected a host and port.
-    public let localNetworkAccess: @Sendable (String, Int) async -> LocalNetworkAccess
+    /// Waits until the system reports whether a server's address can be reached.
+    public let localNetworkAccess: @Sendable (URL) async -> LocalNetworkAccess
     /// Emits whenever the network path changes.
     public let networkChanges: AsyncStream<NetworkPath>
     /// Submits the next background app refresh. The app passes the system scheduler; tests leave it empty.
@@ -50,7 +50,7 @@ public struct AppDependencies {
     ///   - supportDirectory: The support directory holding `accounts.json`.
     ///   - cachesDirectory: The caches directory holding fetched files.
     ///   - keyName: The name given to this device's API keys.
-    ///   - localNetworkAccess: Reports how local network privacy affected a host and port.
+    ///   - localNetworkAccess: Waits until the system reports whether a server's address can be reached.
     ///   - networkChanges: A stream that emits when the network path changes.
     ///   - scheduleRefresh: Submits the next background app refresh.
     public init(
@@ -61,7 +61,7 @@ public struct AppDependencies {
         supportDirectory: URL,
         cachesDirectory: URL,
         keyName: String,
-        localNetworkAccess: @escaping @Sendable (String, Int) async -> LocalNetworkAccess,
+        localNetworkAccess: @escaping @Sendable (URL) async -> LocalNetworkAccess,
         networkChanges: AsyncStream<NetworkPath>,
         scheduleRefresh: @escaping @MainActor () -> Void = {}
     ) {

@@ -30,7 +30,13 @@ package final class ConnectModel {
     }
 
     /// The address text the user typed.
-    package var address: String
+    package var address: String {
+        didSet {
+            guard address != oldValue, phase == .probing else { return }
+            probeTask?.cancel()
+            phase = .idle
+        }
+    }
     /// The current phase.
     package private(set) var phase: Phase = .idle
     /// The certificate of the server waiting for trust.

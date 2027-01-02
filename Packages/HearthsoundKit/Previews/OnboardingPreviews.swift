@@ -17,7 +17,7 @@ enum ConnectScene: String, PreviewScene {
     case connecting = "Connecting"
     /// A probe that failed because nothing answered.
     case noAnswer = "No Answer"
-    /// A probe that failed because the local network permission was denied.
+    /// A probe that gave up because local network access was not allowed.
     case localNetworkDenied = "Local Network Denied"
     /// A server that still needs its first administrator.
     case needsSetup = "Needs Setup"
@@ -37,11 +37,6 @@ enum ConnectScene: String, PreviewScene {
                 return SampleServer.answer(request)
             }
         }
-    }
-
-    /// Whether the local network permission is reported as denied.
-    var isLocalNetworkDenied: Bool {
-        self == .localNetworkDenied
     }
 
     /// The notice above the address field.
@@ -96,7 +91,7 @@ enum ConnectScene: String, PreviewScene {
 }
 
 #Preview("Connect", arguments: ConnectScene.allCases) { scene in
-    PreviewHost(chrome: .none, server: scene.server, isLocalNetworkDenied: scene.isLocalNetworkDenied, prepare: { world in
+    PreviewHost(chrome: .none, server: scene.server, isLocalNetworkDenied: scene == .localNetworkDenied, prepare: { world in
         let model = world.connectModel(address: scene.address(world), notice: scene.notice)
         await scene.start(model)
         return model
