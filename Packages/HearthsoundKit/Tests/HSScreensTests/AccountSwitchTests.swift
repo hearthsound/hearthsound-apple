@@ -549,6 +549,146 @@ struct AccountSwitchTests {
         #expect(revoke.header("authorization") == "Bearer \(AccountFixture.newKeyA)")
     }
 
+    /// Seeds an account whose server was reinstalled, with a download on the phone, and opens it.
+    ///
+    /// - Parameter harness: The harness; its server knows the same username by another user id.
+    /// - Returns: The app, the account's download file and its Add Account model on the sign-in form.
+    @MainActor
+    private func openOutdatedAccount(_ harness: ScreensHarness) async throws -> (AppModel, URL, ConnectModel) {
+        let store = AccountStore(directory: harness.supportDirectory, log: HSLog { _, _ in })
+        _ = try await store.save(
+            sampleAccount(id: "account-old", address: harness.server.baseURL, keyID: "ak_old", userID: "us_old")
+        )
+        try harness.secrets.setSecret("hs_dead_key", for: "account-old")
+        let downloads = harness.supportDirectory.appendingPathComponent("accounts/account-old/downloads")
+        try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
+        let download = downloads.appendingPathComponent("song.flac")
+        try Data(count: 100).write(to: download)
+
+        let model = makeApp(harness)
+        model.sceneBecameActive()
+        model.start()
+        await poll {
+            if case .signedIn = model.state { return true }
+            return false
+        }
+        let add = model.makeAddAccountModel()
+        add.address = "http://127.0.0.1:\(harness.server.port)"
+        add.connect()
+        await poll { add.phase == .signingIn }
+        let signIn = try #require(add.signIn)
+        signIn.username = "admin"
+        signIn.password = "secret-password"
+        return (model, download, add)
+    }
+
+    /// Signing in again after the server was reinstalled leaves one account and deletes the old one's key and downloads.
+    @MainActor
+    @Test func signInAfterReinstallReplacesAccountAndItsFiles() async throws {
+        let harness = try ScreensHarness(handler: AccountFixture.handler())
+        defer { harness.shutdown() }
+        let (model, download, add) = try await openOutdatedAccount(harness)
+        add.signIn?.signIn()
+        await poll {
+            if case .signedIn(let session) = model.state { return session.account.userID == "us_1" }
+            return false
+        }
+        #expect(model.accounts.map(\.userID) == ["us_1"])
+        #expect(!FileManager.default.fileExists(atPath: download.path))
+        #expect(try harness.secrets.secret(for: "account-old") == nil)
+        let id = try #require(model.accounts.first?.id)
+        #expect(try harness.secrets.secret(for: id) == AccountFixture.newKeyA)
+        let disk = AccountStore(directory: harness.supportDirectory, log: HSLog { _, _ in })
+        #expect(await disk.active?.id == id)
+        #expect(await disk.replacedIDs.isEmpty)
+    }
+
+    /// A sign-in whose key cannot be stored replaces nothing: the old account keeps its key and downloads,
+    /// and the account file is not written at any point.
+    @MainActor
+    @Test func failedSignInKeepsTheAccountItWouldReplace() async throws {
+        let harness = try ScreensHarness(handler: AccountFixture.handler())
+        defer { harness.shutdown() }
+        let (model, download, add) = try await openOutdatedAccount(harness)
+        let file = harness.supportDirectory.appendingPathComponent("accounts.json").path
+        let before = try FileManager.default.attributesOfItem(atPath: file)[.systemFileNumber] as? Int
+        harness.secrets.failsOnSet = true
+        add.signIn?.signIn()
+        await poll { add.signIn?.error == .keyNotSaved }
+        #expect(add.signIn?.error == .keyNotSaved)
+        #expect(try FileManager.default.attributesOfItem(atPath: file)[.systemFileNumber] as? Int == before)
+
+        let disk = AccountStore(directory: harness.supportDirectory, log: HSLog { _, _ in })
+        #expect(await disk.accounts.map(\.id) == ["account-old"])
+        #expect(await disk.active?.id == "account-old")
+        #expect(await disk.replacedIDs.isEmpty)
+        #expect(try harness.secrets.secret(for: "account-old") == "hs_dead_key")
+        #expect(FileManager.default.fileExists(atPath: download.path))
+        #expect(model.accounts.map(\.id) == ["account-old"])
+    }
+
+    /// A sign-in whose account cannot be saved puts the key from before back.
+    @MainActor
+    @Test func failedAccountSaveKeepsTheOldKey() async throws {
+        let harness = try ScreensHarness(handler: AccountFixture.handler())
+        defer { harness.shutdown() }
+        _ = try await seed(harness)
+        let model = makeApp(harness)
+        model.sceneBecameActive()
+        model.start()
+        await waitUntilStarted(harness, key: AccountFixture.keyA)
+        let add = model.makeAddAccountModel()
+        add.address = "http://127.0.0.1:\(harness.server.port)"
+        add.connect()
+        await poll { add.phase == .signingIn }
+        let signIn = try #require(add.signIn)
+        signIn.username = "admin"
+        signIn.password = "secret-password"
+
+        let folder = harness.supportDirectory.path
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder) }
+        signIn.signIn()
+        await poll { signIn.error == .keyNotSaved }
+        #expect(signIn.error == .keyNotSaved)
+        #expect(try harness.secrets.secret(for: "account-a") == AccountFixture.keyA)
+        #expect(model.accounts.map(\.id) == ["account-a", "account-b"])
+    }
+
+    /// An account that the open one replaced by taking over its address cannot be opened again.
+    @MainActor
+    @Test func replacedAccountCannotBeOpened() async throws {
+        let harness = try ScreensHarness(handler: AccountFixture.handler())
+        defer { harness.shutdown() }
+        let shared = try #require(URL(string: "http://localhost:\(harness.server.port)"))
+        let store = AccountStore(directory: harness.supportDirectory, log: HSLog { _, _ in })
+        _ = try await store.save(sampleAccount(id: "account-old", address: shared, keyID: "ak_old", userID: "us_old"))
+        _ = try await store.save(
+            sampleAccount(id: "account-new", address: harness.server.baseURL, keyID: "ak_a", userID: "us_1")
+        )
+        try harness.secrets.setSecret("hs_dead_key", for: "account-old")
+        try harness.secrets.setSecret(AccountFixture.keyA, for: "account-new")
+        let model = makeApp(harness)
+        model.sceneBecameActive()
+        model.start()
+        await waitUntilStarted(harness, key: AccountFixture.keyA)
+        guard case .signedIn(let session) = model.state else {
+            Issue.record("expected signed in")
+            return
+        }
+        #expect(model.accounts.map(\.id) == ["account-old", "account-new"])
+
+        #expect(await session.addAddress(shared, pinnedKey: nil) == nil)
+        #expect(await !model.switchAccount(to: "account-old"))
+        #expect(model.accounts.map(\.id) == ["account-new"])
+        #expect(!model.isSwitchingAccount)
+        if case .signedIn(let still) = model.state {
+            #expect(still === session)
+        } else {
+            Issue.record("expected the open account to stay")
+        }
+    }
+
     /// Closing the Add Account sheet during a slow sign-in switches nothing and revokes the new key.
     @MainActor
     @Test func closingAddAccountDuringSignInSwitchesNothing() async throws {

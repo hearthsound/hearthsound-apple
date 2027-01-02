@@ -21,13 +21,14 @@ private func sampleAccount(
     id: String = "account-1",
     address: String = "http://192.168.1.5:4399",
     userID: String = "us_1",
+    username: String = "admin",
     displayName: String = "Admin"
 ) throws -> Account {
     Account(
         id: id,
         address: try #require(URL(string: address)),
         userID: userID,
-        username: "admin",
+        username: username,
         displayName: displayName,
         keyID: "ak_1",
         isAdmin: true,
@@ -96,7 +97,7 @@ struct HSStoreTests {
         #expect(await store.active?.id == "account-first")
 
         // A different user on the same address is a separate account.
-        let otherUser = try sampleAccount(id: "account-other", userID: "us_2")
+        let otherUser = try sampleAccount(id: "account-other", userID: "us_2", username: "listener")
         let otherSaved = try await store.save(otherUser)
         #expect(otherSaved.id == "account-other")
         #expect(await store.accounts.count == 2)
@@ -255,7 +256,7 @@ struct HSStoreTests {
         #expect(await store.accounts.map(\.id) == ["account-first"])
 
         // A different user on the same address is a separate account.
-        let otherUser = try sampleAccount(id: "account-other", userID: "us_2")
+        let otherUser = try sampleAccount(id: "account-other", userID: "us_2", username: "listener")
         let otherSaved = try await store.save(otherUser)
         #expect(otherSaved.id == "account-other")
         #expect(await store.accounts.map(\.id) == ["account-first", "account-other"])
@@ -322,7 +323,7 @@ struct HSStoreTests {
         let store = AccountStore(directory: directory, log: HSLog { _, _ in })
         let first = try sampleAccount(id: "account-first")
         _ = try await store.save(first)
-        let second = try sampleAccount(id: "account-second", userID: "us_2")
+        let second = try sampleAccount(id: "account-second", userID: "us_2", username: "listener")
         _ = try await store.save(second, makeActive: false)
         #expect(await store.active?.id == "account-first")
 
@@ -363,6 +364,66 @@ struct HSStoreTests {
         #expect(saved.address == secondAddress)
         #expect(saved.addresses.map(\.address) == [first.address, secondAddress])
         #expect(await store.accounts.count == 1)
+    }
+
+    /// Signing in to a reinstalled server replaces the account it had there instead of adding another.
+    @Test func sameLoginWithNewUserIDReplacesAccount() async throws {
+        let directory = try makeTemporaryDirectory()
+        let store = AccountStore(directory: directory, log: HSLog { _, _ in })
+        _ = try await store.save(try sampleAccount(id: "account-old", address: "http://Music.test:80", userID: "us_old"))
+        let listener = try sampleAccount(
+            id: "account-listener", address: "http://music.test", userID: "us_2", username: "listener"
+        )
+        _ = try await store.save(listener, makeActive: false)
+        let elsewhere = try sampleAccount(id: "account-elsewhere", address: "http://other.test", userID: "us_3")
+        _ = try await store.save(elsewhere, makeActive: false)
+
+        let again = try sampleAccount(
+            id: "account-new", address: "http://music.test/", userID: "us_new", username: "Admin"
+        )
+        let saved = try await store.save(again, makeActive: false)
+        #expect(saved.id == "account-new")
+        #expect(await store.accounts.map(\.id) == ["account-new", "account-listener", "account-elsewhere"])
+        #expect(await store.active?.id == "account-new")
+        #expect(await store.replacedIDs == ["account-old"])
+
+        // A late save of the replaced account's session does not bring it back.
+        let late = try await store.update(try sampleAccount(id: "account-old", address: "http://music.test", userID: "us_old"))
+        #expect(late == nil)
+        #expect(await store.accounts.count == 3)
+
+        let reopened = AccountStore(directory: directory, log: HSLog { _, _ in })
+        #expect(await reopened.replacedIDs == ["account-old"])
+        try await reopened.forgetReplaced(["account-old"])
+        #expect(await reopened.replacedIDs.isEmpty)
+    }
+
+    /// A file that already holds one login several times loads as one account: the active one, else the newest.
+    @Test func storedDuplicatesLoadAsOneAccount() async throws {
+        for (activeID, keptID) in [("account-2", "account-2"), ("account-other", "account-3")] {
+            let directory = try makeTemporaryDirectory()
+            var accounts: [Account] = []
+            for number in 1...3 {
+                accounts.append(try sampleAccount(id: "account-\(number)", userID: "us_\(number)"))
+            }
+            accounts.append(try sampleAccount(id: "account-other", userID: "us_9", username: "listener"))
+            let list = try JSONSerialization.jsonObject(with: JSONEncoder().encode(accounts))
+            let file: [String: Any] = [
+                "version": 1, "installID": "0011aabb", "activeID": activeID, "accounts": list,
+            ]
+            try JSONSerialization.data(withJSONObject: file)
+                .write(to: directory.appendingPathComponent("accounts.json"))
+
+            let store = AccountStore(directory: directory, log: HSLog { _, _ in })
+            #expect(await store.load().map(\.id) == [keptID, "account-other"])
+            #expect(await store.active?.id == activeID)
+            #expect(await store.installID == "0011aabb")
+            let dropped = Set(["account-1", "account-2", "account-3"]).subtracting([keptID])
+            #expect(Set(await store.replacedIDs) == dropped)
+
+            let reopened = AccountStore(directory: directory, log: HSLog { _, _ in })
+            #expect(await reopened.accounts.map(\.id) == [keptID, "account-other"])
+        }
     }
 }
 

@@ -280,6 +280,9 @@ struct SessionTests {
             songID: "tr_1",
             file: StoredFile(contentType: "audio/flac", suffix: "flac", size: 100, duration: 30)
         )
+        let downloads = session.songFiles.downloadsDirectory
+        try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
+        try Data(count: 100).write(to: downloads.appendingPathComponent("download-1"))
 
         harness.server.stop()
         await session.signOut()
@@ -291,6 +294,7 @@ struct SessionTests {
         #expect(remaining.isEmpty)
         #expect(!FileManager.default.fileExists(atPath: media.url.path))
         #expect(!FileManager.default.fileExists(atPath: session.songFiles.directory.path), "kept songs were left behind")
+        #expect(!FileManager.default.fileExists(atPath: downloads.path), "downloads were left behind")
     }
 
     /// Checks a successful sign-out has no notice.
@@ -565,7 +569,9 @@ struct SessionTests {
         }
         defer { harness.shutdown() }
         let account = sampleAccount(id: "account-1", address: harness.server.baseURL, keyID: "ak_1")
-        let other = sampleAccount(id: "account-2", address: harness.server.baseURL, keyID: "ak_2", userID: "us_2")
+        let other = sampleAccount(
+            id: "account-2", address: harness.server.baseURL, keyID: "ak_2", userID: "us_2", username: "listener"
+        )
         _ = try await harness.accountStore.save(account, makeActive: false)
         _ = try await harness.accountStore.save(other)
         try harness.secrets.setSecret("hs_key", for: account.id)

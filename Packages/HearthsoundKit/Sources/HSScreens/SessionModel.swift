@@ -990,7 +990,7 @@ package final class SessionModel {
     private func saveAccount(_ updated: Account) async {
         guard !isSigningOut else { return }
         account = updated
-        if let saved = try? await accountStore.save(updated, makeActive: false), !isSigningOut {
+        if let saved = try? await accountStore.update(updated), !isSigningOut {
             account = saved
         }
     }
@@ -1540,7 +1540,7 @@ package final class SessionModel {
                 var updated = account
                 updated.setServerVersion(info.version)
                 account = updated
-                if let saved = try? await accountStore.save(updated, makeActive: false) {
+                if let saved = try? await accountStore.update(updated) {
                     guard !isSigningOut else { return }
                     account = saved
                 }
@@ -1571,7 +1571,7 @@ package final class SessionModel {
         playback.canAcquire = user.canAcquire
         downloads.canAcquire = user.canAcquire
         downloads.canDownload = user.canDownload
-        if let saved = try? await accountStore.save(updated, makeActive: false), !isSigningOut {
+        if let saved = try? await accountStore.update(updated), !isSigningOut {
             account = saved
         }
     }
@@ -1683,7 +1683,7 @@ package final class SessionModel {
         apiKey = key
         search.canAcquire = user.canAcquire
         playback.canAcquire = user.canAcquire
-        if let saved = try? await accountStore.save(updated, makeActive: false), !isSigningOut {
+        if let saved = try? await accountStore.update(updated), !isSigningOut {
             account = saved
         }
         guard !isSigningOut else { return false }

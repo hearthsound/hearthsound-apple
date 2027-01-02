@@ -192,6 +192,7 @@ public final class AppModel {
         await signInFromEnvironment()
         accounts = await accountStore.accounts
         #endif
+        await eraseReplacedAccounts()
         guard let active = await accountStore.active else {
             state = .signedOut(makeConnectModel(initialAddress: nil, notice: nil))
             return
@@ -226,6 +227,7 @@ public final class AppModel {
             state = .launching
             await session.close()
         }
+        await eraseReplacedAccounts()
         let stored = await accountStore.accounts
         accounts = stored
         let current = stored.first { $0.id == account.id } ?? account
@@ -246,11 +248,48 @@ public final class AppModel {
         }
     }
 
+    /// Deletes the key, library, downloads and caches of accounts that a newer sign-in replaced.
+    ///
+    /// Runs only while no session is open, so nothing still uses the files. What could not be deleted
+    /// is tried again at the next launch or account change.
+    private func eraseReplacedAccounts() async {
+        let ids = await accountStore.replacedIDs
+        guard !ids.isEmpty else { return }
+        let roots = [dependencies.supportDirectory, dependencies.cachesDirectory]
+        var erased: [String] = []
+        for id in ids {
+            guard (try? dependencies.secrets.removeSecret(for: id)) != nil,
+                  await Self.removeAccountFolders(of: id, in: roots) else { continue }
+            erased.append(id)
+        }
+        try? await accountStore.forgetReplaced(erased)
+    }
+
+    /// Removes an account's folders away from the main actor, because downloads can be many files.
+    ///
+    /// - Parameters:
+    ///   - id: The account's id.
+    ///   - roots: The directories that hold an `accounts` folder.
+    /// - Returns: True when none of the folders is left.
+    @concurrent
+    private nonisolated static func removeAccountFolders(of id: String, in roots: [URL]) async -> Bool {
+        // An empty id would name the folder of every account.
+        guard !id.isEmpty else { return true }
+        let folders = roots.map {
+            $0.appendingPathComponent("accounts", isDirectory: true).appendingPathComponent(id, isDirectory: true)
+        }
+        for folder in folders {
+            try? FileManager.default.removeItem(at: folder)
+        }
+        return !folders.contains { FileManager.default.fileExists(atPath: $0.path) }
+    }
+
     /// Switches to another saved account, closing the open session and opening the chosen one.
     ///
     /// Refuses while the open session is signing out or another switch runs, and answers true
-    /// without doing anything for the account that is already open. The key is read and the
-    /// account made active first; when either fails the current session stays.
+    /// without doing anything for the account that is already open. An account that is no longer
+    /// saved is refused and leaves the list. The key is read and the account made active first;
+    /// when either fails the current session stays.
     ///
     /// - Parameter id: The account's id.
     /// - Returns: True when the switch started or the account was already open.
@@ -260,14 +299,20 @@ public final class AppModel {
             guard !session.isSigningOut else { return false }
             if session.account.id == id { return true }
         }
-        guard let target = accounts.first(where: { $0.id == id }) else { return false }
+        isSwitching = true
+        let saved = await accountStore.accounts
+        guard let target = saved.first(where: { $0.id == id }) else {
+            accounts = saved
+            isSwitching = false
+            return false
+        }
         let key: String?
         do {
             key = try dependencies.secrets.secret(for: id)
         } catch {
+            isSwitching = false
             return false
         }
-        isSwitching = true
         guard let key else {
             try? await accountStore.setActive(id: id)
             if case .signedIn(let session) = state {

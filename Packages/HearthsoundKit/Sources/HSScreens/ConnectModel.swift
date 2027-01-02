@@ -254,25 +254,41 @@ package final class ConnectModel {
         )
         Task { [weak self] in
             guard let self else { return }
-            let accounts = await self.accountStore.accounts
-            let previous = accounts.first { $0.id == account.id || $0.userID == account.userID }
-            var savedID: String?
             do {
-                let saved = try await self.accountStore.save(account, makeActive: false)
-                savedID = saved.id
-                try self.dependencies.secrets.setSecret(key, for: saved.id)
-                try await self.accountStore.setActive(id: saved.id)
+                let saved = try await self.store(account, key: key)
                 self.onSignedIn?(saved, key)
             } catch {
                 self.signIn?.discard(key: key, keyID: keyID)
-                if let previous {
-                    _ = try? await self.accountStore.save(previous, makeActive: false)
-                } else if let savedID, savedID == account.id {
-                    try? await self.accountStore.remove(id: savedID)
-                }
                 self.phase = .signingIn
                 self.signIn?.fail(.keyNotSaved)
             }
+        }
+    }
+
+    /// Stores the key first and then the account, in one write, as the active one.
+    ///
+    /// Saving can replace an older account, whose files are then deleted. With the key stored first,
+    /// a sign-in that stops halfway leaves the saved accounts as they were.
+    ///
+    /// - Parameters:
+    ///   - account: The account that signed in.
+    ///   - key: Its API key.
+    /// - Returns: The saved account.
+    /// - Throws: When the key or the account cannot be stored; the key from before is then put back.
+    private func store(_ account: Account, key: String) async throws -> Account {
+        let secrets = dependencies.secrets
+        let id = await accountStore.savedID(for: account)
+        let previousKey = try? secrets.secret(for: id)
+        try secrets.setSecret(key, for: id)
+        do {
+            return try await accountStore.save(account)
+        } catch {
+            if let previousKey {
+                try? secrets.setSecret(previousKey, for: id)
+            } else {
+                try? secrets.removeSecret(for: id)
+            }
+            throw error
         }
     }
 }
